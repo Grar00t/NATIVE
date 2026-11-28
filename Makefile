@@ -54,6 +54,18 @@ check-host: check-imports check-local-only
 check-local-only:
 	sh tests/check-local-only.sh
 
+# Not part of check: it needs strace and a network namespace, and fails when
+# either is missing.
+.PHONY: check-dalw-offline
+build/net-probe: tests/net_probe.c
+	mkdir -p $(@D)
+	$(CC) -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -static $< -o $@
+
+check-dalw-offline: build/net-probe
+	$(MAKE) -C retrieval/lowlevel CC="$(CC) -static" dalw-cli
+	rm -rf build/dalw-offline
+	sh tests/check-dalw-offline.sh retrieval/lowlevel/dalw-cli build/net-probe build/dalw-offline
+
 .PHONY: model retrieval
 all: model retrieval
 model:
