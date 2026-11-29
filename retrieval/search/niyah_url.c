@@ -30,6 +30,49 @@ static bool append_range(char *out, size_t cap, size_t *len,
     return true;
 }
 
+static bool starts(const char *in, const char *end, const char *literal)
+{
+    const size_t n = strlen(literal);
+    return (size_t)(end - in) >= n && memcmp(in, literal, n) == 0;
+}
+
+static bool equals(const char *in, const char *end, const char *literal)
+{
+    const size_t n = strlen(literal);
+    return (size_t)(end - in) == n && memcmp(in, literal, n) == 0;
+}
+
+/* RFC 3986, section 5.2.4. Appends the path [in, end) without dot segments.
+ * Output before *len, such as the scheme and host, is never removed. */
+static bool remove_dot_segments(const char *in, const char *end,
+                                char *out, size_t cap, size_t *len)
+{
+    const size_t floor = *len;
+    while (in < end) {
+        if (starts(in, end, "../")) {
+            in += 3;
+        } else if (starts(in, end, "./") || starts(in, end, "/./")) {
+            in += 2;
+        } else if (equals(in, end, "/.")) {
+            end = in + 1;
+        } else if (starts(in, end, "/../") || equals(in, end, "/..")) {
+            if (starts(in, end, "/../")) in += 3;
+            else end = in + 1;
+            while (*len > floor && out[*len - 1u] != '/') --*len;
+            if (*len > floor) --*len;
+            out[*len] = '\0';
+        } else if (equals(in, end, ".") || equals(in, end, "..")) {
+            in = end;
+        } else {
+            const char *segment_end = in + (*in == '/');
+            while (segment_end < end && *segment_end != '/') ++segment_end;
+            if (!append_range(out, cap, len, in, segment_end)) return false;
+            in = segment_end;
+        }
+    }
+    return true;
+}
+
 bool niyah_url_canonicalize(const char *input, char *output, size_t output_size)
 {
     if (!input || !output || output_size < 8u) return false;
@@ -74,96 +117,27 @@ bool niyah_url_canonicalize(const char *input, char *output, size_t output_size)
         if (!append_char(output, output_size, &len, (char)tolower(c))) return false;
     }
 
-    if (*p == '/') {
-        const char *path = p;
-        const char *fragment = strchr(path, '#');
-        const char *end = fragment ? fragment : path + strlen(path);
-        if (!append_range(output, output_size, &len, path, end)) return false;
-    } else if (*p == '?') {
-        const char *query = p;
-        const char *fragment = strchr(query, '#');
-        const char *end = fragment ? fragment : query + strlen(query);
-        if (!append_range(output, output_size, &len, query, end)) return false;
-    } else {
-        if (!append_char(output, output_size, &len, '/')) return false;
-    }
-
+    /* The path loses dot segments and is never empty. The query is kept as
+     * written and the fragment is dropped. */
+    const char *path_end = p + strcspn(p, "?#");
+    const size_t path_start = len;
+    if (!remove_dot_segments(p, path_end, output, output_size, &len)) return false;
+    if (len == path_start && !append_char(output, output_size, &len, '/')) return false;
+    if (*path_end == '?' &&
+        !append_range(output, output_size, &len, path_end, path_end + strcspn(path_end, "#")))
+        return false;
     return true;
 }
 
-static bool split_base(const char *base,
-                       char *authority, size_t authority_size,
-                       char *base_path, size_t base_path_size,
-                       char *scheme, size_t scheme_size)
+/* RFC 3986, section 3.1: ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ) ":" */
+static bool has_scheme(const char *reference)
 {
-    if (!base || !authority || !base_path || !scheme) return false;
-    if (prefix_ci(base, "https://")) {
-        if (scheme_size < 6u) return false;
-        memcpy(scheme, "https", 6u);
-    } else if (prefix_ci(base, "http://")) {
-        if (scheme_size < 5u) return false;
-        memcpy(scheme, "http", 5u);
-    } else return false;
-
-    const char *authority_start = strchr(base, ':');
-    if (!authority_start || authority_start[1] != '/' || authority_start[2] != '/') return false;
-    authority_start += 3;
-    const char *path_start = strpbrk(authority_start, "/?#");
-    if (!path_start) path_start = base + strlen(base);
-
-    size_t authority_len = (size_t)(path_start - authority_start);
-    if (authority_len + 1u > authority_size) return false;
-    memcpy(authority, authority_start, authority_len);
-    authority[authority_len] = '\0';
-
-    const char *fragment = strchr(path_start, '#');
-    const char *path_end = fragment ? fragment : base + strlen(base);
-    if ((size_t)(path_end - path_start) + 1u > base_path_size) return false;
-    memcpy(base_path, path_start, (size_t)(path_end - path_start));
-    base_path[path_end - path_start] = '\0';
-    return true;
-}
-
-static bool normalize_path(const char *path, char *out, size_t cap)
-{
-    char work[4096];
-    size_t path_len = strlen(path);
-    if (path_len >= sizeof(work) || cap < 2u) return false;
-    memcpy(work, path, path_len + 1u);
-
-    const bool absolute = work[0] == '/';
-    size_t out_len = 0u;
-    if (absolute && !append_char(out, cap, &out_len, '/')) return false;
-
-    char *p = work;
-    while (*p) {
-        while (*p == '/') ++p;
-        if (*p == '\0') break;
-        char *segment = p;
-        while (*p && *p != '/') ++p;
-        char saved = *p;
-        *p = '\0';
-
-        if (strcmp(segment, ".") == 0) {
-            /* no-op */
-        } else if (strcmp(segment, "..") == 0) {
-            if (out_len > (absolute ? 1u : 0u)) {
-                if (out_len > 0u && out[out_len - 1u] == '/') --out_len;
-                while (out_len > (absolute ? 1u : 0u) && out[out_len - 1u] != '/') --out_len;
-                out[out_len] = '\0';
-            }
-        } else {
-            if (out_len > 0u && out[out_len - 1u] != '/' &&
-                !append_char(out, cap, &out_len, '/')) return false;
-            if (!append_range(out, cap, &out_len, segment, segment + strlen(segment))) return false;
-        }
-        *p = saved;
+    if (!isalpha((unsigned char)reference[0])) return false;
+    for (const char *p = reference + 1; *p; ++p) {
+        if (*p == ':') return true;
+        if (!isalnum((unsigned char)*p) && *p != '+' && *p != '-' && *p != '.') return false;
     }
-
-    if (out_len == 0u && absolute) {
-        if (!append_char(out, cap, &out_len, '/')) return false;
-    }
-    return true;
+    return false;
 }
 
 bool niyah_url_resolve(const char *base,
@@ -171,65 +145,47 @@ bool niyah_url_resolve(const char *base,
                        char *output,
                        size_t output_size)
 {
-    if (!base || !reference || !output || output_size < 8u || reference[0] == '\0') return false;
+    if (!base || !reference || !output || output_size < 8u) return false;
 
-    if (prefix_ci(reference, "http://") || prefix_ci(reference, "https://"))
-        return niyah_url_canonicalize(reference, output, output_size);
+    /* Only http and https references are crawl targets. */
+    if (has_scheme(reference)) return niyah_url_canonicalize(reference, output, output_size);
 
-    char authority[2048];
-    char base_path[4096];
-    char scheme[8] = {0};
-    if (!split_base(base, authority, sizeof(authority), base_path, sizeof(base_path),
-                    scheme, sizeof(scheme))) return false;
+    char b[6144];
+    if (!niyah_url_canonicalize(base, b, sizeof(b))) return false;
+    const char *authority = strstr(b, "://") + 3;
+    const char *base_path = authority + strcspn(authority, "/");
+    const char *base_query = base_path + strcspn(base_path, "?");
+    const char *base_end = base_query + strlen(base_query);
 
-    const char *ref_end = strchr(reference, '#');
-    if (!ref_end) ref_end = reference + strlen(reference);
-
-    char target_path[4096] = {0};
+    char target[6144];
+    size_t len = 0u;
+    target[0] = '\0';
     if (reference[0] == '/' && reference[1] == '/') {
-        char absolute[6144];
-        int written = snprintf(absolute, sizeof(absolute), "%s:%s", scheme, reference);
-        if (written < 0 || (size_t)written >= sizeof(absolute)) return false;
-        return niyah_url_canonicalize(absolute, output, output_size);
+        if (!append_range(target, sizeof(target), &len, b, authority - 2) ||
+            !append_range(target, sizeof(target), &len, reference, reference + strlen(reference)))
+            return false;
+        return niyah_url_canonicalize(target, output, output_size);
     }
 
-    if (reference[0] == '#') {
-        const char *base_query = strchr(base_path, '?');
-        size_t base_path_len = base_query ? (size_t)(base_query - base_path) : strlen(base_path);
-        if (base_path_len + 1u > sizeof(target_path)) return false;
-        memcpy(target_path, base_path, base_path_len);
-        target_path[base_path_len] = '\0';
-    } else if (reference[0] == '?') {
-        const char *base_query = strchr(base_path, '?');
-        size_t base_path_len = base_query ? (size_t)(base_query - base_path) : strlen(base_path);
-        size_t ref_len = (size_t)(ref_end - reference);
-        if (base_path_len + ref_len + 1u > sizeof(target_path)) return false;
-        memcpy(target_path, base_path, base_path_len);
-        memcpy(target_path + base_path_len, reference, ref_len);
-        target_path[base_path_len + ref_len] = '\0';
+    /* RFC 3986, section 5.2.2. Dot segments are removed by canonicalization. */
+    const char *ref_path_end = reference + strcspn(reference, "?#");
+    const char *ref_query_end = ref_path_end + strcspn(ref_path_end, "#");
+    if (!append_range(target, sizeof(target), &len, b, base_path)) return false;
+    if (ref_path_end == reference) {
+        const bool own_query = *ref_path_end == '?';
+        if (!append_range(target, sizeof(target), &len, base_path, base_query) ||
+            !append_range(target, sizeof(target), &len,
+                          own_query ? ref_path_end : base_query,
+                          own_query ? ref_query_end : base_end))
+            return false;
     } else if (reference[0] == '/') {
-        size_t ref_len = (size_t)(ref_end - reference);
-        if (ref_len + 1u > sizeof(target_path)) return false;
-        memcpy(target_path, reference, ref_len);
-        target_path[ref_len] = '\0';
+        if (!append_range(target, sizeof(target), &len, reference, ref_query_end)) return false;
     } else {
-        const char *base_query = strchr(base_path, '?');
-        size_t path_len = base_query ? (size_t)(base_query - base_path) : strlen(base_path);
-        size_t dir_len = path_len;
-        while (dir_len > 0u && base_path[dir_len - 1u] != '/') --dir_len;
-        size_t ref_len = (size_t)(ref_end - reference);
-        if (dir_len + ref_len + 1u > sizeof(target_path)) return false;
-        memcpy(target_path, base_path, dir_len);
-        memcpy(target_path + dir_len, reference, ref_len);
-        target_path[dir_len + ref_len] = '\0';
+        const char *directory_end = base_query;
+        while (directory_end > base_path && directory_end[-1] != '/') --directory_end;
+        if (!append_range(target, sizeof(target), &len, base_path, directory_end) ||
+            !append_range(target, sizeof(target), &len, reference, ref_query_end))
+            return false;
     }
-
-    char normalized[4096] = {0};
-    if (!normalize_path(target_path, normalized, sizeof(normalized))) return false;
-
-    char absolute[6144];
-    int written = snprintf(absolute, sizeof(absolute), "%s://%s%s", scheme, authority,
-                           normalized[0] ? normalized : "/");
-    if (written < 0 || (size_t)written >= sizeof(absolute)) return false;
-    return niyah_url_canonicalize(absolute, output, output_size);
+    return niyah_url_canonicalize(target, output, output_size);
 }

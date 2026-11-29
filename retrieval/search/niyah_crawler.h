@@ -23,10 +23,14 @@ typedef struct {
     uint64_t discovered_unix_ms;
 } NiyahCrawlItem;
 
+/* items[0, count) holds every URL enqueued since init, so a URL is queued at
+ * most once per crawl. items[head, count) are waiting to be popped, in FIFO
+ * order. capacity bounds the number of distinct URLs in one crawl. */
 typedef struct {
     NiyahCrawlItem *items;
     size_t count;
     size_t capacity;
+    size_t head;
 } NiyahCrawlFrontier;
 
 void niyah_crawl_frontier_init(NiyahCrawlFrontier *frontier,
@@ -38,7 +42,10 @@ NiyahFetchDecision niyah_crawl_enqueue(NiyahCrawlFrontier *frontier,
                                        uint64_t now_unix_ms);
 bool niyah_crawl_pop(NiyahCrawlFrontier *frontier, NiyahCrawlItem *out);
 
-/* Minimal robots policy hook. Full robots.txt parsing lives above this ABI. */
+/* robots.txt matching per RFC 9309: groups by product token, a group naming
+ * the crawler replaces the "*" group, longest rule wins with Allow on a tie,
+ * and "*" and "$" wildcards. path is the URL path with its query. Fetching
+ * robots.txt and its caching and error rules live above this ABI. */
 bool niyah_robots_path_allowed(const char *path,
                                const char *robots_body,
                                const char *user_agent);

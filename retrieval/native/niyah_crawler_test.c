@@ -23,6 +23,20 @@ int main(void) {
     free(target.url); target.url = NULL;
 
     assert(!niyah_crawl_pop(&frontier, &target));
+
+    /* A page already taken from the frontier is not queued again. */
+    assert(!niyah_crawl_enqueue(&frontier, "https://example.test/a", 3));
+    assert(!niyah_crawl_pop(&frontier, &target));
+
+    /* A queued page found again at a smaller depth keeps one entry, at that depth. */
+    assert(niyah_crawl_enqueue(&frontier, "https://example.test/c", 5));
+    assert(!niyah_crawl_enqueue(&frontier, "https://example.test/c", 2));
+    assert(niyah_crawl_pop(&frontier, &target));
+    assert(strcmp(target.url, "https://example.test/c") == 0);
+    assert(target.depth == 2u);
+    free(target.url); target.url = NULL;
+    assert(!niyah_crawl_pop(&frontier, &target));
+
     niyah_crawl_frontier_free(&frontier);
     return 0;
 }
