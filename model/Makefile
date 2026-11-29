@@ -42,7 +42,7 @@ $(OUT)/test_chronicle_stream: private override LDFLAGS += -Wl,--wrap=fread
 $(OUT)/test_%: $(OUT)/tests/test_%.o $(LIB)
 	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
 check: all $(addprefix $(OUT)/,$(TESTS))
-	@set -e; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; mkdir -p "$$dir/build/release"; cd "$$dir"; for t in $(TESTS); do "$(CURDIR)/$(OUT)/$$t"; done
+	@set -e; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; mkdir -p "$$dir/build/release"; cd "$$dir"; for t in $(TESTS); do "$(CURDIR)/$(OUT)/$$t"; done; "$(CURDIR)/$(OUT)/niyah-hybrid" --smoke
 clean:
 	rm -rf $(OUT)
 -include $(wildcard $(OUT)/*.d $(OUT)/Core_CPP/*.d $(OUT)/src/*.d $(OUT)/tests/*.d)
