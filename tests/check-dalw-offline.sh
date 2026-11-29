@@ -125,11 +125,17 @@ dalw() {
 traced() { [ "$tracing" = yes ] && trace_of "$1" | grep -q '^execve(.*) = 0$'; }
 
 printf '== Measured environment\n'
+# strace counts as a tracer only after it has traced a process here. It can
+# be installed while ptrace is refused, for example by a seccomp policy.
 tracing=no strace_bin=$(command -v "${STRACE:-strace}" || true)
 tracer='strace not found'
 if [ -n "$strace_bin" ]; then
-    tracing=yes
     tracer="$strace_bin ($("$strace_bin" -V 2>/dev/null | head -n 1))"
+    rc=0
+    env -i PATH=/usr/bin:/bin "$strace_bin" -f -ff -qq -o "$h/trace/tracer-check" -e trace=%process \
+        -- "$(command -v sh)" -c 'exit 0' </dev/null >/dev/null 2>"$h/tracer-check.stderr" || rc=$?
+    if [ "$rc" -eq 0 ] && trace_of tracer-check | grep -q '^execve(.*) = 0$'; then tracing=yes
+    else tracer="$tracer cannot trace (exit $rc): $(tr '\n' ' ' <"$h/tracer-check.stderr")"; fi
 fi
 printf 'commit: %s\n' "$(git -C "$root" rev-parse HEAD 2>/dev/null || echo unknown)"
 if dirty=$(git -C "$root" status --porcelain 2>/dev/null); then dirty=$(printf '%s' "$dirty" | count .)
@@ -146,24 +152,58 @@ printf 'child environment: env -i HOME=$EV/home PATH=/usr/bin:/bin, stdin /dev/n
 printf '\n== Network isolation\n'
 ns=$(readlink /proc/self/ns/net 2>/dev/null || echo unknown)
 ifaces=$(awk 'NR > 2 { sub(/:.*/, ""); gsub(/[ \t]/, ""); print }' /proc/net/dev | LC_ALL=C sort | tr '\n' ' ')
-v4_routes=$(awk 'NR > 1' /proc/net/route | count .)
-v4_default=$(awk 'NR > 1 && $2 == "00000000"' /proc/net/route | count .)
+# route_counts 4|6 FILE PREFIX prints PREFIX_routes, PREFIX_default and
+# PREFIX_reject: all routes, default routes, and default routes flagged
+# RTF_REJECT (0x0200). A new namespace on a kernel with IPv6 lists reject
+# defaults on lo. They refuse traffic, so they are not a way out.
+route_counts() {
+    awk -v family="$1" -v prefix="$3" '
+        function hex(s,    i, d, n) {
+            n = 0; s = tolower(s)
+            for (i = 1; i <= length(s); i++) {
+                d = index("0123456789abcdef", substr(s, i, 1))
+                if (!d) return -1
+                n = n * 16 + d - 1
+            }
+            return n
+        }
+        family == 4 && FNR == 1 { next }
+        {
+            routes++
+            if (family == 4) { dflt = $2 == "00000000" && $8 == "00000000"; flags = $4 }
+            else { dflt = $1 == "00000000000000000000000000000000" && $2 == "00"; flags = $9 }
+            if (dflt) { defaults++; if (int(hex(flags) / 512) % 2) rejects++ }
+        }
+        END { printf "%s_routes=%d %s_default=%d %s_reject=%d\n", prefix, routes, prefix, defaults, prefix, rejects }' "$2"
+}
+# The parser must classify known tables before its result on this kernel counts.
+zero=00000000000000000000000000000000
+printf '%s 00 %s 00 %s ffffffff 00000001 00000000 00200200       lo\n' \
+    "$zero" "$zero" "$zero" "$zero" "$zero" "$zero" >"$h/routes-reject.v6"
+printf '%s 00 %s 00 fe800000000000000000000000000001 00000400 00000001 00000000 00450003     eth0\n' \
+    "$zero" "$zero" >"$h/routes-gateway.v6"
+printf 'Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\neth0\t00000000\t0100000A\t0003\t0\t0\t0\t00000000\t0\t0\t0\n' \
+    >"$h/routes-gateway.v4"
+parser="$(route_counts 6 "$h/routes-reject.v6" a) $(route_counts 6 "$h/routes-gateway.v6" b) $(route_counts 4 "$h/routes-gateway.v4" c)"
+eval "$(route_counts 4 /proc/net/route v4)"
 if [ -r /proc/net/ipv6_route ]; then
-    v6_routes=$(count . </proc/net/ipv6_route)
-    v6_default=$(awk '$1 == "00000000000000000000000000000000" && $2 == "00"' /proc/net/ipv6_route | count .)
-    v6_note="routes=$v6_routes default=$v6_default"
+    eval "$(route_counts 6 /proc/net/ipv6_route v6)"
+    v6_note="routes=$v6_routes default=$v6_default reject=$v6_reject"
 else
-    v6_default=0 v6_note='no /proc/net/ipv6_route (kernel without IPv6)'
+    v6_default=0 v6_reject=0 v6_note='no /proc/net/ipv6_route (kernel without IPv6)'
 fi
 isolation=ok
 if [ "$DALW_OFFLINE_STAGE" = none ]; then isolation='no network namespace could be created'
 elif [ "$ns" = "$DALW_OFFLINE_OUTER_NS" ]; then isolation='namespace equals the caller namespace'
 elif [ "$ifaces" != 'lo ' ]; then isolation="interfaces besides lo: $ifaces"
-elif [ "$v4_default" -ne 0 ] || [ "$v6_default" -ne 0 ]; then isolation='default route present'
+elif [ "$parser" != 'a_routes=2 a_default=2 a_reject=2 b_routes=1 b_default=1 b_reject=0 c_routes=1 c_default=1 c_reject=0' ]; then
+    isolation="route parser misread its fixtures: $parser"
+elif [ $((v4_default - v4_reject + v6_default - v6_reject)) -ne 0 ]; then
+    isolation='default route without the reject flag'
 fi
 printf 'entered with: %s\nnamespace: %s (caller %s)\n' "$DALW_OFFLINE_STAGE" "$ns" "$DALW_OFFLINE_OUTER_NS"
-printf 'interfaces: %s\nipv4 routes=%s default=%s\nipv6 %s\nisolation: %s\n' \
-    "$ifaces" "$v4_routes" "$v4_default" "$v6_note" "$isolation"
+printf 'interfaces: %s\nipv4 routes=%s default=%s reject=%s\nipv6 %s\nisolation: %s\n' \
+    "$ifaces" "$v4_routes" "$v4_default" "$v4_reject" "$v6_note" "$isolation"
 
 control() {
     if [ "$isolation" != ok ]; then
@@ -317,10 +357,11 @@ control control-after
 printf '\n== Network trace of dalw-cli runs\n'
 dalw_net=0 dalw_inet=0 untraced=''
 for r in $dalw_runs; do
-    n=$(trace_of "$r" | grep -E "^($net_re)\\(" | count .)
-    i=$(trace_of "$r" | grep -E "^($net_re)\\(.*AF_INET" | count .)
-    dalw_net=$((dalw_net + n)) dalw_inet=$((dalw_inet + i))
-    if traced "$r"; then t=yes; else t=no; untraced="$untraced $r"; fi
+    if traced "$r"; then
+        t=yes n=$(trace_of "$r" | grep -E "^($net_re)\\(" | count .)
+        i=$(trace_of "$r" | grep -E "^($net_re)\\(.*AF_INET" | count .)
+        dalw_net=$((dalw_net + n)) dalw_inet=$((dalw_inet + i))
+    else t=no n=null i=null untraced="$untraced $r"; fi
     printf '  %-17s traced=%s processes=%s network-syscalls=%s ipv4/ipv6=%s\n' "$r" "$t" "$(processes "$r")" "$n" "$i"
 done
 
@@ -331,7 +372,9 @@ for r in $dalw_runs; do
 done
 awk -F '\t' '$1 ~ /^control-/ { printf "  [probe] run=%s %s %s %s\n", $1, $2, $3, $4 }' "$h/artifacts.tsv"
 printf '  HOME entries after all runs: %s\n' "$( (cd "$home" && find . ! -name .) | count .)"
-if [ "$tracing" = yes ]; then
+# Two empty lists are equal, so the comparison counts only when every run was traced.
+audit_measured=yes
+if [ "$tracing" = yes ] && [ -z "$untraced" ]; then
     printf 'dalw-cli write or namespace syscalls from traces:\n'
     for r in $dalw_runs; do
         trace_of "$r" | grep -E "$write_re" | while IFS= read -r line; do
@@ -358,8 +401,9 @@ if [ "$tracing" = yes ]; then
     sqlite=$(for r in $dalw_runs; do trace_of "$r"; done | grep -Ei 'sqlite|\.db"|-journal"|-wal"' | count . || true)
     printf 'SQLite: %s traced path(s) match sqlite, .db, -journal or -wal\n' "$sqlite"
 else
-    printf 'trace-based file audit: UNMEASURED (no tracer)\n'
-    audit_bad=$((audit_bad + 1))
+    if [ "$tracing" = yes ]; then printf 'trace-based file audit: UNMEASURED (untraced runs:%s)\n' "$untraced"
+    else printf 'trace-based file audit: UNMEASURED (no working tracer)\n'; fi
+    audit_measured=no
 fi
 check audit "dalw-cli wrote nothing under HOME" sh -c '! cut -f 3 "$1" | grep -q "^home/"' sh "$h/artifacts.tsv"
 printf 'harness-owned files (written by this script, not by dalw-cli):\n'
@@ -373,15 +417,19 @@ elif [ "$tracing" != yes ] || [ "$isolation" != ok ] || [ "$control_bad" -ne 0 ]
 else network=VERIFIED_OFFLINE; fi
 if [ "$intact_bad" -eq 0 ]; then intact=PASSED; else intact=FAILED; fi
 if [ "$tamper_bad" -eq 0 ]; then tamper=PASSED; else tamper=FAILED; fi
-if [ "$audit_bad" -eq 0 ]; then audit=CONSISTENT; else audit=INCOMPLETE; fi
-if [ "$network" = UNMEASURED ]; then attempts=unmeasured; else attempts=$dalw_inet; fi
+if [ "$audit_bad" -ne 0 ]; then audit=INCONSISTENT
+elif [ "$audit_measured" = no ]; then audit=UNMEASURED
+else audit=CONSISTENT; fi
+# null marks a value that was not measured.
+if [ "$network" = UNMEASURED ]; then attempts=null syscalls=null; else attempts=$dalw_inet syscalls=$dalw_net; fi
+quote_at_text=${quote_offset:+$quote_offset bytes} quote_len_text=${quote_length:+$quote_length bytes}
 
 {
     printf 'Intact Citation Status: %s (Exit Code: %s)\n' "$intact" "$(rc_of cite)"
     printf 'Tamper Detection Status: %s (Exit Code: %s)\n' "$tamper" "$(rc_of tamper-cite)"
     printf 'Network Coverage Status: %s (Attempt Count: %s)\n' "$network" "$attempts"
-    printf 'Exact Quote Offset: %s bytes | Length: %s bytes\n' "${quote_offset:-unknown}" "${quote_length:-unknown}"
-    printf 'Network-class syscalls by dalw-cli, any address family: %s\n' "$dalw_net"
+    printf 'Exact Quote Offset: %s | Length: %s\n' "${quote_at_text:-null}" "${quote_len_text:-null}"
+    printf 'Network-class syscalls by dalw-cli, any address family: %s\n' "$syscalls"
     printf 'File Audit Status: %s\n' "$audit"
     printf 'Failed checks: intact=%s tamper=%s control=%s audit=%s\n' "$intact_bad" "$tamper_bad" "$control_bad" "$audit_bad"
 } >"$h/summary.txt"
