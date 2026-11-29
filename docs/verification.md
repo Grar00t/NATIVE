@@ -9,6 +9,7 @@ Run from the repository root on x86-64 Linux or WSL.
 | `make test-qkv-gradients` | C11 finite differences for all three attention projections, finite 240-epoch checkpoints, and the second training step on a one-example corpus |
 | `make check-local-only` | Rejects workflow YAML in the checkout |
 | `make check-memory` | Host C and C++ tests under AddressSanitizer and UndefinedBehaviorSanitizer in a temporary build tree |
+| `make check-dalw-offline` | Arabic index, search, citation and shard pin under strace in a new network namespace, a traced control connection that must fail, a changed source byte that must fail citation, and a file audit. Without strace or a namespace it reports `UNMEASURED` and fails. Evidence stays in `build/dalw-offline`. See [Offline citation check](dalw-offline-check.md) |
 | `make check` | Host tests followed by guest boot |
 
 For one guest RAM size run `make -C hadeed runtime-test BOOT_RAM_MB=64`. The guest reports the page count after reserving the first 2 MiB. Physical allocation covers up to 256 MiB. The hosted allocator test also supplies overlapping, disabled, misaligned and out-of-range firmware entries.
