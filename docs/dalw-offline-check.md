@@ -1,12 +1,12 @@
 # Offline citation check
 
-`make check-dalw-offline` tests whether `dalw-cli` can index, search, cite and verify an Arabic passage with no network access, and whether it refuses a citation after one byte of the source changes. The figures and numbers below come from a run on 28 November 2026 at commit cc8f083.
+`make check-dalw-offline` tests whether `dalw-cli` can index, search, cite and verify an Arabic passage with no network access, and whether it refuses a citation after one byte of the source changes. The figures and numbers below come from a run on 29 November 2026 at commit c343d4a.
 
 ~~~sh
 make check-dalw-offline
 ~~~
 
-The target needs `strace` and either root or unprivileged user namespaces. Without them it still runs both citation cases, reports network coverage as `UNMEASURED` and exits 1. For that reason it is not part of `make check`. Each run replaces `build/dalw-offline/`, which keeps the traces, the output and exit code of every command, and `harness/summary.txt`.
+The target needs a working `strace` and either root or unprivileged user namespaces. Before the first run it traces a shell. An installed `strace` that cannot trace, for example because a seccomp policy refuses `ptrace`, counts as missing and its error is printed. Without a tracer or a namespace the script still runs both citation cases, reports network coverage and the file audit as `UNMEASURED`, prints `null` for the counts it could not take and exits 1. For that reason it is not part of `make check`. Each run replaces `build/dalw-offline/`, which keeps the traces, the output and exit code of every command, and `harness/summary.txt`.
 
 ## Passage
 
@@ -50,7 +50,7 @@ The shard does not contain the source file, so the pinned verification still pas
 
 ![make check-dalw-offline runs the script in a new network namespace. Inside it, strace follows a network probe before and after eight dalw-cli runs. The evidence directory lists what dalw-cli wrote and what the script wrote](images/dalw-offline-run.svg)
 
-The script runs itself again under `unshare -n`. The new namespace has only `lo`, which is down, and no IPv4 routes. This kernel has no IPv6 stack. Each `dalw-cli` run starts with an empty environment apart from `HOME` and `PATH`, reads stdin from `/dev/null` and runs under `strace -f -ff`, which writes one trace per process.
+The script runs itself again under `unshare -n`. The new namespace has only `lo`, which is down, and no IPv4 routes. This kernel has no IPv6 stack. On a kernel with IPv6, a new namespace lists two default routes on `lo` with the reject flag, `RTF_REJECT`. They refuse traffic, so isolation fails only on a default route without that flag. The route parser must classify three fixed tables correctly before its reading of the kernel counts. Each `dalw-cli` run starts with an empty environment apart from `HOME` and `PATH`, reads stdin from `/dev/null` and runs under `strace -f -ff`, which writes one trace per process.
 
 `build/net-probe` is the control. It connects to 192.0.2.1 port 80, and a forked child tries 2001:db8::1 port 80. Both addresses are reserved for documentation. The probe runs through the same wrapper before and after the `dalw-cli` runs:
 
@@ -67,16 +67,19 @@ The counter that finds 3 socket operations in each probe run finds none in any o
 
 ## Failure tests
 
-The script was run against six broken setups. Each one made it exit 1.
+The script was run against seven broken setups. Each one made it exit 1.
 
 | Setup | Result |
 |---|---|
 | Wrapper that runs the probe before `dalw-cli` | `ATTEMPTS_OBSERVED`, 24 socket operations counted although all failed |
-| Wrapper that writes `$HOME/.dalw-cache` | File audit fails |
+| Wrapper that writes `$HOME/.dalw-cache` | File audit `INCONSISTENT` |
 | `cite` that always reads the unchanged source | Tamper case fails: exit 0 with a receipt |
 | `cite` that reports offset 2199 | Intact case fails: the bytes at 2199 are not `4173` |
-| `STRACE=/nonexistent` | Both citation cases run, network `UNMEASURED` |
+| `STRACE=/nonexistent` | Both citation cases pass, network `UNMEASURED` with attempt count `null` |
+| `strace` installed, `ptrace` refused by a seccomp filter | Both citation cases pass, network and file audit `UNMEASURED`, `PTRACE_TRACEME: Operation not permitted` printed |
 | `UNSHARE=/nonexistent` | Network `UNMEASURED`, probe not started |
+
+The route parser was also given an IPv6 table with the two reject defaults from a new namespace, which counts as isolated, and tables with a gateway default or an unreadable flags field, which do not.
 
 ## Limits
 
