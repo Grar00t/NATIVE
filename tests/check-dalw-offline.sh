@@ -205,15 +205,29 @@ printf 'entered with: %s\nnamespace: %s (caller %s)\n' "$DALW_OFFLINE_STAGE" "$n
 printf 'interfaces: %s\nipv4 routes=%s default=%s reject=%s\nipv6 %s\nisolation: %s\n' \
     "$ifaces" "$v4_routes" "$v4_default" "$v4_reject" "$v6_note" "$isolation"
 
+# Checks that could not run are counted as skipped, not failed. Any skipped
+# control check keeps network coverage from VERIFIED_OFFLINE.
+control_skipped=0
 control() {
     if [ "$isolation" != ok ]; then
         printf 'control %s skipped: no isolated namespace, so no packet is attempted\n' "$1"
-        control_bad=$((control_bad + 1))
+        control_skipped=$((control_skipped + 5))
         return
     fi
     run "$1" "$probe"
+    check control "probe exited 0 (no connection established or in progress)" test "$(rc_of "$1")" -eq 0
+    if [ "$tracing" != yes ]; then
+        printf '  trace: processes=null ipv4/ipv6 socket operations=null\n'
+        printf '  skip 4 trace checks: no working tracer\n'
+        control_skipped=$((control_skipped + 4))
+        return
+    fi
     v4_pattern='^connect\(.*sa_family=AF_INET,.*inet_addr\("192\.0\.2\.1"\).*= -1 ENETUNREACH'
     v6_pattern='^(socket\(AF_INET6|connect\(.*sa_family=AF_INET6)'
+    # An IPv6 attempt is refused when the kernel has no IPv6 (socket fails with
+    # EAFNOSUPPORT) or the namespace has no route or no usable source address
+    # (connect fails with ENETUNREACH or EADDRNOTAVAIL).
+    v6_refused='^socket\(AF_INET6,.*= -1 EAFNOSUPPORT |^connect\(.*sa_family=AF_INET6,.*"2001:db8::1".*= -1 (ENETUNREACH|EADDRNOTAVAIL) '
     v4_file='' v6_file=''
     for f in "$h/trace/$1".*; do
         if [ -e "$f" ] && grep -Eq "$v4_pattern" "$f"; then v4_file=$f; fi
@@ -223,15 +237,17 @@ control() {
     inet=$(trace_of "$1" | grep -E "^($net_re)\\(.*AF_INET" | count .)
     printf '  trace: processes=%s ipv4/ipv6 socket operations=%s\n' "$(processes "$1")" "$inet"
     trace_of "$1" | grep -E "^($net_re)\\(" | sed 's/^/  trace| /'
-    check control "probe exited 0 (no connection established or in progress)" test "$(rc_of "$1")" -eq 0
     check control "tracer recorded the probe execve" traced "$1"
     check control "IPv4 connect to 192.0.2.1:80 traced and refused with ENETUNREACH" test -n "$v4_file"
     check control "IPv6 attempt traced in a forked child and refused" \
-        sh -c 'test -n "$1" && test "$1" != "$2" && printf "%s\n" "$3" | grep -Eq "= -1 (ENETUNREACH|EAFNOSUPPORT) "' \
-        sh "$v6_file" "$v4_file" "$v6_line"
+        sh -c 'test -n "$1" && test "$1" != "$2" && printf "%s\n" "$3" | grep -Eq "$4"' \
+        sh "$v6_file" "$v4_file" "$v6_line" "$v6_refused"
     check control "counter used for dalw-cli counts the control attempts (>= 2)" test "$inet" -ge 2
     case $v6_line in
-        *EAFNOSUPPORT*) printf '  note: IPv6 was refused by the kernel (EAFNOSUPPORT), not by routing; the IPv4 attempt is the isolation control\n' ;;
+        'socket(AF_INET6,'*'= -1 EAFNOSUPPORT '*)
+            printf '  note: IPv6 was refused by the kernel (EAFNOSUPPORT), not by routing; the IPv4 attempt is the isolation control\n' ;;
+        'connect('*'= -1 EADDRNOTAVAIL '*)
+            printf '  note: IPv6 connect was refused with EADDRNOTAVAIL: the namespace has no usable IPv6 source address\n' ;;
     esac
 }
 
@@ -412,7 +428,8 @@ printf '  [harness] $EV/work and $EV/home (empty directories created before the 
 
 if [ -n "$untraced" ] && [ "$tracing" = yes ]; then printf 'untraced dalw-cli runs:%s\n' "$untraced"; fi
 if [ "$tracing" = yes ] && [ -z "$untraced" ] && [ "$dalw_net" -gt 0 ]; then network=ATTEMPTS_OBSERVED
-elif [ "$tracing" != yes ] || [ "$isolation" != ok ] || [ "$control_bad" -ne 0 ] || [ -n "$untraced" ]; then
+elif [ "$tracing" != yes ] || [ "$isolation" != ok ] || [ "$control_bad" -ne 0 ] || [ "$control_skipped" -ne 0 ] ||
+    [ -n "$untraced" ]; then
     network=UNMEASURED
 else network=VERIFIED_OFFLINE; fi
 if [ "$intact_bad" -eq 0 ]; then intact=PASSED; else intact=FAILED; fi
@@ -432,6 +449,7 @@ quote_at_text=${quote_offset:+$quote_offset bytes} quote_len_text=${quote_length
     printf 'Network-class syscalls by dalw-cli, any address family: %s\n' "$syscalls"
     printf 'File Audit Status: %s\n' "$audit"
     printf 'Failed checks: intact=%s tamper=%s control=%s audit=%s\n' "$intact_bad" "$tamper_bad" "$control_bad" "$audit_bad"
+    printf 'Skipped control checks (no tracer or no namespace): %s\n' "$control_skipped"
 } >"$h/summary.txt"
 printf '\n== Summary\n'
 cat "$h/summary.txt"
