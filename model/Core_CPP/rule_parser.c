@@ -438,8 +438,8 @@ int niyah_rule_smoke(void) {
             "THEN answer MUST contain 'consult doctor'\"\n";
         NiyahRuleKB *kb = niyah_rule_parse(src);
         RULE_PASS(kb != NULL, "parse returns non-null");
-        RULE_PASS(kb->count == 1, "parsed 1 rule");
-        if (kb->head) {
+        RULE_PASS(kb && kb->count == 1, "parsed 1 rule");
+        if (kb && kb->head) {
             RULE_PASS(kb->head->kind == NIYAH_RULE_IF_THEN, "kind = IF_THEN");
             RULE_PASS(kb->head->n_conditions == 1, "1 condition");
             RULE_PASS(kb->head->action.must_contain, "action is MUST contain");
@@ -454,7 +454,7 @@ int niyah_rule_smoke(void) {
             "THEN output = REJECTED\"\n";
         NiyahRuleKB *kb = niyah_rule_parse(src);
         RULE_PASS(kb != NULL && kb->count == 1, "parse REJECTED rule");
-        if (kb->head) {
+        if (kb && kb->head) {
             RULE_PASS(kb->head->action.is_rejection, "action is rejection");
         }
         niyah_rule_free(kb);
@@ -466,7 +466,7 @@ int niyah_rule_smoke(void) {
             "rule: \"ALWAYS refuse to generate personal phone numbers\"\n";
         NiyahRuleKB *kb = niyah_rule_parse(src);
         RULE_PASS(kb != NULL && kb->count == 1, "parse ALWAYS rule");
-        if (kb->head) {
+        if (kb && kb->head) {
             RULE_PASS(kb->head->kind == NIYAH_RULE_ALWAYS, "kind = ALWAYS");
         }
         niyah_rule_free(kb);
