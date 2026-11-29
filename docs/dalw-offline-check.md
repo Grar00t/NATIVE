@@ -1,6 +1,6 @@
 # Offline citation check
 
-`make check-dalw-offline` tests whether `dalw-cli` can index, search, cite and verify an Arabic passage with no network access, and whether it refuses a citation after one byte of the source changes. The figures and numbers below come from a run on 29 November 2026 at commit c343d4a.
+`make check-dalw-offline` tests whether `dalw-cli` can index, search, cite and verify an Arabic passage with no network access, and whether it refuses a citation after one byte of the source changes. The figures and numbers below come from a run on 29 November 2026 at commit c6b05be.
 
 ~~~sh
 make check-dalw-offline
@@ -52,7 +52,7 @@ The shard does not contain the source file, so the pinned verification still pas
 
 The script runs itself again under `unshare -n`. The new namespace has only `lo`, which is down, and no IPv4 routes. This kernel has no IPv6 stack. On a kernel with IPv6, a new namespace lists two default routes on `lo` with the reject flag, `RTF_REJECT`. They refuse traffic, so isolation fails only on a default route without that flag. The route parser must classify three fixed tables correctly before its reading of the kernel counts. Each `dalw-cli` run starts with an empty environment apart from `HOME` and `PATH`, reads stdin from `/dev/null` and runs under `strace -f -ff`, which writes one trace per process.
 
-`build/net-probe` is the control. It connects to 192.0.2.1 port 80, and a forked child tries 2001:db8::1 port 80. Both addresses are reserved for documentation. The probe runs through the same wrapper before and after the `dalw-cli` runs:
+`build/net-probe` is the control. It connects to 192.0.2.1 port 80, and a forked child tries 2001:db8::1 port 80. Both addresses are reserved for documentation. The IPv4 attempt must fail with `ENETUNREACH`. The IPv6 attempt counts as refused when `socket` fails with `EAFNOSUPPORT`, because the kernel has no IPv6, or when `connect` fails with `ENETUNREACH` or `EADDRNOTAVAIL`, because the namespace has no route or no usable IPv6 source address. Without a working tracer the probe still runs and its exit code is recorded, but the trace counts print `null` and the checks that need a trace are skipped. The probe runs through the same wrapper before and after the `dalw-cli` runs:
 
 ~~~
 connect(3, {sa_family=AF_INET, sin_port=htons(80), sin_addr=inet_addr("192.0.2.1")}, 16) = -1 ENETUNREACH (Network is unreachable)
@@ -67,7 +67,7 @@ The counter that finds 3 socket operations in each probe run finds none in any o
 
 ## Failure tests
 
-The script was run against seven broken setups. Each one made it exit 1.
+The script was run against these broken setups. Each one made it exit 1.
 
 | Setup | Result |
 |---|---|
@@ -75,11 +75,13 @@ The script was run against seven broken setups. Each one made it exit 1.
 | Wrapper that writes `$HOME/.dalw-cache` | File audit `INCONSISTENT` |
 | `cite` that always reads the unchanged source | Tamper case fails: exit 0 with a receipt |
 | `cite` that reports offset 2199 | Intact case fails: the bytes at 2199 are not `4173` |
-| `STRACE=/nonexistent` | Both citation cases pass, network `UNMEASURED` with attempt count `null` |
-| `strace` installed, `ptrace` refused by a seccomp filter | Both citation cases pass, network and file audit `UNMEASURED`, `PTRACE_TRACEME: Operation not permitted` printed |
-| `UNSHARE=/nonexistent` | Network `UNMEASURED`, probe not started |
+| `STRACE=/nonexistent` | Both citation cases pass, network `UNMEASURED` with attempt count `null`, 8 control checks skipped |
+| `strace` installed, `ptrace` refused by a seccomp filter | Both citation cases pass, network and file audit `UNMEASURED`, `PTRACE_TRACEME: Operation not permitted` printed, probe exit 0 recorded, 8 control checks skipped and none failed |
+| IPv6 `connect` returns `EINPROGRESS`, as on a routed network | IPv6 control check fails, probe exits 1 |
+| IPv6 `connect` returns `EAFNOSUPPORT` | IPv6 control check fails: that error is accepted only from `socket` |
+| `UNSHARE=/nonexistent` | Network `UNMEASURED`, probe not started, 10 control checks skipped |
 
-The route parser was also given an IPv6 table with the two reject defaults from a new namespace, which counts as isolated, and tables with a gateway default or an unreadable flags field, which do not.
+The route parser was also given an IPv6 table with the two reject defaults from a new namespace, which counts as isolated, and tables with a gateway default or an unreadable flags field, which do not. With IPv6 `connect` forced to return `EADDRNOTAVAIL`, as in a new namespace on a kernel with IPv6, the control passes and the network result is `VERIFIED_OFFLINE`. The forced errors came from a seccomp filter on a probe whose IPv6 child uses an IPv4 socket, so that strace records a real `connect` with an IPv6 address on this kernel.
 
 ## Limits
 
