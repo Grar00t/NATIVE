@@ -34,8 +34,9 @@ int niyah_crawl_enqueue(NiyahCrawlFrontier *frontier,
     char *copy;
     if (!frontier || !url || url[0] == '\0') return 0;
     for (i = 0u; i < frontier->count; ++i) {
-        if (strcmp(frontier->items[i].url, url) == 0 &&
-            frontier->items[i].depth <= depth) {
+        if (strcmp(frontier->items[i].url, url) == 0) {
+            if (i >= frontier->head && depth < frontier->items[i].depth)
+                frontier->items[i].depth = depth;
             return 0;
         }
     }
@@ -57,13 +58,12 @@ int niyah_crawl_enqueue(NiyahCrawlFrontier *frontier,
 }
 
 int niyah_crawl_pop(NiyahCrawlFrontier *frontier, NiyahCrawlTarget *out) {
-    if (!frontier || !out || frontier->count == 0u) return 0;
-    *out = frontier->items[0];
-    if (frontier->count > 1u) {
-        memmove(frontier->items,
-                frontier->items + 1u,
-                (frontier->count - 1u) * sizeof(*frontier->items));
-    }
-    frontier->count--;
+    char *copy;
+    if (!frontier || !out || frontier->head >= frontier->count) return 0;
+    copy = dup_string(frontier->items[frontier->head].url);
+    if (!copy) return 0;
+    out->url = copy;
+    out->depth = frontier->items[frontier->head].depth;
+    frontier->head++;
     return 1;
 }
