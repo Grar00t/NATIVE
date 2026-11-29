@@ -111,7 +111,10 @@ int niyah_gguf_map_smoke(void) {
     FILE *f;
     int failures = 0;
     f = fopen(path, "wb");
-    if (!f) return 1;
+    if (!f) {
+        (void)fprintf(stderr, "[FAIL] gguf map smoke: cannot create %s\n", path);
+        return 1;
+    }
     if (fwrite(header, 1u, sizeof(header), f) != sizeof(header)) ++failures;
     if (fclose(f) != 0) ++failures;
     if (failures == 0) {
