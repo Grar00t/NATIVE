@@ -8,7 +8,10 @@
 | BIOS kernel | [MIT](hadeed/LICENSE) |
 | Boot display bitmap font | [Public domain notice](hadeed/kernel/fonts/font8x8_basic.h) |
 | Desktop drawing library (Olive.c) | [MIT, at the head of the file](hadeed/desktop/third_party/olive.c) |
-| Pre-rendered Arabic desktop labels (Noto Sans Arabic) | [SIL OFL 1.1](hadeed/desktop/assets-NOTICE.md) |
+| Bidirectional text algorithm (SheenBidi) | [Apache-2.0](hadeed/desktop/third_party/sheenbidi/LICENSE) |
+| Noto Sans Arabic font files and the glyphs built from them | [SIL OFL 1.1](hadeed/desktop/third_party/fonts/OFL-NotoSansArabic.txt) |
+| Noto Sans font files and the glyphs built from them | [SIL OFL 1.1](hadeed/desktop/third_party/fonts/OFL-NotoSans.txt) |
+| Noto Sans Hebrew font file and the glyphs built from it | [SIL OFL 1.1](hadeed/desktop/third_party/fonts/OFL-NotoSansHebrew.txt) |
 | Ribat object and capability sources | [MIT](ribat/LICENSE) |
 
 The other assembly, model, and retrieval sources carry their individual source notices. The root [MIRROR LICENSE v1.0](LICENSE) applies only to original NATIVE material whose rights are held by Suliman Alshammari and that does not carry separate license terms. It does not replace or add conditions to any component license, source notice, or previously granted rights. Source revisions and file digests are recorded in [the source manifest](components.lock.json) and [the import table](docs/imports.tsv).
