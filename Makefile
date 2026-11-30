@@ -30,6 +30,7 @@ check-host: all
 	sh tests/integration.sh
 	sh tests/assembly-models.sh
 	$(HADEED_MAKE) static-test memory-test trace-verify m4-trace-verify
+	$(MAKE) -C hadeed -f desktop/Makefile text-test
 
 check-boot: hadeed
 	$(HADEED_MAKE) runtime-test
@@ -51,7 +52,14 @@ clean:
 check-imports:
 	sh tests/check-imports.sh
 
-check-host: check-imports check-local-only
+check-host: check-imports check-local-only check-no-telemetry
+
+# Network code, host names and identifiers need a reviewed entry; see
+# docs/privacy.md.
+.PHONY: check-no-telemetry
+check-no-telemetry:
+	sh tests/check-no-telemetry.sh
+	sh tests/check-no-telemetry-test.sh
 
 .PHONY: check-local-only
 check-local-only:
@@ -121,6 +129,11 @@ check-agents: build/think
 
 all: build/think
 check-host: check-agents
+
+.PHONY: check-pe
+check-components: check-pe
+check-pe:
+	$(MAKE) -C tools/pe test
 
 .PHONY: check-ribat check-al-kimiyya
 check-components: check-ribat check-al-kimiyya

@@ -42,6 +42,19 @@ static bool equals(const char *in, const char *end, const char *literal)
     return (size_t)(end - in) == n && memcmp(in, literal, n) == 0;
 }
 
+/* Appends a path or query, writing each space as "%20". */
+static bool append_encoded(char *out, size_t cap, size_t *len,
+                           const char *begin, const char *end)
+{
+    for (const char *p = begin; p < end; ++p) {
+        if (*p == ' ') {
+            if (!append_char(out, cap, len, '%') || !append_char(out, cap, len, '2') ||
+                !append_char(out, cap, len, '0')) return false;
+        } else if (!append_char(out, cap, len, *p)) return false;
+    }
+    return true;
+}
+
 /* RFC 3986, section 5.2.4. Appends the path [in, end) without dot segments.
  * Output before *len, such as the scheme and host, is never removed. */
 static bool remove_dot_segments(const char *in, const char *end,
@@ -66,7 +79,7 @@ static bool remove_dot_segments(const char *in, const char *end,
         } else {
             const char *segment_end = in + (*in == '/');
             while (segment_end < end && *segment_end != '/') ++segment_end;
-            if (!append_range(out, cap, len, in, segment_end)) return false;
+            if (!append_encoded(out, cap, len, in, segment_end)) return false;
             in = segment_end;
         }
     }
@@ -84,6 +97,10 @@ bool niyah_url_canonicalize(const char *input, char *output, size_t output_size)
     if (prefix_ci(p, "https://")) { scheme = "https://"; scheme_len = 8u; }
     else if (prefix_ci(p, "http://")) { scheme = "http://"; scheme_len = 7u; }
     else return false;
+
+    /* Control bytes are never part of a URL (RFC 3986, section 2). */
+    for (const char *q = input; *q && *q != '#'; ++q)
+        if ((unsigned char)*q < 0x20u || *q == 0x7f) return false;
 
     size_t len = 0u;
     if (!append_range(output, output_size, &len, scheme, scheme + scheme_len)) return false;
@@ -112,9 +129,18 @@ bool niyah_url_canonicalize(const char *input, char *output, size_t output_size)
         }
     }
 
+    /* Userinfo keeps its case; the host after the last "@" does not. */
+    size_t host_name = 0u;
+    for (size_t i = 0u; i < host_len; ++i) {
+        if (host_start[i] == ' ' || host_start[i] == '\\') return false;
+        if (host_start[i] == '@') host_name = i + 1u;
+    }
+    /* RFC 9110, section 4.2.1: an empty host is invalid. */
+    if (host_name == host_len || host_start[host_name] == ':') return false;
     for (size_t i = 0u; i < host_limit; ++i) {
         unsigned char c = (unsigned char)host_start[i];
-        if (!append_char(output, output_size, &len, (char)tolower(c))) return false;
+        if (i >= host_name) c = (unsigned char)tolower(c);
+        if (!append_char(output, output_size, &len, (char)c)) return false;
     }
 
     /* The path loses dot segments and is never empty. The query is kept as
@@ -124,7 +150,7 @@ bool niyah_url_canonicalize(const char *input, char *output, size_t output_size)
     if (!remove_dot_segments(p, path_end, output, output_size, &len)) return false;
     if (len == path_start && !append_char(output, output_size, &len, '/')) return false;
     if (*path_end == '?' &&
-        !append_range(output, output_size, &len, path_end, path_end + strcspn(path_end, "#")))
+        !append_encoded(output, output_size, &len, path_end, path_end + strcspn(path_end, "#")))
         return false;
     return true;
 }

@@ -6,6 +6,12 @@
 | Language implementation | [MIT](lang/LICENSE) |
 | Morphology sources imported into the assembly tools | [MIT](asm/src/morph_tokenizer/upstream/LICENSE) |
 | BIOS kernel | [MIT](hadeed/LICENSE) |
+| Boot display bitmap font | [Public domain notice](hadeed/kernel/fonts/font8x8_basic.h) |
+| Desktop drawing library (Olive.c) | [MIT, at the head of the file](hadeed/desktop/third_party/olive.c) |
+| Bidirectional text algorithm (SheenBidi) | [Apache-2.0](hadeed/desktop/third_party/sheenbidi/LICENSE) |
+| Noto Sans Arabic font files and the glyphs built from them | [SIL OFL 1.1](hadeed/desktop/third_party/fonts/OFL-NotoSansArabic.txt) |
+| Noto Sans font files and the glyphs built from them | [SIL OFL 1.1](hadeed/desktop/third_party/fonts/OFL-NotoSans.txt) |
+| Noto Sans Hebrew font file and the glyphs built from it | [SIL OFL 1.1](hadeed/desktop/third_party/fonts/OFL-NotoSansHebrew.txt) |
 | Ribat object and capability sources | [MIT](ribat/LICENSE) |
 | yyjson 0.13.0 JSON reader, copyright 2020 YaoYuan | [MIT](third_party/yyjson/LICENSE) |
 
