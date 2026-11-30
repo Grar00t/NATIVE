@@ -2,6 +2,7 @@
 """Exercise the freestanding desktop through QEMU's real PS/2 input path."""
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,22 @@ import time
 
 class CheckFailure(RuntimeError):
     pass
+
+
+# name: x, y, width, height, first 16 hex digits of the SHA-256 of the RGB bytes.
+# Recorded from frames reviewed by eye. A deliberate theme change must update the
+# value and the review.
+THEME_RECTANGLES = {
+    "moon": (760, 70, 130, 120, "5bd938f27298b9e6"),
+    "dunes": (200, 540, 360, 140, "b1bf791abe1cec31"),
+    "launcher-button": (704, 720, 116, 40, "c532422142f2d5b4"),
+    "memory-button": (832, 720, 176, 40, "9c8dea5cd3501809"),
+    "title-bar": (280, 200, 560, 44, "29aa6c793ffc6f22"),
+    "close-button": (796, 208, 32, 28, "91eed094308180a1"),
+    "dialog-button": (714, 482, 102, 34, "fb4833e9e242efa8"),
+    "launcher-menu": (560, 532, 260, 172, "873fd0e5c1d1e417"),
+    "launcher-glass": (560, 532, 260, 172, "396da118bdbeab89"),
+}
 
 
 class QMPPipes:
@@ -333,8 +350,99 @@ class DesktopCheck:
         self.wait_frame("08-final-desktop", lambda frame:
                         frame.region(500, 220, 150, 80) == restore_center)
         print("PS2_WINDOW_DRAG_AND_RESTORE=PASS", flush=True)
+        self.theme(baseline)
         self.healthy()
         print("HADEED_DESKTOP_CHECK=PASS", flush=True)
+
+    def fixed_rectangle(self, frame, name):
+        x, y, width, height, expected = THEME_RECTANGLES[name]
+        actual = hashlib.sha256(frame.region(x, y, width, height)).hexdigest()[:16]
+        if actual != expected:
+            raise CheckFailure("theme rectangle %s at %d,%d %dx%d is %s, expected %s"
+                               % (name, x, y, width, height, actual, expected))
+
+    def click_until(self, marker):
+        before = len(self.log())
+        self.click()
+        self.wait_marker(marker, before)
+
+    def theme(self, baseline):
+        """Pixel checks of the theme. The pointer is parked outside every
+        sampled rectangle."""
+        self.move(60, 480)
+        desktop = self.wait_frame("09-theme-desktop", lambda frame:
+                                  frame.pixel(398 + 3, 222 + 7) != (247, 251, 255))
+        for name in ("moon", "dunes", "launcher-button", "memory-button"):
+            self.fixed_rectangle(desktop, name)
+        print("THEME_WALLPAPER_AND_TASKBAR=PASS", flush=True)
+
+        before = len(self.log())
+        self.key("m")
+        self.wait_marker("DESKTOP_WINDOW_OPEN", before)
+        # The window returns to where the drag left it.
+        window = self.wait_frame("10-theme-window", lambda frame:
+                                 self.window_visible(frame, 280, 200))
+        for name in ("title-bar", "close-button", "dialog-button"):
+            self.fixed_rectangle(window, name)
+        # Rounded top corner: the corner pixel is not title bar paint.
+        if window.pixel(280, 200) == window.pixel(280 + 30, 200 + 12):
+            raise CheckFailure("window corner is not rounded")
+        # A soft shadow below the window darkens the wallpaper and fades out.
+        below = [sum(desktop.pixel(500, y)) - sum(window.pixel(500, y))
+                 for y in (541, 545, 549, 553, 558)]
+        if not (below[0] > below[1] > below[2] > below[3] > below[4] == 0):
+            raise CheckFailure("window shadow does not fade: %r" % below)
+        print("THEME_WINDOW_FRAME_AND_SHADOW=PASS", flush=True)
+
+        # The task button of an open window is pressed: its bevel is swapped, so
+        # the top edge is dark. Closed, the same edge is light.
+        edge = (900, 721)
+        if sum(window.pixel(*edge)) >= sum(desktop.pixel(*edge)) - 100:
+            raise CheckFailure("task button bevel does not change when pressed")
+        print("THEME_BUTTON_BEVEL=PASS", flush=True)
+
+        # Drag the window under the launcher menu, so the glass has a bright
+        # surface behind part of it.
+        self.move(764, 730)
+        self.click_until("DESKTOP_LAUNCHER_OPEN")
+        self.move(60, 480)
+        menu = self.wait_frame("13-theme-launcher", lambda frame:
+                               frame.pixel(600, 560) != desktop.pixel(600, 560))
+        self.fixed_rectangle(menu, "launcher-menu")
+        before = len(self.log())
+        self.key("esc")
+        self.wait_marker("DESKTOP_LAUNCHER_CLOSE", before)
+        self.move(350, 220)
+        self.button(True)
+        self.move(398, 428)
+        self.button(False)
+        self.move(764, 730)
+        self.click_until("DESKTOP_LAUNCHER_OPEN")
+        self.move(60, 480)
+        over_window = self.wait_frame("14-theme-glass", lambda frame:
+                                      sum(frame.pixel(600, 560)) > sum(menu.pixel(600, 560)) + 60)
+        # Translucent, not opaque: the window brightens the panel, and the panel
+        # still differs from the bare window body.
+        if over_window.pixel(600, 560) == (236, 242, 249):
+            raise CheckFailure("launcher menu is not drawn over the window")
+        self.fixed_rectangle(over_window, "launcher-glass")
+        print("THEME_LAUNCHER_GLASS=PASS", flush=True)
+
+        # Each menu entry works: close the window, then open it again.
+        self.move(700, 670)
+        self.click_until("DESKTOP_WINDOW_CLOSE")
+        self.move(764, 730)
+        self.click_until("DESKTOP_LAUNCHER_OPEN")
+        self.move(700, 618)
+        self.click_until("DESKTOP_WINDOW_OPEN")
+        before = len(self.log())
+        self.key("esc")
+        self.wait_marker("DESKTOP_WINDOW_CLOSE", before)
+        self.move(60, 480)
+        self.wait_frame("15-theme-restored", lambda frame:
+                        frame.region(228, 160, 596, 545) ==
+                        desktop.region(228, 160, 596, 545))
+        print("THEME_LAUNCHER_ENTRIES=PASS", flush=True)
 
     def close(self):
         if self.transport is not None:
