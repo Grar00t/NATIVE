@@ -96,6 +96,22 @@ int main(void)
     resolves(rfc_base, "HTTPS://Example.com/x", "https://example.com/x");
     resolves(rfc_base, "./a:b", "http://a/b/c/a:b");
 
+    /* RFC 3986 section 2 allows no control characters or spaces. A control
+     * byte would end a request line early, so the URL is refused. */
+    resolves(rfc_base, "g\r\nHost: other.example", NULL);
+    resolves(rfc_base, "g\th", NULL);
+    resolves(rfc_base, "g\x7f", NULL);
+    canonical("http://example.com/a\nb", NULL);
+    canonical("http://example.com/?q=\x01", NULL);
+    canonical("http://exa mple.com/", NULL);
+    canonical("http://good.example\\@other.example/", NULL);
+    /* A space in a path or query is written as %20. */
+    canonical("http://example.com/my page?q=a b", "http://example.com/my%20page?q=a%20b");
+    resolves("http://a/b/c", "x y", "http://a/b/x%20y");
+
+    /* Section 6.2.2.1: scheme and host ignore case, userinfo does not. */
+    canonical("HTTP://User:PassWord@Example.COM:80/x", "http://User:PassWord@example.com/x");
+
     assert(failures == 0);
     return 0;
 }
