@@ -67,5 +67,6 @@ asan: clean test
 clean:
 	rm -f *.o $(TEST_BINS) niyah-telemetry-test.jsonl niyah-storage-test.tmp
 
-%.o: %.c
+# Each object depends on every header here, so a changed struct rebuilds its users.
+%.o: %.c $(wildcard *.h)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c -o $@ $<

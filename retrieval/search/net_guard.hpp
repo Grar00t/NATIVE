@@ -35,11 +35,14 @@ inline bool ipv6_public(const std::uint8_t *b) {  // 16 bytes
         return ipv4_public(std::uint32_t(b[at]) << 24 | std::uint32_t(b[at + 1]) << 16 |
                            std::uint32_t(b[at + 2]) << 8 | std::uint32_t(b[at + 3]));
     };
+    if (std::memcmp(b, zero15, 12) == 0) return false;      // ::a.b.c.d, IPv4-compatible (deprecated)
     if (std::memcmp(b, zero15, 10) == 0 && b[10] == 0xff && b[11] == 0xff) return v4(12);  // ::ffff:a.b.c.d
     static const std::uint8_t nat64[12] = {0, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0};
     if (std::memcmp(b, nat64, 12) == 0) return v4(12);                                      // 64:ff9b::/96
+    if (std::memcmp(b, nat64, 4) == 0 && b[4] == 0 && b[5] == 1) return false;              // 64:ff9b:1::/48 local NAT64
+    if (b[0] == 0x20 && b[1] == 0x02) return v4(2);         // 2002::/16, 6to4 carries an IPv4 address
     if ((b[0] & 0xfe) == 0xfc) return false;                // fc00::/7 unique local
-    if (b[0] == 0xfe && (b[1] & 0xc0) == 0x80) return false;  // fe80::/10 link-local
+    if (b[0] == 0xfe && (b[1] & 0x80) == 0x80) return false;  // fe80::/10 link-local, fec0::/10 site-local
     if (b[0] == 0xff) return false;                         // multicast
     return true;
 }

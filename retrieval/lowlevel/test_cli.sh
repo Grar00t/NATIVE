@@ -17,6 +17,14 @@ for mode in info verify; do
     fi
     grep -q '^stdout:' err
 done
+# A shard one byte short or long no longer opens, even without DALW_VERIFY.
+size=$(wc -c < a.dalw)
+head -c $((size - 1)) a.dalw > short.dalw
+cp a.dalw long.dalw; printf x >> long.dalw
+for bad in short.dalw long.dalw; do
+    reject "$cli" info "$bad"
+    reject "$cli" search "$bad" 1 البحث
+done
 "$cli" search a.dalw 1 البحث المحلي > hit
 grep -q '"title":"فهرس"' hit
 grep -q '"offset":18446744073709551615,"length":4294967295' hit

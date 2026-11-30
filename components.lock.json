@@ -58,6 +58,12 @@
       "branch_at_import": "main",
       "import": "Complete source tree, tests, license and design documents",
       "repository": "Grar00t/ribat"
+    },
+    "yyjson": {
+      "revision": "6447536015f3d600f3d65323b10976103b337ca7",
+      "tag": "0.13.0",
+      "import": "JSON reader source and license for the SearXNG result parser in model/Core_CPP/casper_rag.c",
+      "repository": "https://github.com/ibireme/yyjson.git"
     }
   },
   "scope": {

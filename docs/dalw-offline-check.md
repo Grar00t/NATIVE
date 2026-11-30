@@ -83,12 +83,23 @@ The script was run against these broken setups. Each one made it exit 1.
 
 The route parser was also given an IPv6 table with the two reject defaults from a new namespace, which counts as isolated, and tables with a gateway default or an unreadable flags field, which do not. With IPv6 `connect` forced to return `EADDRNOTAVAIL`, as in a new namespace on a kernel with IPv6, the control passes and the network result is `VERIFIED_OFFLINE`. The forced errors came from a seccomp filter on a probe whose IPv6 child uses an IPv4 socket, so that strace records a real `connect` with an IPv6 address on this kernel.
 
+## Reported run on a kernel with IPv6
+
+On 29 November 2026 the target was run at commit 5cb68ba, the merge of these changes, inside a Debian x86-64 guest under QEMU. The guest kernel had IPv6, `ptrace` worked and strace was version 6.13. The results below were reported with an evidence archive, `NATIVE-5cb68ba-Dalw-IPv6-ptrace-proof.zip`, SHA-256 `ad02e93a65bc077c0bb17c90fa43ea838d56cecc2c43a8d640077c1701e07976`. The archive was not checked when this page was written.
+
+- `make check-dalw-offline` exited 0 and reported `VERIFIED_OFFLINE`.
+- Separately, strace recorded a successful TCP connection on `::1` with one byte sent each way, so the guest's IPv6 stack worked.
+- In the isolated namespace, the probe's forked child connected to 2001:db8::1 and failed with `EADDRNOTAVAIL`, before and after the `dalw-cli` runs.
+- The 8 `dalw-cli` runs were traced and made no network system calls. `sidra.dalw` was the only file written in the checked working directory and HOME.
+- The quote was read at byte 2200 with length 4. After the period at byte 2204 changed, `cite` exited 1 without a receipt. Restoring the period gave the same receipt byte for byte.
+- On the QEMU host, where `ptrace` was blocked, the check reported `UNMEASURED` with attempt count `null` and `make` exited 2.
+
 ## Limits
 
 A matching SHA-256 shows that two byte ranges are equal. It does not show who wrote the passage or that 4173 answers the question correctly.
 
 strace records the system calls of the traced processes. The result covers `index`, `search`, `cite` and `verify` on these inputs. `search-any`, `batch-match`, `duplicates` and `fingerprints` did not run.
 
-The IPv6 attempt failed when the socket was created, because the kernel has no IPv6 support. An IPv6 `connect` was not traced on this machine. The IPv4 attempt is the evidence that the namespace has no route.
+In the container used for the main run the kernel has no IPv6 support, so the IPv6 attempt failed when the socket was created and no IPv6 `connect` was traced there. The IPv4 attempt is the evidence that its namespace has no route. The reported run on a kernel with IPv6 covers the `connect` path.
 
 Measured with strace 6.8 on Linux 6.18.44 x86-64, running as root. `dalw-cli` SHA-256 `ca40b1e865a85a5015017ab204026e1691e881828a711f23405629144049d116`, source file SHA-256 `e600c8a90be06d868b7b0e135ca4c3e7b1fa1ed0a576b40822ef3d492d04628e`.

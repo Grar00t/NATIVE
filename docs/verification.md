@@ -22,7 +22,7 @@ The trainer in `model/` reads two Arabic records and exports a checkpoint. The t
 
 Model-file cases cover truncated and trailing bytes, unsupported versions, concurrent readers, and failures during allocation and publication. The failed-save case reopens the previous file and compares its bytes.
 
-The search regressions cover Arabic paths and text, 64 indexes, result metadata larger than 16 KiB, invalid TSV offsets and lengths, read failures and existing output files. The in-memory index tests also exercise tied scores, empty documents, full-length text, and retrying after a failed allocation. HTML extraction tests cover quoted attributes, comments, script and style contents, and link limits.
+The search regressions cover Arabic paths and text, 64 indexes, result metadata larger than 16 KiB, invalid TSV offsets and lengths, read failures and existing output files. The in-memory index tests also exercise tied scores, empty documents, full-length text, and retrying after a failed allocation. HTML extraction tests cover quoted attributes, comments, script and style contents, and link limits. The URL tests include the normal and abnormal reference examples of RFC 3986, section 5.4, and reject links with other schemes such as `mailto:` and `javascript:`. The robots tests cover RFC 9309 groups, rule precedence and wildcards, and files with CRLF line endings or comments. The crawl frontier tests check that a URL already crawled is not queued again. The SSRF guard tests cover IPv4 and IPv6 ranges that must not be fetched, including IPv4 addresses carried inside IPv6 forms.
 
 ### Search measurements
 
