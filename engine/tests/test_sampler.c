@@ -4,6 +4,13 @@
 #include <stdio.h>
 #include <string.h>
 
+/* Compare members: memcmp would also read the padding after temperature. */
+static int same_sampler(const NiyahSampler *a, const NiyahSampler *b)
+{
+    return memcmp(&a->config.temperature, &b->config.temperature, sizeof(float)) == 0 &&
+           a->config.seed == b->config.seed && a->state == b->state;
+}
+
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "sampler CHECK line=%d: %s\n", __LINE__, #x); return 1; } } while (0)
 
 int main(void)
@@ -22,10 +29,10 @@ int main(void)
     for (i = 0U; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
         logits[2] = invalid[i]; token = 99U;
         CHECK(niyah_sampler_sample(&sampler, logits, 3U, &token) == NIYAH_ERR_INVALID_CONFIG);
-        CHECK(token == 99U && memcmp(&sampler, &before, sizeof(sampler)) == 0);
+        CHECK(token == 99U && same_sampler(&sampler, &before));
         config.temperature = invalid[i];
         CHECK(niyah_sampler_init(&sampler, &config) == NIYAH_ERR_INVALID_CONFIG);
-        CHECK(memcmp(&sampler, &before, sizeof(sampler)) == 0);
+        CHECK(same_sampler(&sampler, &before));
     }
     config.temperature = FLT_MIN;
     CHECK(niyah_sampler_init(&sampler, &config) == NIYAH_OK);

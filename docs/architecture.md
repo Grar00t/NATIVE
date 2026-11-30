@@ -39,6 +39,16 @@ The buddy allocator tracks free blocks and live allocations by order. It accepts
 
 The attention model updates its parameters after each training example. Epoch `e` starts at zero and uses a learning rate of `0.025 × 32 / (32 + e)`. The first epoch uses 0.025 and epoch 32 uses 0.0125.
 
+## Ownership, concurrency and mappings
+
+When both arguments are non-null, `niyah_model_create` clears its output before reading the configuration. An uninitialized `NiyahModel` is therefore a valid argument, and after a failure the object is all zero. It does not release a model already stored in the object, so destroy that model first. `niyah_model_destroy` accepts a created, failed or zeroed model and leaves it zeroed. `niyah_model_mmap_load` and the checkpoint loaders read the output object first and refuse one that is not empty, so pass them a zero-initialized object.
+
+The Ribat capability table has no locking. Guard creation, guard revocation and owner restart modify the table, so callers serialize every call on one table. The table stays inside one trusted address space, as [the Ribat notes](ribat.md) describe.
+
+`casper_rag_query` keeps the time of the last request in static storage and is not safe to call from two threads at once. One HTTP exchange on POSIX has a single 7,000 ms deadline for connect, send and receive. Requests are at least 2,000 ms apart. A query makes up to three attempts. After a 403, 429 or 503 response to the first or second attempt it waits 1,500 or 3,000 ms, and after the third it returns without waiting.
+
+The GGUF reader and `niyah_model_mmap_load` map files read-only and do not copy them. Keep a mapped file unchanged until the mapping is closed. Truncating it can end the process with `SIGBUS` on Linux.
+
 ## Verification boundaries
 
 QEMU boots the raw disk image with a legacy BIOS. The guest writes its long-mode, memory and tensor results to debug port 0xe9. The optional debug-exit device maps guest success to process exit 33. The verifier checks this status and a fresh transcript in a unique temporary directory. A timeout, an absent emulator, an unexpected transcript, and a triple fault fail the check.

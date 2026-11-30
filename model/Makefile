@@ -1,13 +1,16 @@
 CC ?= cc
 AR ?= ar
 CPPFLAGS += -Iinclude -ICore_CPP -I../engine/include -I../engine/src -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE
+# yyjson build controls. include/niyah_yyjson.h stops the build without them.
+override CPPFLAGS += -I../third_party/yyjson -DYYJSON_DISABLE_FILE=1 -DYYJSON_DISABLE_NON_STANDARD=1 \
+	-DYYJSON_DISABLE_UTF8_VALIDATION=0 -DYYJSON_READER_DEPTH_LIMIT=64
 CFLAGS ?= -O2 -std=c11 -Wall -Wextra
 LDFLAGS ?= -static
 LDLIBS += -lm
 OUT := build
 LIB := $(OUT)/libniyah_model.a
 CORE := niyah_core niyah_train_full hybrid_reasoner constraint_solver rule_parser rule_source_guard proof_generator khz_q_svd khz_q_ising casper_rag casper_chronicle chronicle_pool
-SOURCES := $(addprefix Core_CPP/,$(addsuffix .c,$(CORE))) src/niyah_gguf_map.c tokenizer.c
+SOURCES := $(addprefix Core_CPP/,$(addsuffix .c,$(CORE))) src/niyah_gguf_map.c src/niyah_yyjson.c tokenizer.c
 ifneq ($(findstring mingw,$(shell $(CC) -dumpmachine)),)
 SOURCES += src/casper_ffi.c
 endif
@@ -15,7 +18,7 @@ OBJECTS := $(addprefix $(OUT)/,$(SOURCES:.c=.o)) $(OUT)/niyah_publish_internal.o
 BINS := niyah-model niyah-train niyah-hybrid niyah-query niyah-chronicle
 TESTS := test_raw_weights test_niyah_sampler test_proof_v1 test_rag_json test_gguf_infer test_chronicle_pool test_chronicle_api test_chronicle_stream
 ifeq ($(findstring mingw,$(shell $(CC) -dumpmachine)),)
-TESTS += test_local_http test_chronicle_alloc_fail test_chronicle_io test_chronicle_proof_stream_errors
+TESTS += test_local_http test_rag_retry test_chronicle_alloc_fail test_chronicle_io test_chronicle_proof_stream_errors
 endif
 .PHONY: all check clean
 .DELETE_ON_ERROR:
@@ -42,7 +45,7 @@ $(OUT)/test_chronicle_stream: private override LDFLAGS += -Wl,--wrap=fread
 $(OUT)/test_%: $(OUT)/tests/test_%.o $(LIB)
 	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
 check: all $(addprefix $(OUT)/,$(TESTS))
-	@set -e; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; mkdir -p "$$dir/build/release"; cd "$$dir"; for t in $(TESTS); do "$(CURDIR)/$(OUT)/$$t"; done
+	@set -e; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; mkdir -p "$$dir/build/release"; cd "$$dir"; for t in $(TESTS); do "$(CURDIR)/$(OUT)/$$t"; done; "$(CURDIR)/$(OUT)/niyah-hybrid" --smoke
 clean:
 	rm -rf $(OUT)
 -include $(wildcard $(OUT)/*.d $(OUT)/Core_CPP/*.d $(OUT)/src/*.d $(OUT)/tests/*.d)
