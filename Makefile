@@ -1,6 +1,9 @@
 JOBS ?= 2
 CMAKE_JOBS = $(if $(filter --jobserver-auth=% --jobserver-fds=%,$(MAKEFLAGS)),,--parallel $(JOBS))
 ENGINE_DIR := build/engine
+# hadeed/ is a pinned import. Its GNU as sources carry no .note.GNU-stack
+# section, so ld warns that kernel.elf has an executable stack.
+HADEED_MAKE = $(MAKE) -C hadeed AS="$(AS) --noexecstack"
 .DEFAULT_GOAL := all
 .PHONY: all engine lang asm hadeed check check-host check-boot clean
 
@@ -17,7 +20,7 @@ asm: lang
 	$(MAKE) -C asm
 
 hadeed:
-	$(MAKE) -C hadeed
+	$(HADEED_MAKE)
 
 check-host: all
 	sh tests/stream-progress.sh build/think
@@ -26,10 +29,10 @@ check-host: all
 	$(CC) -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -Iengine/include -static -o build/tensor-oracle tests/tensor_oracle.c $(ENGINE_DIR)/libniyah.a -lm
 	sh tests/integration.sh
 	sh tests/assembly-models.sh
-	$(MAKE) -C hadeed static-test memory-test trace-verify m4-trace-verify
+	$(HADEED_MAKE) static-test memory-test trace-verify m4-trace-verify
 
 check-boot: hadeed
-	$(MAKE) -C hadeed runtime-test
+	$(HADEED_MAKE) runtime-test
 
 .PHONY: check-memory
 check-memory:
@@ -41,7 +44,7 @@ check: check-host
 clean:
 	$(MAKE) -C asm clean
 	$(MAKE) -C lang clean
-	$(MAKE) -C hadeed clean
+	$(HADEED_MAKE) clean
 	rm -rf build
 
 .PHONY: check-imports

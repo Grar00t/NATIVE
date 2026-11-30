@@ -39,6 +39,8 @@ cp "$root/engine/src/niyah_publish_internal."? "$work/engine/src/"
 cp "$root/engine/include/niyah/status.h" "$work/engine/include/niyah/"
 cp -R "$root/model/Core_CPP" "$root/model/include" "$root/model/src" "$root/model/tests" "$work/model/"
 cp "$root/model/"*.[ch] "$root/model/Makefile" "$work/model/"
+mkdir -p "$work/third_party/yyjson"
+cp "$root/third_party/yyjson/yyjson.c" "$root/third_party/yyjson/yyjson.h" "$work/third_party/yyjson/"
 make -C "$work/model" -j"$jobs" "CFLAGS=-std=c11 -Wall -Wextra $flags" "LDFLAGS=$link" check
 
 sh "$root/tests/check-engine.sh" "$work/build/engine" "$work/model/build"
