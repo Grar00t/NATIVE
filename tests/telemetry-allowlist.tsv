@@ -1,0 +1,45 @@
+# Reviewed matches of tests/check-no-telemetry.sh, one per line, tab separated:
+# path, category (net, host, ident), digest of the matches, written reason.
+# A path ending in "/" covers a directory. Any change to the matches changes
+# the digest. Review the new matches (--list), then update the line.
+Makefile	ident	eeff8c639b9ea1e0	Names the make target and scripts of this check.
+hadeed/desktop/components.lock.json	host	412d96e24dc430d6	Records the upstream and repository addresses of vendored files. Data only; no build step reads it to fetch.
+hadeed/desktop/third_party/sheenbidi/	host	78ebffe55af11128	Licence and specification addresses in comments of the vendored bidirectional text library.
+hadeed/kernel/fonts/font8x8_basic.h	host	924fcff3bc56a518	Source address of the public domain bitmap font, in its header comment.
+lang/tests/morph_whitespace_test.sh	host	7c468c4cc7619fea	Comment citing the Unicode property list that the test cases transcribe.
+model/Core_CPP/casper_cli.c	host	a60cc076dc41ebfc	Unwraps redirect addresses in search result text and holds test addresses. It opens no connection.
+model/Core_CPP/casper_rag.c	host	63344b93aa52be08	The loopback address the search client accepts, and URL scheme prefixes used to filter results.
+model/Core_CPP/casper_rag.c	net	bccc9bff4078b8e3	Host tool search client. Connects only to 127.0.0.1 on the port in SEARXNG_HOST, unset by default; no proxy or redirect.
+model/Core_CPP/local_http_posix.inc	host	b4f4870704a7e8e0	The client connects to the loopback address constant only.
+model/Core_CPP/local_http_posix.inc	net	2889e015b21cc24a	POSIX transport of the loopback only search client in casper_rag.c. Host tool, not an image input.
+model/tests/test_local_http.c	host	d1d3b54fcd74a688	Test server and client on the loopback address.
+model/tests/test_local_http.c	net	c7ae4e395e72898e	Test that serves one request on a loopback port to check the local search client.
+model/tests/test_rag_json.c	host	212d31b6c0a21048	Reserved .test addresses used as parser fixtures. Nothing is contacted.
+retrieval/lowlevel/niyah_dalw.h	ident	5777853b01200a42	Comment stating that this module has no network and no telemetry.
+retrieval/native/CMakeLists.txt	ident	dd201bf0314fba67	Builds the local file logger and its test.
+retrieval/native/Makefile	ident	c19baadcaf88d3ef	Builds the local file logger and its test.
+retrieval/native/niyah_crawler_test.c	host	48a68546bd1f4425	Reserved .test addresses used as crawler fixtures. Nothing is contacted.
+retrieval/native/niyah_graph_test.c	host	3fd565e0b57c007c	Reserved .invalid address used as a graph fixture. Nothing is contacted.
+retrieval/native/niyah_search_test.c	host	0409404e6572b6f6	Reserved .test addresses used as search fixtures. Nothing is contacted.
+retrieval/native/niyah_telemetry.c	ident	9d9ab889139543a0	Local counters appended to a file path the caller chooses, off unless enabled. No network code; only its test calls it.
+retrieval/native/niyah_telemetry.h	ident	81f3da773adc68a2	Interface of the local file logger. No network code.
+retrieval/native/niyah_telemetry_test.c	ident	e69e33133f85e66c	Test of the local file logger.
+retrieval/search/CMakeLists.txt	ident	473ec70d445ac672	Compiles the local file logger into the host search library. Nothing there calls it.
+retrieval/search/CMakeLists.txt	net	d34bd3f9d3075b22	Windows socket library linked into the address guard test only, for address parsing.
+retrieval/search/html_extract_test.cpp	host	22d565b1eeae6ef5	Reserved .test addresses used as link extraction fixtures. Nothing is contacted.
+retrieval/search/net_guard.hpp	net	b05cdecb6e6be6d7	Classifies addresses as public or not. Includes socket types; it opens no socket and has no caller outside its test.
+retrieval/search/net_guard_test.cpp	host	0047759444859daf	IP address literals that the address classifier is tested against. Nothing is contacted.
+retrieval/search/net_guard_test.cpp	net	30dae4b12719809b	Parses address text for the classifier test. Opens no socket.
+retrieval/search/niyah_crawler_test.c	host	3aecb8c69b9d4731	Reserved .test addresses used as crawler fixtures. Nothing is contacted.
+retrieval/search/niyah_index_test.c	host	67a7f920fec06ea1	Reserved .test addresses used as index fixtures. Nothing is contacted.
+retrieval/search/niyah_url.c	host	7697367de51777db	URL scheme prefixes that the normalizer recognizes. No host name.
+retrieval/search/niyah_url_test.c	host	30ffc86cded0a92c	Addresses from RFC 3986 examples and reserved names, as URL fixtures. Nothing is contacted.
+retrieval/ui/Niyah.App/App.xaml	host	2807e4c5355b4e10	XML namespace names required by the interface markup. They are identifiers, not fetched.
+retrieval/ui/Niyah.App/MainWindow.xaml	host	7d1fadb37f612499	XML namespace names required by the interface markup. They are identifiers, not fetched.
+retrieval/ui/Niyah.App/Text.ar.xaml	host	96ef9b0512b5489d	XML namespace names required by the interface markup. They are identifiers, not fetched.
+retrieval/ui/Niyah.App/Text.en.xaml	host	d081833825a0af4e	XML namespace names required by the interface markup. They are identifiers, not fetched.
+retrieval/ui/build.ps1	host	657fe4b7b2c74d73	A project folder name that has the shape of a host name.
+tests/check-dalw-offline.sh	host	a451d9b298ca38ca	Documentation range addresses that the offline check expects to be unreachable.
+tests/check-dalw-offline.sh	net	db4bd73a37b285c3	Matches trace lines of connection attempts to prove the search tool makes none.
+tests/net_probe.c	host	3222c8603a21564b	Documentation range addresses used to prove that isolation blocks connections.
+tests/net_probe.c	net	8fff4f0a80f3f5df	Probe that attempts a connection inside an isolated namespace and expects failure.
