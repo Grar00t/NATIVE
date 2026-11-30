@@ -560,6 +560,20 @@ void dalw_close(DalwShard *s) {
     memset(s, 0, sizeof *s);
 }
 
+/* The builder appends each document's strings to the heap in order, without
+ * padding, so the heap ends where the last document's strings end. */
+static uint64_t heap_end(const uint8_t *docs, uint32_t ndocs) {
+    static const unsigned fields[] = {8u, 16u, 28u, 36u, 56u};
+    uint64_t end = 0;
+    if (ndocs == 0) return 0;
+    const uint8_t *e = docs + (size_t)(ndocs - 1u) * DOC_SZ;
+    for (size_t i = 0; i < sizeof fields / sizeof fields[0]; ++i) {
+        uint64_t x = (uint64_t)rd32(e + fields[i]) + rd32(e + fields[i] + 4);
+        if (x > end) end = x;
+    }
+    return end;
+}
+
 int dalw_open(DalwShard *s, const char *path, int verify) {
     if (!s || !path) return -1;
     memset(s, 0, sizeof *s);
@@ -607,6 +621,8 @@ int dalw_open(DalwShard *s, const char *path, int verify) {
     if (ho != dof + (uint64_t)s->ndocs * DOC_SZ || ho > body) goto bad;
     s->terms = base + to; s->post = base + po; s->post_sz = (size_t)ps;
     s->docs = base + dof; s->heap = base + ho; s->heap_sz = (size_t)(body - ho);
+    /* A file cut short or extended moves the trailer; refuse it without hashing. */
+    if (heap_end(s->docs, s->ndocs) != s->heap_sz) goto bad;
     memcpy(s->sha256, base + body, 32);
     if (verify) {
         DalwSha256 h; uint8_t dg[32];

@@ -26,7 +26,7 @@ retrieval/lowlevel/dalw-cli search manual.dalw 5 checkpoint
 
 `search` requires every parsed term. `search-any` ranks documents containing at least one. Both use the first 32 distinct query terms. Arabic queries use stemming by default. Set `DALW_EXACT=1` for surface forms or `DALW_EXACT=0` for stemming. The `search-any` receipts list the query term hashes in `terms` and the hashes present in that document in `matched_terms`. The desktop option is **Match any word**.
 
-`dalw-cli verify SHARD EXPECTED_BODY_SHA256` compares the verified body with a 64-digit hexadecimal digest you kept separately. Use the `sha256` value printed by `verify` on a trusted copy. The final 32 trailer bytes are excluded from the digest. Set `DALW_VERIFY=1` to check the trailer during a command-line search.
+`dalw-cli verify SHARD EXPECTED_BODY_SHA256` compares the verified body with a 64-digit hexadecimal digest you kept separately. Use the `sha256` value printed by `verify` on a trusted copy. The final 32 trailer bytes are excluded from the digest. Set `DALW_VERIFY=1` to check the trailer during a command-line search. Without it, a shard is still refused when its length does not match its document table, as after truncation or appended bytes.
 
 Both `info` and `verify` exit with an error if the shard report cannot be written to stdout.
 The [local Arabic generation check](docs/dalw-arabic-generation.md) records prompt settings, retrieved byte ranges, answers and abstention failures.
