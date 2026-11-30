@@ -54,14 +54,40 @@ static bool equal_ci(const char *a, size_t a_len, const char *b, size_t b_len) {
 }
 
 static bool blank(char c) {
-    return c == ' ' || c == '\t' || c == '\r';
+    return c == ' ' || c == '\t';
+}
+
+static int hex_value(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+/* One octet of a path or rule in the comparison form of RFC 9309, section
+ * 2.2.2. Values below 256 stand for themselves. Adding 256 marks an octet that
+ * is compared in percent-encoded form: other than an unreserved character
+ * written as %XX, a non-ASCII octet, and a literal "*" or "$", which section
+ * 2.2.3 spells %2A and %24. */
+static int next_octet(const char **cursor, const char *end) {
+    const char *p = *cursor;
+    const unsigned char c = (unsigned char)*p;
+    if (c == '%' && end - p >= 3 && hex_value(p[1]) >= 0 && hex_value(p[2]) >= 0) {
+        const int v = hex_value(p[1]) * 16 + hex_value(p[2]);
+        *cursor = p + 3;
+        if (v < 128 && (isalnum(v) || v == '-' || v == '.' || v == '_' || v == '~')) return v;
+        return 256 + v;
+    }
+    *cursor = p + 1;
+    if (c >= 128 || c == '*' || c == '$') return 256 + c;
+    return c;
 }
 
 /* RFC 9309, section 2.2.3: "*" matches any sequence of characters and a "$"
  * at the end of a rule anchors it to the end of the path. Otherwise a rule
  * matches a prefix of the path. */
 static bool rule_match(const char *path, const char *rule, size_t rule_len) {
-    const char *end = rule + rule_len;
+    const char *end = rule + rule_len, *path_end = path + strlen(path);
     const bool anchored = rule_len > 0 && end[-1] == '$';
     if (anchored) --end;
     const char *p = path, *r = rule, *star_rule = NULL, *star_path = NULL;
@@ -72,16 +98,35 @@ static bool rule_match(const char *path, const char *rule, size_t rule_len) {
             star_path = p;
             continue;
         }
-        if (r == end && (!anchored || *p == '\0')) return true;
-        if (r < end && *p != '\0' && *p == *r) {
-            ++p;
-            ++r;
-            continue;
+        if (r == end && (!anchored || p == path_end)) return true;
+        if (r < end && p < path_end) {
+            const char *next_path = p, *next_rule = r;
+            if (next_octet(&next_path, path_end) == next_octet(&next_rule, end)) {
+                p = next_path;
+                r = next_rule;
+                continue;
+            }
         }
-        if (!star_rule || *star_path == '\0') return false;
-        p = ++star_path;
+        if (!star_rule || star_path == path_end) return false;
+        (void)next_octet(&star_path, path_end);
+        p = star_path;
         r = star_rule;
     }
+}
+
+/* Rule length in comparison form, so that both spellings of an octet weigh the same. */
+static size_t rule_length(const char *rule, size_t rule_len) {
+    const char *end = rule + rule_len;
+    size_t length = 0;
+    while (rule < end) {
+        if (*rule == '*' || (*rule == '$' && rule + 1 == end)) {
+            ++rule;
+            ++length;
+        } else {
+            length += next_octet(&rule, end) >= 256 ? 3u : 1u;
+        }
+    }
+    return length;
 }
 
 static void consider(RobotsRule *best, bool allow, size_t length) {
@@ -94,6 +139,8 @@ bool niyah_robots_path_allowed(const char *path,
                                const char *robots_body,
                                const char *user_agent) {
     if (!path || !robots_body) return true;
+    if (strcmp(path, "/robots.txt") == 0) return true;
+    if (strncmp(robots_body, "\xef\xbb\xbf", 3) == 0) robots_body += 3;
     /* Groups name a product token, such as "niyahbot" in "NiyahBot/1.0". */
     const char *agent = user_agent ? user_agent : "";
     const size_t agent_len = strcspn(agent, "/ \t;(");
@@ -103,8 +150,9 @@ bool niyah_robots_path_allowed(const char *path,
     RobotsRule agent_best = {false, true, 0}, star_best = {false, true, 0};
 
     for (const char *line = robots_body; *line;) {
-        const char *line_end = line + strcspn(line, "\n");
-        const char *end = line + strcspn(line, "#\n");
+        /* Lines end in CR, LF or CRLF; the empty line inside CRLF is ignored. */
+        const char *line_end = line + strcspn(line, "\r\n");
+        const char *end = line + strcspn(line, "#\r\n");
         const char *colon = memchr(line, ':', (size_t)(end - line));
         if (colon) {
             const char *field = line, *field_end = colon, *value = colon + 1;
@@ -125,13 +173,15 @@ bool niyah_robots_path_allowed(const char *path,
                     group = GROUP_STAR;
                 }
             } else {
-                reading_agents = false;
                 const bool allow = equal_ci(field, field_len, "allow", 5);
                 const bool disallow = equal_ci(field, field_len, "disallow", 8);
+                /* Other records, such as Sitemap, do not end a group (2.2.4). */
+                if (allow || disallow) reading_agents = false;
                 /* An empty Allow or Disallow has no effect. */
                 if ((allow || disallow) && group != GROUP_NONE && value_len &&
                     rule_match(path, value, value_len))
-                    consider(group == GROUP_AGENT ? &agent_best : &star_best, allow, value_len);
+                    consider(group == GROUP_AGENT ? &agent_best : &star_best, allow,
+                             rule_length(value, value_len));
             }
         }
         if (*line_end == '\0') break;
