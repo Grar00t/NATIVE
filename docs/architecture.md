@@ -8,6 +8,7 @@
 | `hadeed/` | BIOS loader, long-mode entry, E820 discovery, buddy allocation, heap and signed integer matrix self-test | Freestanding x86-64 |
 | `model/` | Raw FP32 v5 weights, GGUF tensor access, local training and inference | Host |
 | `retrieval/` | Document indexing, ranked search, and structured source receipts | Host CLI, C API and Windows desktop client |
+| `tools/pe/` | Reads PE/COFF headers, sections, imports and base relocations. It does not load or run an image. See the [compatibility plan](compat-plan.md) | Host |
 
 ## Model files
 
