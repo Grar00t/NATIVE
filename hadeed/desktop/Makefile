@@ -18,7 +18,7 @@ CFLAGS := -std=c11 -Os -Wall -Wextra -Wpedantic -Werror \
           -ffreestanding -nostdlib -fno-builtin -fno-stack-protector \
           -fno-pic -fno-pie -mno-red-zone -m64 -mgeneral-regs-only \
           -fno-tree-loop-distribute-patterns -fno-asynchronous-unwind-tables \
-          -fno-unwind-tables -Ikernel -Idesktop -MMD -MP $(EXTRA_CFLAGS)
+          -fno-unwind-tables -Ikernel -Idesktop -I$(BUILD) -MMD -MP $(EXTRA_CFLAGS)
 
 C_SOURCES := kernel/idt.c kernel/pic.c kernel/pit.c kernel/memory.c \
              kernel/heap.c desktop/main.c desktop/input.c
@@ -35,7 +35,13 @@ $(BUILD)/%.o: %.asm
 	mkdir -p $(dir $@)
 	$(AS) --64 $< -o $@
 
-$(BUILD)/desktop/main.o: desktop/assets.h desktop/input.h desktop/third_party/olive.c
+$(BUILD)/desktop/main.o: desktop/assets.h desktop/input.h desktop/theme.h \
+                         desktop/third_party/olive.c $(BUILD)/icons.h
+
+$(BUILD)/icons.h: desktop/icons.txt desktop/generate_icons.py
+	mkdir -p $(dir $@)
+	$(PYTHON) desktop/generate_icons.py $< $@
+
 $(BUILD)/desktop/input.o: desktop/input.h
 
 $(BUILD)/kernel.elf: $(OBJECTS) desktop/linker.ld
@@ -86,6 +92,7 @@ $(IMAGE): $(BUILD)/boot.bin $(BUILD)/stage1.pad $(BUILD)/kernel.pad
 	dd if=$(BUILD)/kernel.pad of=$@ bs=512 seek=$(KERNEL_LBA) conv=notrunc status=none
 
 check: $(IMAGE)
+	$(PYTHON) desktop/test_icons.py
 	QEMU="$(QEMU)" $(PYTHON) desktop/check.py $(IMAGE)
 
 run: $(IMAGE)

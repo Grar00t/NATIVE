@@ -11,20 +11,14 @@
 #pragma GCC diagnostic ignored "-Wstrict-aliasing"
 #include "third_party/olive.c"
 #pragma GCC diagnostic pop
+#include "theme.h"
+#include "icons.h"
 
-#define SCREEN_W 1024U
-#define SCREEN_H 768U
 #define BACK_BYTES ((usize)SCREEN_W * SCREEN_H * sizeof(u32))
 #define FB_VIRTUAL 0xffff800100000000UL
 #define BACK_VIRTUAL 0xffff800102000000UL
+#define WALL_VIRTUAL 0xffff800103000000UL
 #define VIDEO_HANDOFF 0x6600UL
-#define TASK_Y 712
-#define BUTTON_X 832
-#define BUTTON_Y 720
-#define BUTTON_W 176
-#define BUTTON_H 40
-#define WINDOW_W 560
-#define WINDOW_H 336
 
 struct video_handoff { u32 physical; u16 pitch, width, height; };
 _Static_assert(__builtin_offsetof(struct video_handoff, height) == 8,
@@ -43,6 +37,8 @@ extern void pic_remap_irq0(void);
 extern void pit_init_100hz(void);
 
 static Olivec_Canvas canvas;
+static Olivec_Canvas wallpaper;
+static int launcher_open;
 static volatile u32 *framebuffer;
 static usize framebuffer_stride;
 static u64 usable_pages;
@@ -113,16 +109,14 @@ static void display_init(void)
     if (map_span(back_physical, BACK_VIRTUAL, BACK_BYTES / HADEED_PAGE_SIZE))
         fail("backbuffer_map");
     canvas = olivec_canvas((u32 *)(usize)BACK_VIRTUAL, SCREEN_W, SCREEN_H, SCREEN_W);
-}
 
-static u32 rgba(unsigned r, unsigned g, unsigned b)
-{
-    return 0xff000000U | (b << 16) | (g << 8) | r;
-}
-
-static void rect(int x, int y, int w, int h, u32 color)
-{
-    olivec_rect(canvas, x, y, w, h, color);
+    /* The wallpaper is painted once and copied under every frame. */
+    back_physical = page_alloc(backbuffer_order);
+    if (!back_physical) fail("wallpaper_allocation");
+    if (map_span(back_physical, WALL_VIRTUAL, BACK_BYTES / HADEED_PAGE_SIZE))
+        fail("wallpaper_map");
+    wallpaper = olivec_canvas((u32 *)(usize)WALL_VIRTUAL, SCREEN_W, SCREEN_H, SCREEN_W);
+    theme_wallpaper(wallpaper);
 }
 
 static void label(int x, int y, const struct desktop_label *p, u32 color)
@@ -133,7 +127,7 @@ static void label(int x, int y, const struct desktop_label *p, u32 color)
             const unsigned packed = p->alpha4[i >> 1];
             const u32 alpha = ((i & 1U) ? (packed & 15U) : (packed >> 4)) * 17U;
             const int dx = x + (int)col, dy = y + (int)row;
-            if (alpha && dx >= 0 && dx < (int)SCREEN_W && dy >= 0 && dy < (int)SCREEN_H)
+            if (alpha && dx >= 0 && dx < SCREEN_W && dy >= 0 && dy < SCREEN_H)
                 olivec_blend_color(&OLIVEC_PIXEL(canvas, dx, dy),
                                   (color & 0x00ffffffU) | (alpha << 24));
         }
@@ -144,6 +138,15 @@ static void label(int x, int y, const struct desktop_label *p, u32 color)
 static void text(int x, int y, const char *s, u32 color, unsigned scale)
 {
     olivec_text(canvas, s, x, y, olivec_default_font, scale, color);
+}
+
+static void icon(int x, int y, const struct pixel_icon *art)
+{
+    for (int row = 0; row < art->height; ++row)
+        for (int col = 0; col < art->width; ++col) {
+            const unsigned entry = art->pixel[row * art->width + col];
+            if (entry) put(canvas, x + col, y + row, icon_palette[entry]);
+        }
 }
 
 static void number(int x, int y, u64 value, u32 color)
@@ -170,11 +173,6 @@ static u64 free_page_count(void)
     return total;
 }
 
-static int inside(int x, int y, int rx, int ry, int w, int h)
-{
-    return x >= rx && x < rx + w && y >= ry && y < ry + h;
-}
-
 static void set_window(int value)
 {
     if (window_open == value) return;
@@ -183,83 +181,118 @@ static void set_window(int value)
     debug_text(value ? "DESKTOP_WINDOW_OPEN\n" : "DESKTOP_WINDOW_CLOSE\n");
 }
 
+static void set_launcher(int value)
+{
+    if (launcher_open == value) return;
+    launcher_open = value;
+    debug_text(value ? "DESKTOP_LAUNCHER_OPEN\n" : "DESKTOP_LAUNCHER_CLOSE\n");
+}
+
 static void click(int x, int y)
 {
-    if (inside(x, y, BUTTON_X, BUTTON_Y, BUTTON_W, BUTTON_H)) {
+    if (box_has(launcher_button_box, x, y)) {
+        set_launcher(!launcher_open);
+        return;
+    }
+    if (launcher_open) {
+        if (box_has(launcher_memory_box, x, y)) {
+            set_launcher(0);
+            set_window(1);
+            return;
+        }
+        if (box_has(launcher_close_box, x, y)) {
+            set_launcher(0);
+            set_window(0);
+            return;
+        }
+        if (box_has(launcher_menu_box, x, y)) return;
+        set_launcher(0);
+    }
+    if (box_has(task_memory_box, x, y)) {
         debug_text("DESKTOP_TASKBAR_CLICK\n");
         set_window(!window_open);
     } else if (window_open &&
-               (inside(x, y, window_x + WINDOW_W - 44, window_y + 8, 32, 28) ||
-                inside(x, y, window_x + WINDOW_W - 126, window_y + WINDOW_H - 54, 102, 34))) {
+               (box_has(window_close_box(window_x, window_y), x, y) ||
+                box_has(window_button_box(window_x, window_y), x, y))) {
         debug_text("DESKTOP_CLOSE_CLICK\n");
         set_window(0);
-    } else if (window_open && inside(x, y, window_x, window_y, WINDOW_W, 44)) {
+    } else if (window_open &&
+               box_has((struct box){window_x, window_y, WINDOW_W, TITLE_H}, x, y)) {
         dragging = 1;
         drag_dx = x - window_x;
         drag_dy = y - window_y;
     }
 }
 
-static void draw_window(void)
+static void draw_window(const struct desktop_input *input)
 {
     const int x = window_x, y = window_y;
-    const u32 ink = rgba(27, 41, 59);
-    rect(x + 7, y + 9, WINDOW_W, WINDOW_H, 0x88000000U);
-    rect(x, y, WINDOW_W, WINDOW_H, rgba(236, 242, 249));
-    olivec_frame(canvas, x, y, WINDOW_W, WINDOW_H, 2, rgba(35, 66, 111));
-    for (int row = 0; row < 44; ++row)
-        rect(x + 2, y + 2 + row, WINDOW_W - 4, 1,
-             rgba(51U - (unsigned)row / 2U, 110U - (unsigned)row,
-                  183U - (unsigned)row));
-    label(x + 24, y + 13, &label_memory, rgba(255, 255, 255));
-    rect(x + WINDOW_W - 44, y + 8, 32, 28, rgba(193, 64, 63));
-    olivec_line(canvas, x + WINDOW_W - 34, y + 16,
-                x + WINDOW_W - 22, y + 28, rgba(255, 255, 255));
-    olivec_line(canvas, x + WINDOW_W - 22, y + 16,
-                x + WINDOW_W - 34, y + 28, rgba(255, 255, 255));
-    label(x + WINDOW_W - 24 - label_physical.width, y + 65,
-          &label_physical, ink);
-    rect(x + 24, y + 103, WINDOW_W - 48, 1, rgba(205, 215, 226));
-    label(x + WINDOW_W - 24 - label_pages.width, y + 121, &label_pages, ink);
-    number(x + 28, y + 126, usable_pages, rgba(29, 80, 128));
-    text(x + WINDOW_W - 24 - 120, y + 172, "free pages", ink, 2);
-    number(x + 28, y + 172, free_page_count(), rgba(29, 80, 128));
-    label(x + WINDOW_W - 24 - label_backbuffer.width, y + 209, &label_backbuffer, ink);
-    text(x + 28, y + 213, "3 mib", rgba(29, 80, 128), 2);
-    text(x + 28, y + 247, "reserved:", ink, 1);
-    number(x + 90, y + 244, (1UL << backbuffer_order) / 256UL, ink);
-    text(x + 109, y + 247, "mib", ink, 1);
-    rect(x + WINDOW_W - 126, y + WINDOW_H - 54, 102, 34, rgba(218, 228, 240));
-    olivec_frame(canvas, x + WINDOW_W - 126, y + WINDOW_H - 54, 102, 34, 1,
-                  rgba(155, 174, 199));
-    label(x + WINDOW_W - 75 - label_close.width / 2,
-          y + WINDOW_H - 46, &label_close, ink);
+    const struct box close = window_close_box(x, y), button = window_button_box(x, y);
+    theme_window(canvas, x, y, box_has(close, input->x, input->y));
+    icon(close.x + 8, close.y + 6, &icon_close16);
+    label(x + 24, y + 13, &label_memory, WHITE);
+    icon(x + 34 + label_memory.width, y + 14, &icon_memory16);
+    label(x + WINDOW_W - 24 - label_physical.width, y + 65, &label_physical, INK);
+    fill(canvas, x + 24, y + 103, WINDOW_W - 48, 1, RULE);
+    label(x + WINDOW_W - 24 - label_pages.width, y + 121, &label_pages, INK);
+    number(x + 28, y + 126, usable_pages, INK_VALUE);
+    text(x + WINDOW_W - 24 - 120, y + 172, "free pages", INK, 2);
+    number(x + 28, y + 172, free_page_count(), INK_VALUE);
+    label(x + WINDOW_W - 24 - label_backbuffer.width, y + 209, &label_backbuffer, INK);
+    text(x + 28, y + 213, "3 mib", INK_VALUE, 2);
+    text(x + 28, y + 247, "reserved:", INK, 1);
+    number(x + 90, y + 244, (1UL << backbuffer_order) / 256UL, INK);
+    text(x + 109, y + 247, "mib", INK, 1);
+    theme_button(canvas, button, button_stops, 4, 6,
+                 box_has(button, input->x, input->y), 0);
+    label(button.x + (button.w - label_close.width) / 2,
+          button.y + (button.h - label_close.height) / 2, &label_close, INK);
+}
+
+/* One launcher entry: the icon on the right, its label to the left of it. */
+static void menu_item(const struct desktop_input *input, struct box b,
+                      const struct pixel_icon *art, const struct desktop_label *name)
+{
+    if (box_has(b, input->x, input->y))
+        theme_button(canvas, b, amber_stops, 4, 7, 0, 0);
+    icon(b.x + b.w - 42, b.y + 6, art);
+    label(b.x + b.w - 52 - name->width, b.y + (b.h - name->height) / 2, name, WHITE);
+}
+
+static void draw_launcher(const struct desktop_input *input)
+{
+    const struct box menu = launcher_menu_box;
+    theme_shadow(canvas, menu, 10);
+    theme_glass(canvas, menu, 10);
+    label(menu.x + menu.w - 20 - label_hadeed.width, menu.y + 12, &label_hadeed, WHITE);
+    menu_item(input, launcher_memory_box, &icon_memory32, &label_memory);
+    menu_item(input, launcher_close_box, &icon_close32, &label_close);
 }
 
 static void draw(const struct desktop_input *input)
 {
-    const u32 white = rgba(247, 251, 255);
-    for (unsigned y = 0; y < SCREEN_H; ++y)
-        rect(0, (int)y, SCREEN_W, 1,
-             rgba(14U + y / 48U, 36U + y / 16U, 68U + y / 8U));
-    olivec_circle(canvas, 905, 100, 240, 0x183b85f0U);
-    olivec_circle(canvas, 92, 665, 180, 0x123edf8dU);
-    label(48, 46, &label_hadeed, white);
+    for (usize i = 0; i < (usize)SCREEN_W * SCREEN_H; ++i)
+        canvas.pixels[i] = wallpaper.pixels[i];
+    label(48, 46, &label_hadeed, WHITE);
     if (!window_open)
-        label(((int)SCREEN_W - label_hint.width) / 2, 332, &label_hint, white);
-    if (window_open) draw_window();
-    for (int row = 0; row < 56; ++row)
-        rect(0, TASK_Y + row, SCREEN_W, 1,
-             rgba(34U - (unsigned)row / 4U, 75U - (unsigned)row / 2U,
-                  134U - (unsigned)row));
-    rect(0, TASK_Y, SCREEN_W, 1, rgba(113, 155, 195));
-    const int hover = inside(input->x, input->y, BUTTON_X, BUTTON_Y, BUTTON_W, BUTTON_H);
-    rect(BUTTON_X, BUTTON_Y, BUTTON_W, BUTTON_H,
-         hover ? rgba(44, 138, 107) : rgba(30, 109, 85));
-    olivec_frame(canvas, BUTTON_X, BUTTON_Y, BUTTON_W, BUTTON_H, 1,
-                  window_open ? rgba(161, 226, 193) : rgba(78, 156, 126));
-    label(BUTTON_X + (BUTTON_W - label_memory.width) / 2,
-          BUTTON_Y + (BUTTON_H - label_memory.height) / 2, &label_memory, white);
+        label((SCREEN_W - label_hint.width) / 2, 332, &label_hint, WHITE);
+    if (window_open) draw_window(input);
+    theme_taskbar(canvas);
+
+    theme_button(canvas, task_memory_box, amber_stops, 4, 7,
+                 box_has(task_memory_box, input->x, input->y),
+                 window_open);
+    icon(task_memory_box.x + task_memory_box.w - 40, task_memory_box.y + 4, &icon_memory32);
+    label(task_memory_box.x + (task_memory_box.w - 40 - label_memory.width) / 2,
+          task_memory_box.y + (task_memory_box.h - label_memory.height) / 2,
+          &label_memory, WHITE);
+
+    theme_button(canvas, launcher_button_box, teal_stops, 4, 18,
+                 box_has(launcher_button_box, input->x, input->y),
+                 launcher_open);
+    icon(launcher_button_box.x + (launcher_button_box.w - 32) / 2,
+         launcher_button_box.y + 4, &icon_anvil32);
+
     const u64 seconds = g_ticks / 100UL;
     char clock[6] = {
         (char)('0' + (seconds / 60UL / 10UL) % 10UL),
@@ -267,10 +300,10 @@ static void draw(const struct desktop_input *input)
         (char)('0' + (seconds / 10UL) % 6UL),
         (char)('0' + seconds % 10UL), '\0'
     };
-    text(24, 735, clock, white, 2);
-    const int mx = input->x, my = input->y;
-    olivec_triangle(canvas, mx, my, mx, my + 22, mx + 15, my + 15, rgba(10, 20, 32));
-    olivec_triangle(canvas, mx + 2, my + 4, mx + 2, my + 18, mx + 11, my + 13, white);
+    text(24, 735, clock, WHITE, 2);
+    icon(clock_tray_box.x + clock_tray_box.w - 24, clock_tray_box.y + 10, &icon_anvil16);
+    if (launcher_open) draw_launcher(input);
+    icon(input->x, input->y, &icon_cursor);
     for (unsigned y = 0; y < SCREEN_H; ++y) {
         volatile u32 *dst = framebuffer + y * framebuffer_stride;
         const u32 *src = canvas.pixels + y * canvas.stride;
@@ -312,7 +345,11 @@ void kmain(void)
         desktop_input_poll(&input);
         switch (input.key) {
         case DESKTOP_KEY_MEMORY: set_window(!window_open); changed = 1; break;
-        case DESKTOP_KEY_ESCAPE: set_window(0); changed = 1; break;
+        case DESKTOP_KEY_ESCAPE:
+            if (launcher_open) set_launcher(0);
+            else set_window(0);
+            changed = 1;
+            break;
         case DESKTOP_KEY_LEFT: input.x -= 12; break;
         case DESKTOP_KEY_RIGHT: input.x += 12; break;
         case DESKTOP_KEY_UP: input.y -= 12; break;
