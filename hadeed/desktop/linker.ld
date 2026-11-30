@@ -7,8 +7,11 @@ SECTIONS
     .text : ALIGN(16) { KEEP(*(.text.entry)) *(.text*) } :text
     .rodata : ALIGN(16) { *(.rodata*) } :text
     .data : ALIGN(16) { *(.data*) } :data
+    /* Last word of the loaded image; the kernel reads it back at start. */
+    .tail : ALIGN(4) { KEEP(*(.tail)) } :data
     __kernel_file_end = .;
-    ASSERT(__kernel_file_end - 0x00100000 <= 32768, "desktop kernel exceeds BIOS load limit")
+    /* stage1 loads at 0x10000 and the bounce buffer ends at 0x48000. */
+    ASSERT(__kernel_file_end - 0x00100000 <= 229376, "desktop kernel exceeds BIOS load limit")
     .bss (NOLOAD) : ALIGN(16) { __bss_start = .; *(COMMON) *(.bss*) } :data
     . = ALIGN(4096);
     .idt (NOLOAD) : ALIGN(16) { KEEP(*(.idt)) } :data
