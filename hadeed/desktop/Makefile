@@ -1,0 +1,99 @@
+CC      ?= gcc
+AS      ?= as
+LD      ?= ld
+OBJCOPY ?= objcopy
+QEMU    ?= qemu-system-x86_64
+PYTHON  ?= python3
+
+.DEFAULT_GOAL := all
+.DELETE_ON_ERROR:
+
+BUILD := build/desktop
+IMAGE := $(BUILD)/hadeed-desktop.img
+STAGE1_BYTES := 4096
+KERNEL_LBA := 9
+IMAGE_SECTORS := 2880
+
+CFLAGS := -std=c11 -Os -Wall -Wextra -Wpedantic -Werror \
+          -ffreestanding -nostdlib -fno-builtin -fno-stack-protector \
+          -fno-pic -fno-pie -mno-red-zone -m64 -mgeneral-regs-only \
+          -fno-tree-loop-distribute-patterns -fno-asynchronous-unwind-tables \
+          -fno-unwind-tables -Ikernel -Idesktop -MMD -MP $(EXTRA_CFLAGS)
+
+C_SOURCES := kernel/idt.c kernel/pic.c kernel/pit.c kernel/memory.c \
+             kernel/heap.c desktop/main.c desktop/input.c
+ASM_SOURCES := kernel/entry.asm kernel/isr.asm
+OBJECTS := $(addprefix $(BUILD)/,$(C_SOURCES:.c=.o) $(ASM_SOURCES:.asm=.o))
+
+all: $(IMAGE)
+
+$(BUILD)/%.o: %.c
+	mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/%.o: %.asm
+	mkdir -p $(dir $@)
+	$(AS) --64 $< -o $@
+
+$(BUILD)/desktop/main.o: desktop/assets.h desktop/input.h desktop/third_party/olive.c
+$(BUILD)/desktop/input.o: desktop/input.h
+
+$(BUILD)/kernel.elf: $(OBJECTS) desktop/linker.ld
+	$(LD) -m elf_x86_64 -nostdlib --build-id=none -z noexecstack \
+	    -T desktop/linker.ld -o $@ $(OBJECTS)
+
+$(BUILD)/kernel.bin: $(BUILD)/kernel.elf
+	$(OBJCOPY) -O binary $< $@
+	@test $$(wc -c < $@) -gt 0
+	@test $$(wc -c < $@) -le 32768
+
+$(BUILD)/stage1.o: desktop/stage1.asm desktop/vbe.inc $(BUILD)/kernel.bin
+	@set -eu; bytes=$$(wc -c < $(BUILD)/kernel.bin); \
+	sectors=$$(( (bytes + 511) / 512 )); \
+	test $$sectors -gt 0; test $$sectors -le 64; \
+	$(AS) --64 --defsym KERNEL_SECTORS=$$sectors $< -o $@
+
+$(BUILD)/stage1.bin: $(BUILD)/stage1.o
+	$(LD) -m elf_x86_64 -nostdlib --build-id=none -Ttext 0x8000 \
+	    --oformat binary -e stage1 -o $@ $<
+	@test $$(wc -c < $@) -gt 0
+	@test $$(wc -c < $@) -le $(STAGE1_BYTES)
+
+$(BUILD)/stage1.pad: $(BUILD)/stage1.bin
+	dd if=/dev/zero of=$@ bs=1 count=$(STAGE1_BYTES) status=none
+	dd if=$< of=$@ conv=notrunc status=none
+
+$(BUILD)/boot.o: boot/bootloader.asm
+	mkdir -p $(dir $@)
+	$(AS) --64 $< -o $@
+
+$(BUILD)/boot.bin: $(BUILD)/boot.o
+	$(LD) -m elf_x86_64 -nostdlib --build-id=none -Ttext 0x7c00 \
+	    --oformat binary -e start -o $@ $<
+	@test $$(wc -c < $@) -eq 512
+	@test "$$(tail -c 2 $@ | od -An -tx1 | tr -d ' \n')" = 55aa
+
+$(BUILD)/kernel.pad: $(BUILD)/kernel.bin
+	@set -eu; bytes=$$(wc -c < $<); sectors=$$(( (bytes + 511) / 512 )); \
+	count=$$(( sectors * 512 )); \
+	dd if=/dev/zero of=$@ bs=1 count=$$count status=none; \
+	dd if=$< of=$@ conv=notrunc status=none
+
+$(IMAGE): $(BUILD)/boot.bin $(BUILD)/stage1.pad $(BUILD)/kernel.pad
+	dd if=/dev/zero of=$@ bs=512 count=$(IMAGE_SECTORS) status=none
+	dd if=$(BUILD)/boot.bin of=$@ conv=notrunc status=none
+	dd if=$(BUILD)/stage1.pad of=$@ bs=512 seek=1 conv=notrunc status=none
+	dd if=$(BUILD)/kernel.pad of=$@ bs=512 seek=$(KERNEL_LBA) conv=notrunc status=none
+
+check: $(IMAGE)
+	QEMU="$(QEMU)" $(PYTHON) desktop/check.py $(IMAGE)
+
+run: $(IMAGE)
+	$(QEMU) -machine pc,accel=tcg -m 64M -vga std -nic none -snapshot \
+	    -drive file=$(IMAGE),format=raw,if=ide,index=0,media=disk -boot c \
+	    -display gtk -serial none -monitor none -debugcon stdio \
+	    -global isa-debugcon.iobase=0xe9 -no-reboot
+
+-include $(OBJECTS:.o=.d)
+
+.PHONY: all check run

@@ -85,6 +85,9 @@ e820_ready:
     int $0x13
     jc disk_error
 
+.ifdef HADEED_FRAMEBUFFER
+    call vbe_select_framebuffer
+.endif
     /* Fast A20 gate. QEMU pc chipset implements port 0x92. */
     inb $0x92, %al
     orb $0x02, %al
@@ -159,6 +162,10 @@ kernel_dap:
 
 boot_drive:
     .byte 0
+
+.ifdef HADEED_FRAMEBUFFER
+.include "boot/vbe.inc"
+.endif
 
 .code64
 long_mode:

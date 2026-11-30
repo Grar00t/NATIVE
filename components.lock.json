@@ -19,6 +19,11 @@
       "import": "Native assembly and codec sources and typed IR example",
       "repository": "niyah-assembly-model"
     },
+    "font8x8": {
+      "revision": "8e279d2d864e79128e96188a6b9526cfa3fbfef9",
+      "import": "8 by 8 basic Latin bitmap glyphs for the optional boot display",
+      "repository": "dhepper/font8x8"
+    },
     "hadeed": {
       "revision": "264993262e5115f6eabe29c7730af60b55a9b238",
       "branch_at_import": "main",
