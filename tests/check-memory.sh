@@ -17,6 +17,10 @@ sh "$root/tests/agents.sh" "$work/think"
     "$root/hadeed/tests/memory_test.c" "$root/hadeed/kernel/memory.c" -o "$work/guest-memory-test"
 "$work/guest-memory-test"
 
+# The PE/COFF reader, on well formed, damaged, truncated and random images.
+make -C "$root/tools/pe" "BUILD=$work/pe" \
+    "CFLAGS=-std=c11 -Wall -Wextra -Wpedantic -Werror -Wshadow -Wconversion $link" LDFLAGS= test
+
 # Desktop text layout and the bidi library, from the sources the kernel uses.
 make -C "$root/hadeed" -f desktop/Makefile "BUILD=$work/desktop" \
     "TEXT_TEST_CFLAGS=$link" text-test
