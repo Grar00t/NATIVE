@@ -1,13 +1,16 @@
 CC ?= cc
 AR ?= ar
 CPPFLAGS += -Iinclude -ICore_CPP -I../engine/include -I../engine/src -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE
+# yyjson build controls. include/niyah_yyjson.h stops the build without them.
+override CPPFLAGS += -I../third_party/yyjson -DYYJSON_DISABLE_FILE=1 -DYYJSON_DISABLE_NON_STANDARD=1 \
+	-DYYJSON_DISABLE_UTF8_VALIDATION=0 -DYYJSON_READER_DEPTH_LIMIT=64
 CFLAGS ?= -O2 -std=c11 -Wall -Wextra
 LDFLAGS ?= -static
 LDLIBS += -lm
 OUT := build
 LIB := $(OUT)/libniyah_model.a
 CORE := niyah_core niyah_train_full hybrid_reasoner constraint_solver rule_parser rule_source_guard proof_generator khz_q_svd khz_q_ising casper_rag casper_chronicle chronicle_pool
-SOURCES := $(addprefix Core_CPP/,$(addsuffix .c,$(CORE))) src/niyah_gguf_map.c tokenizer.c
+SOURCES := $(addprefix Core_CPP/,$(addsuffix .c,$(CORE))) src/niyah_gguf_map.c src/niyah_yyjson.c tokenizer.c
 ifneq ($(findstring mingw,$(shell $(CC) -dumpmachine)),)
 SOURCES += src/casper_ffi.c
 endif

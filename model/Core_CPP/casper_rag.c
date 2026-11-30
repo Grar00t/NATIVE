@@ -6,6 +6,7 @@
 
 #include "casper_rag.h"
 #include "proof_generator.h"
+#include "niyah_yyjson.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -262,155 +263,122 @@ static int parse_ddg(const char *html, RagResult *res, int max) {
 }
 
 /*
- * Minimal JSON string reader: finds "key":" after *cursor and copies the
- * value up to the closing quote, resolving the escapes SearXNG emits.
- * Advances *cursor past the value. Returns 0 when the key is not found.
+ * SearXNG /search?format=json: {"results":[{"url":..,"title":..,"content":..}]}
+ * yyjson reads the body as strict RFC 8259 JSON with UTF-8 validation. Invalid
+ * UTF-8, malformed escapes, lone surrogates, bytes after the root value and
+ * nesting deeper than YYJSON_READER_DEPTH_LIMIT reject the whole response, as
+ * does a repeated "results" key. Within one result, a repeated "url", "title"
+ * or "content" key, U+0000 in one of those fields, or a URL that does not fit
+ * RAG_URL_MAX rejects that result. Fields are copied out before the document
+ * is freed.
  */
-static int json_field(const char **cursor, const char *key, char *out, size_t max) {
-    char        pattern[32];
-    const char *p;
-    size_t      o = 0u;
 
-    if (!cursor || !*cursor || !out || max == 0u) return 0;
+/* Copies a decoded string, cutting it on a code point boundary when it does
+ * not fit. Returns 0 when the string holds U+0000. */
+static int json_copy_text(const yyjson_val *v, char *out, size_t cap) {
+    const char *s = yyjson_get_str(v);
+    size_t len = yyjson_get_len(v);
     out[0] = '\0';
-    if (snprintf(pattern, sizeof(pattern), "\"%s\":", key) >= (int)sizeof(pattern)) return 0;
-
-    p = strstr(*cursor, pattern);
-    if (!p) return 0;
-    p += strlen(pattern);
-    while (*p == ' ' || *p == '\t') ++p;
-    if (*p != '"') return 0;
-    ++p;
-
-    while (*p && *p != '"' && o + 1u < max) {
-        if (*p == '\\' && p[1]) {
-            ++p;
-            switch (*p) {
-                case 'n':  out[o++] = '\n'; break;
-                case 'r':  out[o++] = '\r'; break;
-                case 't':  out[o++] = '\t'; break;
-                case 'b':  out[o++] = '\b'; break;
-                case 'f':  out[o++] = '\f'; break;
-                case '/':  out[o++] = '/';  break;
-                case '\\': out[o++] = '\\'; break;
-                case '"':  out[o++] = '"';  break;
-                case 'u': {
-                    /* Re-encode \uXXXX as UTF-8 so Arabic survives. */
-                    int h0 = p[1] ? hexval(p[1]) : -1, h1 = p[2] ? hexval(p[2]) : -1;
-                    int h2 = p[3] ? hexval(p[3]) : -1, h3 = p[4] ? hexval(p[4]) : -1;
-                    if (h0 < 0 || h1 < 0 || h2 < 0 || h3 < 0) { out[o++] = 'u'; break; }
-                    {
-                        unsigned uc = (unsigned)((h0 << 12) | (h1 << 8) | (h2 << 4) | h3);
-                        if (uc < 0x80u && o + 1u < max) {
-                            out[o++] = (char)uc;
-                        } else if (uc < 0x800u && o + 2u < max) {
-                            out[o++] = (char)(0xC0u | (uc >> 6));
-                            out[o++] = (char)(0x80u | (uc & 0x3Fu));
-                        } else if (o + 3u < max) {
-                            out[o++] = (char)(0xE0u | (uc >> 12));
-                            out[o++] = (char)(0x80u | ((uc >> 6) & 0x3Fu));
-                            out[o++] = (char)(0x80u | (uc & 0x3Fu));
-                        }
-                        p += 4;
-                    }
-                    break;
-                }
-                default: out[o++] = *p; break;
-            }
-            ++p;
-            continue;
-        }
-        out[o++] = *p++;
+    if (!s || memchr(s, '\0', len)) return 0;
+    if (len >= cap) {
+        len = cap - 1u;
+        while (len > 0u && ((unsigned char)s[len] & 0xC0u) == 0x80u) --len;
     }
-
-    out[o] = '\0';
-    *cursor = *p ? p + 1 : p;
+    memcpy(out, s, len);
+    out[len] = '\0';
     return 1;
 }
 
-/* SearXNG /search?format=json: {"results":[{"url":..,"title":..,"content":..}]} */
-/* Bound each result to its own JSON object, independent of field order. */
-static const char *json_object_end(const char *begin) {
-    const char *p;
-    unsigned depth = 0u;
-    bool quoted = false, escaped = false;
-    for (p = begin; *p; ++p) {
-        if (quoted) {
-            if (escaped) escaped = false;
-            else if (*p == '\\') escaped = true;
-            else if (*p == '"') quoted = false;
-        } else if (*p == '"') quoted = true;
-        else if (*p == '{') ++depth;
-        else if (*p == '}') {
-            if (depth == 0u) return NULL;
-            if (--depth == 0u) return p + 1;
-        }
-    }
-    return NULL;
-}
-
-/* Find only immediate fields, not keys from nested objects or later results. */
-static int json_result_field(const char *begin, const char *end,
-                             const char *key, char *out, size_t cap) {
-    const char *p = begin;
-    const size_t key_len = strlen(key);
-    unsigned obj_depth = 0u, arr_depth = 0u;
-    if (!out || cap == 0u) return 0;
+/* A URL is copied whole or not at all, so a long URL is never cut into a
+ * different address. */
+static int json_copy_url(const yyjson_val *v, char *out, size_t cap) {
+    const char *s = yyjson_get_str(v);
+    size_t len = yyjson_get_len(v);
     out[0] = '\0';
-    while (p < end) {
-        if (*p == '{') { ++obj_depth; ++p; continue; }
-        if (*p == '}') { if (!obj_depth) return 0; --obj_depth; ++p; continue; }
-        if (*p == '[') { ++arr_depth; ++p; continue; }
-        if (*p == ']') { if (!arr_depth) return 0; --arr_depth; ++p; continue; }
-        if (*p == '"') {
-            const char *quote = p;
-            const char *start = ++p;
-            while (p < end && *p != '"') {
-                if (*p == '\\' && p + 1 < end) p += 2;
-                else ++p;
-            }
-            if (p >= end) return 0;
-            if (obj_depth == 1u && arr_depth == 0u &&
-                (size_t)(p - start) == key_len &&
-                memcmp(start, key, key_len) == 0) {
-                const char *after = p + 1;
-                while (after < end && isspace((unsigned char)*after)) ++after;
-                if (after < end && *after == ':') {
-                    const char *probe = quote;
-                    return json_field(&probe, key, out, cap) && probe <= end;
-                }
-            }
-            ++p;
-            continue;
-        }
-        ++p;
-    }
-    return 0;
+    if (!s || len >= cap || memchr(s, '\0', len)) return 0;
+    if (!(len > 7u && memcmp(s, "http://", 7u) == 0) &&
+        !(len > 8u && memcmp(s, "https://", 8u) == 0)) return 0;
+    memcpy(out, s, len);
+    out[len] = '\0';
+    return 1;
 }
 
-static int parse_searxng(const char *json, RagResult *res, int max) {
-    const char *cursor = json ? strstr(json, "\"results\"") : NULL;
-    int n = 0;
-    if (!cursor || max <= 0) return 0;
-    cursor = strchr(cursor, '[');
-    if (!cursor) return 0;
-    ++cursor;
-    while (n < max) {
-        const char *end;
-        while (*cursor == ',' || isspace((unsigned char)*cursor)) ++cursor;
-        if (*cursor == ']' || !*cursor) break;
-        if (*cursor != '{') break;
-        end = json_object_end(cursor);
-        if (!end) break;
-        memset(&res[n], 0, sizeof(res[n]));
-        if (json_result_field(cursor, end, "url", res[n].url, sizeof(res[n].url))) {
-            (void)json_result_field(cursor, end, "title", res[n].title, sizeof(res[n].title));
-            (void)json_result_field(cursor, end, "content", res[n].snippet, sizeof(res[n].snippet));
-            if (!strncmp(res[n].url, "http://", 7) ||
-                !strncmp(res[n].url, "https://", 8)) ++n;
-        }
-        cursor = end;
+static int json_result(yyjson_val *obj, RagResult *r) {
+    yyjson_obj_iter it;
+    yyjson_val *key, *url = NULL, *title = NULL, *content = NULL;
+    if (!yyjson_obj_iter_init(obj, &it)) return 0;
+    while ((key = yyjson_obj_iter_next(&it)) != NULL) {
+        yyjson_val **slot = NULL;
+        if (yyjson_equals_strn(key, "url", 3u)) slot = &url;
+        else if (yyjson_equals_strn(key, "title", 5u)) slot = &title;
+        else if (yyjson_equals_strn(key, "content", 7u)) slot = &content;
+        if (!slot) continue;
+        if (*slot) return 0;
+        *slot = yyjson_obj_iter_get_val(key);
     }
+    if (!yyjson_is_str(url) || !json_copy_url(url, r->url, sizeof(r->url))) return 0;
+    if (yyjson_is_str(title) && !json_copy_text(title, r->title, sizeof(r->title))) return 0;
+    if (yyjson_is_str(content) &&
+        !json_copy_text(content, r->snippet, sizeof(r->snippet))) return 0;
+    return 1;
+}
+
+/* Reads len bytes of json; no terminating NUL is needed. Returns the number
+ * of results, or -1 when the response is rejected, with *why set. */
+static int parse_searxng(const char *json, size_t len, RagResult *res, int max,
+                         const char **why) {
+    const yyjson_read_flag flg = YYJSON_READ_NOFLAG;
+    yyjson_read_err err;
+    yyjson_alc alc;
+    yyjson_doc *doc;
+    yyjson_obj_iter it;
+    yyjson_val *root, *key, *item, *results = NULL;
+    yyjson_arr_iter ai;
+    void *pool;
+    size_t need;
+    int n = 0;
+
+    if (why) *why = NULL;
+    if (!json || !res || max <= 0) { if (why) *why = "no input"; return -1; }
+    /* An HBuf holds at most HBUF_MAX - 1 bytes before its terminating NUL. */
+    if (len == 0u || len > HBUF_MAX - 1u) { if (why) *why = "response size"; return -1; }
+    need = yyjson_read_max_memory_usage(len, flg);
+    pool = need ? malloc(need) : NULL;
+    if (!pool) { if (why) *why = "out of memory"; return -1; }
+    if (!yyjson_alc_pool_init(&alc, pool, need)) {
+        free(pool);
+        if (why) *why = "out of memory";
+        return -1;
+    }
+    /* Without YYJSON_READ_INSITU the reader copies json and never writes it. */
+    doc = yyjson_read_opts((char *)(uintptr_t)json, len, flg, &alc, &err);
+    if (!doc) {
+        free(pool);
+        if (why) *why = err.msg ? err.msg : "invalid JSON";
+        return -1;
+    }
+    root = yyjson_doc_get_root(doc);
+    if (!yyjson_obj_iter_init(root, &it)) {
+        n = -1;
+        if (why) *why = "root is not an object";
+    }
+    while (n == 0 && (key = yyjson_obj_iter_next(&it)) != NULL) {
+        if (!yyjson_equals_strn(key, "results", 7u)) continue;
+        if (results) {
+            n = -1;
+            if (why) *why = "repeated \"results\" key";
+        }
+        results = yyjson_obj_iter_get_val(key);
+    }
+    if (n == 0 && yyjson_arr_iter_init(results, &ai)) {
+        while (n < max && (item = yyjson_arr_iter_next(&ai)) != NULL) {
+            memset(&res[n], 0, sizeof(res[n]));
+            if (json_result(item, &res[n])) ++n;
+            else memset(&res[n], 0, sizeof(res[n]));
+        }
+    }
+    yyjson_doc_free(doc);
+    free(pool);
     return n;
 }
 
@@ -567,9 +535,18 @@ RagCtx *casper_rag_query(const char *q, RagBackend backend, const char *rules_pa
     }
 
     tr_add(ctx, TRACE_FETCH, 1.0f, t0, "received %zu", resp->len);
-    ctx->n_results = (backend == RAG_BACKEND_SEARXNG)
-                   ? parse_searxng(resp->buf, ctx->results, RAG_MAX_RESULTS)
-                   : parse_ddg(resp->buf, ctx->results, RAG_MAX_RESULTS);
+    if (backend == RAG_BACKEND_SEARXNG) {
+        const char *why = NULL;
+        ctx->n_results = parse_searxng(resp->buf, resp->len, ctx->results,
+                                       RAG_MAX_RESULTS, &why);
+        if (ctx->n_results < 0) {
+            tr_add(ctx, TRACE_WARN, 0.0f, t0, "response rejected: %s",
+                   why ? why : "invalid JSON");
+            ctx->n_results = 0;
+        }
+    } else {
+        ctx->n_results = parse_ddg(resp->buf, ctx->results, RAG_MAX_RESULTS);
+    }
     hbuf_free(resp);
 
     for (i = 0; i < ctx->n_results; ++i) {
