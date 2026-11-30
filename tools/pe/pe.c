@@ -54,11 +54,15 @@ static void *take(Reader *r, size_t count, size_t each)
 {
     PeArena *a = r->arena;
     const size_t align = sizeof(uint64_t);
-    const size_t start = (a->used + align - 1u) & ~(align - 1u);
-    if (start > a->size || (each && count > (a->size - start) / each)) {
+    /* Align the address, since the caller's base may have any alignment. */
+    const size_t past = (size_t)((uintptr_t)(a->base + a->used) % align);
+    const size_t pad = past ? align - past : 0;
+    const size_t left = a->size - a->used;
+    if (pad > left || (each && count > (left - pad) / each)) {
         fail(r, PE_NO_MEMORY, "arena exhausted");
         return NULL;
     }
+    const size_t start = a->used + pad;
     a->used = start + count * each;
     memset(a->base + start, 0, count * each);
     return a->base + start;
@@ -75,15 +79,22 @@ static int map_rva(Reader *r, uint64_t rva, uint64_t length, uint64_t *offset)
     }
     for (size_t i = 0; i < image->section_count; ++i) {
         const PeSection *s = &image->sections[i];
-        if (rva < s->rva || rva - s->rva >= s->raw_size) continue;
+        /* Raw data past the virtual size is file padding, not image contents.
+         * A virtual size of zero means the raw size is the section size. */
+        const uint32_t backed = s->virtual_size && s->virtual_size < s->raw_size
+                                    ? s->virtual_size : s->raw_size;
+        if (rva < s->rva || rva - s->rva >= backed) continue;
         const uint64_t within = rva - s->rva;
-        if (length > s->raw_size - within) break;
-        if (!have(r, (uint64_t)s->raw_offset + within, length))
-            return fail(r, PE_TRUNCATED, "section data past the end of the file");
+        if (length > backed - within) break;
+        if (!have(r, (uint64_t)s->raw_offset + within, length)) {
+            fail(r, PE_TRUNCATED, "section data past the end of the file");
+            return 0;
+        }
         *offset = (uint64_t)s->raw_offset + within;
         return 1;
     }
-    return fail(r, PE_MALFORMED, "address outside the file backed image");
+    fail(r, PE_MALFORMED, "address outside the file backed image");
+    return 0;
 }
 
 /* A zero terminated name at rva, copied into the arena. */
@@ -134,7 +145,7 @@ static int read_library(Reader *r, uint32_t lookup_rva, PeImport *import, size_t
         if (*total + count >= PE_MAX_SYMBOLS) return fail(r, PE_LIMIT, "too many imports");
     }
     PeSymbol *symbols = take(r, count, sizeof *symbols);
-    if (count && !symbols) return 0;
+    if (!symbols) return 0;
     for (size_t i = 0; i < count; ++i) {
         if (!read_thunk(r, (uint64_t)lookup_rva + i * width, &value)) return 0;
         if (value & by_ordinal) {
@@ -170,7 +181,7 @@ static int read_imports(Reader *r, uint32_t rva, uint32_t size)
         if (count >= PE_MAX_IMPORT_LIBRARIES) return fail(r, PE_LIMIT, "too many libraries");
     }
     PeImport *imports = take(r, count, sizeof *imports);
-    if (count && !imports) return 0;
+    if (!imports) return 0;
     for (size_t i = 0; i < count; ++i) {
         uint64_t offset;
         uint32_t lookup, name, address;
@@ -233,7 +244,7 @@ static int read_relocations(Reader *r, uint32_t rva, uint32_t size)
     if (!map_rva(r, rva, size, &offset) || !walk_relocations(r, offset, size, NULL, &count))
         return 0;
     PeRelocation *out = take(r, count, sizeof *out);
-    if (count && !out) return 0;
+    if (!out) return 0;
     if (!walk_relocations(r, offset, size, out, &count)) return 0;
     r->image->relocations = out;
     r->image->relocation_count = count;
@@ -288,7 +299,7 @@ static int read_image(Reader *r)
 
     if (count > PE_MAX_SECTIONS) return fail(r, PE_LIMIT, "too many sections");
     PeSection *sections = take(r, count, sizeof *sections);
-    if (count && !sections) return 0;
+    if (!sections) return 0;
     const uint64_t table = optional + optional_size;
     uint64_t previous_end = 0;
     for (size_t i = 0; i < count; ++i) {
@@ -297,7 +308,7 @@ static int read_image(Reader *r)
         if (!have(r, at, 40)) return fail(r, PE_TRUNCATED, "section table past the end");
         for (size_t k = 0; k < 8u && r->data[at + k]; ++k) {
             const uint8_t c = r->data[at + k];
-            s->name[k] = c >= 0x20u && c <= 0x7eu ? (char)c : '?';
+            s->name[k] = (char)(c >= 0x20u && c <= 0x7eu ? c : '?');
         }
         if (!read32(r, at + 8u, &s->virtual_size) || !read32(r, at + 12u, &s->rva) ||
             !read32(r, at + 16u, &s->raw_size) || !read32(r, at + 20u, &s->raw_offset) ||

@@ -3,6 +3,7 @@
  * an exact size heap block, so a sanitizer build sees any read past its end. */
 #include "pe.h"
 
+#include <stdalign.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -114,11 +115,11 @@ static Layout build(uint8_t *f, int is_64)
     w32(f, 0x70c, 0x2000);
     w32(f, 0x710, 12);
     w16(f, 0x714, (uint16_t)(type << 12 | 0x0c0));
-    w16(f, 0x716, (uint16_t)(type << 12 | 0xff8 >> (is_64 ? 0 : 0)));
+    w16(f, 0x716, (uint16_t)(type << 12 | 0xff8));
     return l;
 }
 
-static unsigned char arena_bytes[1u << 20];
+static unsigned char arena_bytes[1u << 23];
 
 static PeStatus parse_exact(const uint8_t *bytes, size_t size, PeImage *image, size_t arena_size)
 {
@@ -278,11 +279,154 @@ static void truncation_and_memory(int is_64)
         CHECK(status == (first_success ? PE_OK : PE_NO_MEMORY));
     }
     CHECK(first_success > 0);
+
+    /* Empty arrays are allocations too: a library without symbols, then a
+     * relocation block of padding only, with the arena ending at every byte. */
+    const Layout l = build(f, is_64);
+    w32(f, 0x480, 0);
+    if (is_64) w32(f, 0x484, 0);
+    w32(f, l.directories + 44, 12);
+    w16(f, 0x708, 0);
+    first_success = 0;
+    for (size_t arena = 0; arena <= 4096; ++arena) {
+        const PeStatus status = parse_exact(f, sizeof f, &image, arena);
+        if (status == PE_OK && !first_success) first_success = arena;
+        CHECK(status == (first_success ? PE_OK : PE_NO_MEMORY));
+    }
+    CHECK(first_success > 0);
+    CHECK(parse_exact(f, sizeof f, &image, 4096) == PE_OK && image.import_count == 1 &&
+          !image.imports[0].symbol_count && !image.relocation_count);
+}
+
+/* The arena base may have any alignment; the returned arrays must not. */
+static void unaligned_arena(int is_64)
+{
+    uint8_t f[FILE_BYTES];
+    build(f, is_64);
+    for (size_t shift = 0; shift < 8; ++shift) {
+        PeArena arena = {arena_bytes + shift, 4096, 0};
+        PeImage image;
+        const char *error;
+        CHECK(pe_parse(f, sizeof f, &arena, &image, &error) == PE_OK);
+        if (!image.sections) continue;
+        CHECK((uintptr_t)image.sections % _Alignof(PeSection) == 0);
+        CHECK((uintptr_t)image.imports % _Alignof(PeImport) == 0);
+        CHECK((uintptr_t)image.imports[0].symbols % _Alignof(PeSymbol) == 0);
+        CHECK((uintptr_t)image.relocations % _Alignof(PeRelocation) == 0);
+    }
+}
+
+/* File bytes past a section's virtual size are not part of the loaded image,
+ * and a relocation may not patch past the end of the image. */
+static void section_bounds(int is_64)
+{
+    uint8_t f[FILE_BYTES];
+    PeImage image;
+    Layout l = build(f, is_64);
+    w32(f, l.data + 8, 0x100);  /* keeps the descriptors, drops the names */
+    w32(f, l.directories + 40, 0);
+    w32(f, l.directories + 44, 0);
+    CHECK(parse_exact(f, sizeof f, &image, sizeof arena_bytes) == PE_MALFORMED);
+
+    build(f, is_64);
+    w16(f, 0x716, (uint16_t)(is_64 ? 10u << 12 | 0xff9u : 3u << 12 | 0xffdu));
+    CHECK(parse_exact(f, sizeof f, &image, sizeof arena_bytes) == PE_MALFORMED);
+}
+
+/* The test image with its second section grown to `bytes` zero bytes. */
+static uint8_t *grown(int is_64, uint32_t bytes, size_t *size, Layout *l)
+{
+    *size = 0x400u + (size_t)bytes;
+    uint8_t *f = calloc(*size, 1);
+    if (!f) {
+        fputs("pe: out of memory\n", stderr);
+        exit(1);
+    }
+    uint8_t head[FILE_BYTES];
+    *l = build(head, is_64);
+    memcpy(f, head, 0x400);
+    w32(f, l->data + 8, bytes);
+    w32(f, l->data + 16, bytes);
+    w32(f, OPT + 56, 0x2000u + ((bytes + 0xfffu) & ~0xfffu));
+    w32(f, l->directories + 8, 0);
+    w32(f, l->directories + 12, 0);
+    w32(f, l->directories + 40, 0);
+    w32(f, l->directories + 44, 0);
+    return f;
+}
+
+/* Each count limit accepts its maximum and rejects one more. File offset
+ * 0x400 is RVA 0x2000. */
+static void limits(int is_64)
+{
+    Layout l;
+    size_t size;
+    PeImage image;
+    const size_t width = is_64 ? 8 : 4;
+
+    for (uint32_t extra = 0; extra <= 1; ++extra) {
+        const uint32_t count = PE_MAX_IMPORT_LIBRARIES + extra;
+        uint8_t *f = grown(is_64, 0x6000, &size, &l);
+        for (uint32_t i = 0; i < count; ++i) {
+            w32(f, 0x400 + i * 20u + 12, 0x7800);     /* name */
+            w32(f, 0x400 + i * 20u + 16, 0x7900);     /* empty address table */
+        }
+        memcpy(f + 0x400 + 0x5800, "base.dll", 9);
+        w32(f, l.directories + 8, 0x2000);
+        w32(f, l.directories + 12, 20);
+        CHECK(parse_exact(f, size, &image, sizeof arena_bytes) == (extra ? PE_LIMIT : PE_OK));
+        if (!extra) CHECK(image.import_count == count);
+        free(f);
+    }
+
+    for (uint32_t extra = 0; extra <= 1; ++extra) {
+        const uint32_t count = PE_MAX_SYMBOLS + extra;
+        uint8_t *f = grown(is_64, 0x90000, &size, &l);
+        w32(f, 0x400 + 12, 0x2080);
+        w32(f, 0x400 + 16, 0x2100);
+        memcpy(f + 0x480, "base.dll", 9);
+        for (uint32_t i = 0; i < count; ++i) {
+            const size_t at = 0x500 + i * width;
+            if (is_64) w64(f, at, 0x8000000000000001ull);
+            else w32(f, at, 0x80000001u);
+        }
+        w32(f, l.directories + 8, 0x2000);
+        w32(f, l.directories + 12, 40);
+        CHECK(parse_exact(f, size, &image, sizeof arena_bytes) == (extra ? PE_LIMIT : PE_OK));
+        if (!extra) CHECK(image.import_count == 1 && image.imports[0].symbol_count == count);
+        free(f);
+    }
+
+    for (uint32_t extra = 0; extra <= 1; ++extra) {
+        const uint32_t count = PE_MAX_RELOCATIONS + extra;
+        const uint32_t block = 8u + ((count + 1u) & ~1u) * 2u; /* padded to four bytes */
+        uint8_t *f = grown(is_64, 0x81000, &size, &l);
+        w32(f, 0x400, 0x1000);
+        w32(f, 0x404, block);
+        for (uint32_t i = 0; i < count; ++i)
+            w16(f, 0x408 + i * 2u, (uint16_t)((is_64 ? 10u : 3u) << 12));
+        w32(f, l.directories + 40, 0x2000);
+        w32(f, l.directories + 44, block);
+        CHECK(parse_exact(f, size, &image, sizeof arena_bytes) == (extra ? PE_LIMIT : PE_OK));
+        if (!extra) CHECK(image.relocation_count == count);
+        free(f);
+    }
+
+    for (uint32_t extra = 0; extra <= 1; ++extra) {
+        uint8_t *f = grown(is_64, 0x1000, &size, &l);
+        w32(f, 0x400 + 12, 0x2100);
+        w32(f, 0x400 + 16, 0x2080);
+        memset(f + 0x500, 'a', PE_MAX_NAME + extra);
+        w32(f, l.directories + 8, 0x2000);
+        w32(f, l.directories + 12, 40);
+        CHECK(parse_exact(f, size, &image, sizeof arena_bytes) == (extra ? PE_LIMIT : PE_OK));
+        free(f);
+    }
 }
 
 static void random_damage(int is_64)
 {
-    uint64_t state = 88172645463325252ull + (uint64_t)is_64;
+    uint64_t state = UINT64_C(88172645463325252) + (is_64 ? 1u : 0u);
     unsigned long accepted = 0;
     for (int round = 0; round < 100000; ++round) {
         uint8_t f[FILE_BYTES];
@@ -320,12 +464,35 @@ static void random_damage(int is_64)
     CHECK(accepted > 0 && accepted < 100000);
 }
 
-int main(void)
+/* `pe_test --image 32|64 FILE` saves a generated image for the peinfo test. */
+static int save_image(int is_64, const char *path)
 {
+    uint8_t f[FILE_BYTES];
+    build(f, is_64);
+    FILE *out = fopen(path, "wb");
+    if (!out) {
+        perror(path);
+        return 1;
+    }
+    const int short_write = fwrite(f, 1, sizeof f, out) != sizeof f;
+    if (fclose(out) || short_write) {
+        perror(path);
+        return 1;
+    }
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc == 4 && !strcmp(argv[1], "--image"))
+        return save_image(!strcmp(argv[2], "64"), argv[3]);
     for (int is_64 = 0; is_64 <= 1; ++is_64) {
         valid(is_64);
         damaged(is_64);
         truncation_and_memory(is_64);
+        unaligned_arena(is_64);
+        section_bounds(is_64);
+        limits(is_64);
         random_damage(is_64);
     }
     if (failures) {
