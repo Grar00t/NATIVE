@@ -49,7 +49,14 @@ clean:
 check-imports:
 	sh tests/check-imports.sh
 
-check-host: check-imports check-local-only
+check-host: check-imports check-local-only check-no-telemetry
+
+# Network code, host names and identifiers need a reviewed entry; see
+# docs/privacy.md.
+.PHONY: check-no-telemetry
+check-no-telemetry:
+	sh tests/check-no-telemetry.sh
+	sh tests/check-no-telemetry-test.sh
 
 .PHONY: check-local-only
 check-local-only:

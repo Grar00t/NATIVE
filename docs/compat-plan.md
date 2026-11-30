@@ -134,4 +134,4 @@ that, with measured sizes in place of these guesses.
   untested.
 - A native subset has no network functions as listed. A program's imports show
   which libraries it asks for; they do not limit what a later system call
-  interface permits.
+  interface permits. See [privacy.md](privacy.md).
