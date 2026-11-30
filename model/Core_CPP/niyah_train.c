@@ -1,6 +1,7 @@
 #include "niyah_core.h"
 #include "niyah_train_full.h"
 #include "tokenizer.h"
+#include "utf8_file.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -13,7 +14,7 @@
 
 static FILE *open_training_data_path(const char *path)
 {
-    return fopen(path && path[0] ? path : "training.txt", "r");
+    return niyah_fopen_utf8(path && path[0] ? path : "training.txt", "r");
 }
 
 static int parse_int(const char *s, int fallback)

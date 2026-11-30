@@ -13,6 +13,7 @@
  */
 
 #include "rule_parser.h"
+#include "utf8_file.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -295,7 +296,7 @@ NiyahRuleKB *niyah_rule_parse(const char *text) {
 }
 
 NiyahRuleKB *niyah_rule_load(const char *path) {
-    FILE *f = fopen(path, "r");
+    FILE *f = niyah_fopen_utf8(path, "r");
     if (!f) { perror(path); return NULL; }
 
     /* Read entire file */

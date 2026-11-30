@@ -10,6 +10,7 @@
 #include "khz_q_svd.h"
 #include "casper_rag.h"
 #include "tokenizer.h"
+#include "utf8_file.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -87,7 +88,7 @@ static char *read_text_file_bounded(const char *path, size_t max_bytes)
     FILE *fp;
     char *text;
     if (!path || !path[0]) return NULL;
-    fp = fopen(path, "rb");
+    fp = niyah_fopen_utf8(path, "rb");
     if (!fp) return NULL;
     text = read_stream_all(fp, max_bytes);
     if (fclose(fp) != 0) { free(text); return NULL; }
