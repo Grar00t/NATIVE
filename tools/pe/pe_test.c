@@ -1,0 +1,337 @@
+/* Builds PE32 and PE32+ images in memory, checks what the reader reports, then
+ * damages them field by field, by truncation and by random bytes. Each input is
+ * an exact size heap block, so a sanitizer build sees any read past its end. */
+#include "pe.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define FILE_BYTES 0x800u
+#define PE_AT 0x80u
+#define COFF (PE_AT + 4u)
+#define OPT (COFF + 20u)
+
+static int failures;
+
+#define CHECK(x) do { if (!(x)) { ++failures; \
+    fprintf(stderr, "pe: line %d: %s\n", __LINE__, #x); } } while (0)
+
+static void w16(uint8_t *f, size_t at, uint16_t v)
+{
+    f[at] = (uint8_t)v;
+    f[at + 1] = (uint8_t)(v >> 8);
+}
+
+static void w32(uint8_t *f, size_t at, uint32_t v)
+{
+    w16(f, at, (uint16_t)v);
+    w16(f, at + 2, (uint16_t)(v >> 16));
+}
+
+static void w64(uint8_t *f, size_t at, uint64_t v)
+{
+    w32(f, at, (uint32_t)v);
+    w32(f, at + 4, (uint32_t)(v >> 32));
+}
+
+/* Two sections: .text at RVA 0x1000 (file 0x200) and .idata at RVA 0x2000
+ * (file 0x400, 0x400 bytes) holding the import and relocation tables. */
+typedef struct {
+    int is_64;
+    size_t optional_size, directories, text, data;
+} Layout;
+
+static Layout build(uint8_t *f, int is_64)
+{
+    Layout l = {is_64, is_64 ? 240u : 224u, 0, 0, 0};
+    memset(f, 0, FILE_BYTES);
+    w16(f, 0, 0x5a4d);
+    w32(f, 0x3c, PE_AT);
+    w32(f, PE_AT, 0x4550);
+    w16(f, COFF, is_64 ? 0x8664 : 0x014c);
+    w16(f, COFF + 2, 2);
+    w16(f, COFF + 16, (uint16_t)l.optional_size);
+    w16(f, COFF + 18, 0x0022);
+    w16(f, OPT, is_64 ? 0x20b : 0x10b);
+    w32(f, OPT + 16, 0x1010);
+    if (is_64) w64(f, OPT + 24, 0x140000000ull);
+    else w32(f, OPT + 28, 0x400000);
+    w32(f, OPT + 32, 0x1000);
+    w32(f, OPT + 36, 0x200);
+    w32(f, OPT + 56, 0x3000);
+    w32(f, OPT + 60, 0x200);
+    w16(f, OPT + 68, 3);
+    const size_t fixed = is_64 ? 112u : 96u;
+    w32(f, OPT + fixed - 4, 16);
+    l.directories = OPT + fixed;
+    w32(f, l.directories + 8, 0x2000);      /* import directory */
+    w32(f, l.directories + 12, 40);
+    w32(f, l.directories + 40, 0x2300);     /* base relocations */
+    w32(f, l.directories + 44, 24);
+
+    const size_t table = OPT + l.optional_size;
+    l.text = table;
+    l.data = table + 40;
+    memcpy(f + l.text, ".text", 5);
+    w32(f, l.text + 8, 0x180);
+    w32(f, l.text + 12, 0x1000);
+    w32(f, l.text + 16, 0x200);
+    w32(f, l.text + 20, 0x200);
+    w32(f, l.text + 36, 0x60000020);
+    memcpy(f + l.data, ".idata", 6);
+    w32(f, l.data + 8, 0x400);
+    w32(f, l.data + 12, 0x2000);
+    w32(f, l.data + 16, 0x400);
+    w32(f, l.data + 20, 0x400);
+    w32(f, l.data + 36, 0xc0000040);
+
+    /* One library: a named symbol and an ordinal. RVA 0x2000 is file 0x400. */
+    w32(f, 0x400, 0x2080);      /* lookup table */
+    w32(f, 0x400 + 12, 0x2100); /* library name */
+    w32(f, 0x400 + 16, 0x20c0); /* address table */
+    const size_t width = is_64 ? 8 : 4;
+    for (int copy = 0; copy < 2; ++copy) {
+        const size_t at = copy ? 0x4c0 : 0x480;
+        if (is_64) {
+            w64(f, at, 0x2120);
+            w64(f, at + width, 0x8000000000000007ull);
+        } else {
+            w32(f, at, 0x2120);
+            w32(f, at + width, 0x80000007u);
+        }
+    }
+    memcpy(f + 0x500, "base.dll", 9);
+    w16(f, 0x520, 42);
+    memcpy(f + 0x522, "ExitProcess", 12);
+
+    /* Two relocation blocks, one padding entry in the first. */
+    const uint16_t type = is_64 ? 10 : 3;
+    w32(f, 0x700, 0x1000);
+    w32(f, 0x704, 12);
+    w16(f, 0x708, (uint16_t)(type << 12 | 0x008));
+    w16(f, 0x70a, 0);
+    w32(f, 0x70c, 0x2000);
+    w32(f, 0x710, 12);
+    w16(f, 0x714, (uint16_t)(type << 12 | 0x0c0));
+    w16(f, 0x716, (uint16_t)(type << 12 | 0xff8 >> (is_64 ? 0 : 0)));
+    return l;
+}
+
+static unsigned char arena_bytes[1u << 20];
+
+static PeStatus parse_exact(const uint8_t *bytes, size_t size, PeImage *image, size_t arena_size)
+{
+    uint8_t *exact = malloc(size ? size : 1);
+    if (!exact) {
+        fputs("pe: out of memory\n", stderr);
+        exit(1);
+    }
+    memcpy(exact, bytes, size);
+    PeArena arena = {arena_bytes, arena_size, 0};
+    const char *error = NULL;
+    const PeStatus status = pe_parse(exact, size, &arena, image, &error);
+    CHECK(error != NULL);
+    CHECK(arena.used <= arena.size);
+    if (status != PE_OK) CHECK(!image->sections && !image->imports && !image->relocations);
+    free(exact);
+    return status;
+}
+
+static void valid(int is_64)
+{
+    uint8_t f[FILE_BYTES];
+    PeImage image;
+    build(f, is_64);
+    CHECK(parse_exact(f, sizeof f, &image, sizeof arena_bytes) == PE_OK);
+    if (!image.sections) return;
+    CHECK(image.is_64 == is_64 && image.machine == (is_64 ? 0x8664 : 0x014c));
+    CHECK(image.image_base == (is_64 ? 0x140000000ull : 0x400000ull));
+    CHECK(image.entry_rva == 0x1010 && image.image_size == 0x3000 && image.subsystem == 3);
+    CHECK(image.section_count == 2 && !strcmp(image.sections[0].name, ".text") &&
+          !strcmp(image.sections[1].name, ".idata") && image.sections[1].rva == 0x2000);
+    CHECK(image.import_count == 1 && !strcmp(image.imports[0].library, "base.dll") &&
+          image.imports[0].address_table_rva == 0x20c0 && image.imports[0].symbol_count == 2);
+    if (image.import_count == 1 && image.imports[0].symbol_count == 2) {
+        const PeSymbol *s = image.imports[0].symbols;
+        CHECK(s[0].name && !strcmp(s[0].name, "ExitProcess") && s[0].hint == 42);
+        CHECK(!s[1].name && s[1].ordinal == 7);
+    }
+    CHECK(image.relocation_count == 3);
+    if (image.relocation_count == 3) {
+        CHECK(image.relocations[0].rva == 0x1008 && image.relocations[1].rva == 0x20c0);
+        CHECK(image.relocations[2].rva == 0x2ff8 &&
+              image.relocations[2].type == (is_64 ? 10 : 3));
+    }
+
+    /* Without a lookup table the address table is read. */
+    w32(f, 0x400, 0);
+    CHECK(parse_exact(f, sizeof f, &image, sizeof arena_bytes) == PE_OK &&
+          image.import_count == 1 && image.imports[0].symbol_count == 2);
+    /* No import or relocation directory. */
+    const Layout l = build(f, is_64);
+    w32(f, l.directories - 4, 0);
+    CHECK(parse_exact(f, sizeof f, &image, sizeof arena_bytes) == PE_OK &&
+          !image.import_count && !image.relocation_count);
+}
+
+typedef struct {
+    const char *what;
+    int from_directory, from_data_section; /* base of the offset */
+    size_t at;
+    unsigned bytes;
+    uint64_t value;
+    PeStatus expected;
+} Damage;
+
+static void damaged(int is_64)
+{
+    static const Damage list[] = {
+        {"MZ signature", 0, 0, 0, 2, 0x1234, PE_MALFORMED},
+        {"PE offset past end", 0, 0, 0x3c, 4, 0xfffffff0u, PE_TRUNCATED},
+        {"PE offset near end", 0, 0, 0x3c, 4, FILE_BYTES - 2, PE_TRUNCATED},
+        {"PE signature", 0, 0, PE_AT, 4, 0, PE_MALFORMED},
+        {"section count", 0, 0, COFF + 2, 2, 97, PE_LIMIT},
+        {"optional header size small", 0, 0, COFF + 16, 2, 64, PE_MALFORMED},
+        {"optional header size large", 0, 0, COFF + 16, 2, 0xffff, PE_TRUNCATED},
+        {"optional magic", 0, 0, OPT, 2, 0x107, PE_MALFORMED},
+        {"entry outside image", 0, 0, OPT + 16, 4, 0x3000, PE_MALFORMED},
+        {"section alignment zero", 0, 0, OPT + 32, 4, 0, PE_MALFORMED},
+        {"file alignment odd", 0, 0, OPT + 36, 4, 0x300, PE_MALFORMED},
+        {"file alignment above section", 0, 0, OPT + 36, 4, 0x2000, PE_MALFORMED},
+        {"image size zero", 0, 0, OPT + 56, 4, 0, PE_MALFORMED},
+        {"header size past file", 0, 0, OPT + 60, 4, 0x1000, PE_MALFORMED},
+        {"directory count", 1, 0, (size_t)-4, 4, 17, PE_MALFORMED},
+        {"import address unmapped", 1, 0, 8, 4, 0x9000, PE_MALFORMED},
+        {"import address in a gap", 1, 0, 8, 4, 0x1900, PE_MALFORMED},
+        {"empty import directory", 1, 0, 12, 4, 0, PE_MALFORMED},
+        {"relocation address unmapped", 1, 0, 40, 4, 0x8000, PE_MALFORMED},
+        {"relocation size past section", 1, 0, 44, 4, 0x1000, PE_MALFORMED},
+        {"relocation size without address", 1, 0, 40, 4, 0, PE_MALFORMED},
+        {"section raw past end", 0, 1, 16, 4, 0x10000, PE_TRUNCATED},
+        {"section raw offset past end", 0, 1, 20, 4, 0xfffffff0u, PE_TRUNCATED},
+        {"section overlaps", 0, 1, 12, 4, 0x1000, PE_MALFORMED},
+        {"section unaligned", 0, 1, 12, 4, 0x2001, PE_MALFORMED},
+        {"section beyond image", 0, 1, 8, 4, 0xffffffffu, PE_MALFORMED},
+        {"library name unmapped", 0, 0, 0x40c, 4, 0x7fffffffu, PE_MALFORMED},
+        {"library name empty", 0, 0, 0x500, 1, 0, PE_MALFORMED},
+        {"library name control byte", 0, 0, 0x500, 1, 0x1b, PE_MALFORMED},
+        {"address table missing", 0, 0, 0x410, 4, 0, PE_MALFORMED},
+        {"lookup table unmapped", 0, 0, 0x400, 4, 0x5000, PE_MALFORMED},
+        {"symbol name unmapped", 0, 0, 0x480, 4, 0x6000, PE_MALFORMED},
+        {"relocation block too small", 0, 0, 0x704, 4, 6, PE_MALFORMED},
+        {"relocation block zero", 0, 0, 0x704, 4, 0, PE_MALFORMED},
+        {"relocation block odd", 0, 0, 0x704, 4, 11, PE_MALFORMED},
+        {"relocation block too large", 0, 0, 0x704, 4, 0x1000, PE_MALFORMED},
+        {"relocation page unaligned", 0, 0, 0x700, 4, 0x1001, PE_MALFORMED},
+        {"relocation type", 0, 0, 0x708, 2, 0x5008, PE_MALFORMED},
+        {"relocation outside image", 0, 0, 0x70c, 4, 0x3000, PE_MALFORMED},
+    };
+    for (size_t i = 0; i < sizeof list / sizeof *list; ++i) {
+        uint8_t f[FILE_BYTES];
+        PeImage image;
+        const Layout l = build(f, is_64);
+        const Damage *d = &list[i];
+        const size_t base = d->from_directory ? l.directories : d->from_data_section ? l.data : 0;
+        const size_t at = base + d->at; /* (size_t)-4 steps back to the count */
+        for (unsigned k = 0; k < d->bytes; ++k) f[at + k] = (uint8_t)(d->value >> (8 * k));
+        const PeStatus status = parse_exact(f, sizeof f, &image, sizeof arena_bytes);
+        if (status != d->expected) {
+            fprintf(stderr, "pe: %s (%d bit): status %d, expected %d\n", d->what,
+                    is_64 ? 64 : 32, status, d->expected);
+            ++failures;
+        }
+    }
+
+    uint8_t f[FILE_BYTES];
+    PeImage image;
+    /* Reserved bits in an ordinal entry. */
+    const Layout l = build(f, is_64);
+    if (is_64) w64(f, 0x488, 0x8000000100000007ull);
+    else w32(f, 0x484, 0x80010007u);
+    CHECK(parse_exact(f, sizeof f, &image, sizeof arena_bytes) == PE_MALFORMED);
+    /* A name that runs to the end of its section without a terminator. */
+    build(f, is_64);
+    memset(f + 0x6f0, 'a', 0x800 - 0x6f0);
+    w32(f, 0x40c, 0x22f0);
+    w32(f, l.directories + 40, 0);
+    w32(f, l.directories + 44, 0);
+    CHECK(parse_exact(f, sizeof f, &image, sizeof arena_bytes) == PE_MALFORMED);
+    /* Lookup entries that never end inside the section. */
+    build(f, is_64);
+    memset(f + 0x780, 0x01, 0x80);
+    w32(f, 0x400, 0x2380);
+    CHECK(parse_exact(f, sizeof f, &image, sizeof arena_bytes) != PE_OK);
+}
+
+static void truncation_and_memory(int is_64)
+{
+    uint8_t f[FILE_BYTES];
+    PeImage image;
+    build(f, is_64);
+    for (size_t size = 0; size < FILE_BYTES; ++size)
+        CHECK(parse_exact(f, size, &image, sizeof arena_bytes) != PE_OK);
+    size_t first_success = 0;
+    for (size_t arena = 0; arena <= 4096; ++arena) {
+        const PeStatus status = parse_exact(f, sizeof f, &image, arena);
+        if (status == PE_OK && !first_success) first_success = arena;
+        CHECK(status == (first_success ? PE_OK : PE_NO_MEMORY));
+    }
+    CHECK(first_success > 0);
+}
+
+static void random_damage(int is_64)
+{
+    uint64_t state = 88172645463325252ull + (uint64_t)is_64;
+    unsigned long accepted = 0;
+    for (int round = 0; round < 100000; ++round) {
+        uint8_t f[FILE_BYTES];
+        PeImage image;
+        build(f, is_64);
+        state ^= state << 13; state ^= state >> 7; state ^= state << 17;
+        const unsigned changes = 1 + (unsigned)(state % 8);
+        for (unsigned k = 0; k < changes; ++k) {
+            state ^= state << 13; state ^= state >> 7; state ^= state << 17;
+            /* Mostly the headers and tables, where the fields are. */
+            const size_t region = state % 4 == 0 ? FILE_BYTES : 0x200;
+            const size_t start = state % 4 == 1 ? 0x400 : state % 4 == 2 ? 0x700 : 0;
+            const size_t length = start == 0x700 ? 0x20 : start == 0x400 ? 0x140 : region;
+            const size_t at = start + (size_t)((state >> 8) % length);
+            const unsigned kind = (unsigned)((state >> 40) % 4);
+            if (kind == 0) f[at] ^= (uint8_t)(1u << ((state >> 48) % 8));
+            else if (kind == 1) f[at] = (uint8_t)(state >> 48);
+            else if (kind == 2) f[at] = 0xff;
+            else if (at + 4 <= FILE_BYTES)
+                w32(f, at, (uint32_t)((state >> 20) % 0x4000));
+        }
+        state ^= state << 13; state ^= state >> 7; state ^= state << 17;
+        const size_t size = state % 8 ? FILE_BYTES : (size_t)(state % FILE_BYTES);
+        if (parse_exact(f, size, &image, sizeof arena_bytes) != PE_OK) continue;
+        ++accepted;
+        for (size_t i = 0; i < image.import_count; ++i) {
+            CHECK(strlen(image.imports[i].library) <= PE_MAX_NAME);
+            for (size_t k = 0; k < image.imports[i].symbol_count; ++k)
+                if (image.imports[i].symbols[k].name)
+                    CHECK(strlen(image.imports[i].symbols[k].name) <= PE_MAX_NAME);
+        }
+        for (size_t i = 0; i < image.relocation_count; ++i)
+            CHECK(image.relocations[i].rva < image.image_size);
+    }
+    CHECK(accepted > 0 && accepted < 100000);
+}
+
+int main(void)
+{
+    for (int is_64 = 0; is_64 <= 1; ++is_64) {
+        valid(is_64);
+        damaged(is_64);
+        truncation_and_memory(is_64);
+        random_damage(is_64);
+    }
+    if (failures) {
+        fprintf(stderr, "PE_TEST=FAIL failures=%d\n", failures);
+        return 1;
+    }
+    puts("PE_TEST=PASS formats=2 random_inputs=200000");
+    return 0;
+}
