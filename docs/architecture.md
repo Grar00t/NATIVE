@@ -45,7 +45,7 @@ When both arguments are non-null, `niyah_model_create` clears its output before 
 
 The Ribat capability table has no locking. Guard creation, guard revocation and owner restart modify the table, so callers serialize every call on one table. The table stays inside one trusted address space, as [the Ribat notes](ribat.md) describe.
 
-`casper_rag_query` keeps the time of the last request in static storage and is not safe to call from two threads at once. One HTTP exchange on POSIX has a single 7,000 ms deadline for connect, send and receive. Requests are at least 2,000 ms apart. A query makes up to three attempts, and after a 403, 429 or 503 response it waits 1,500, 3,000 and 6,000 ms, including after the third attempt.
+`casper_rag_query` keeps the time of the last request in static storage and is not safe to call from two threads at once. One HTTP exchange on POSIX has a single 7,000 ms deadline for connect, send and receive. Requests are at least 2,000 ms apart. A query makes up to three attempts. After a 403, 429 or 503 response to the first or second attempt it waits 1,500 or 3,000 ms, and after the third it returns without waiting.
 
 The GGUF reader and `niyah_model_mmap_load` map files read-only and do not copy them. Keep a mapped file unchanged until the mapping is closed. Truncating it can end the process with `SIGBUS` on Linux.
 
