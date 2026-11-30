@@ -55,5 +55,20 @@ int main() {
     for (const char *a : {"2606:4700:4700::1111", "2001:4860:4860::8888", "::ffff:8.8.8.8",
                           "64:ff9b::808:808", "2002:808:808::1", "2a00:1450::1"})
         check(a, true);
+
+    // Ranges the IANA special-purpose registries mark as not globally reachable:
+    // documentation (RFC 5737) and the deprecated 6to4 relay prefix (RFC 7526).
+    for (const char *a : {"192.0.2.1", "198.51.100.7", "203.0.113.9", "192.88.99.1"})
+        check(a, false);
+    for (const char *a : {"192.0.1.1", "198.51.101.1", "203.0.114.1", "192.88.98.1"})
+        check(a, true);
+    // Only 2000::/3 is global unicast (RFC 4291). Within it: Teredo and the other
+    // IETF protocol assignments in 2001::/23, and documentation prefixes.
+    for (const char *a : {"100::1", "5f00::1", "::ffff:0:127.0.0.1", "4000::1", "1fff::1",
+                          "2001::1", "2001:0:a9fe:a9fe::1", "2001:1ff::1", "2001:db8::1",
+                          "3fff::1", "3fff:fff::1", "2002:c000:201::1"})
+        check(a, false);
+    for (const char *a : {"2001:200::1", "2001:db9::1", "3fff:1000::1", "2000::1", "3ffe::1"})
+        check(a, true);
     return failures == 0 ? 0 : 1;
 }
