@@ -25,12 +25,16 @@ THEME_RECTANGLES = {
     "moon": (760, 70, 130, 120, "5bd938f27298b9e6"),
     "dunes": (200, 540, 360, 140, "b1bf791abe1cec31"),
     "launcher-button": (704, 720, 116, 40, "c532422142f2d5b4"),
-    "memory-button": (832, 720, 176, 40, "9c8dea5cd3501809"),
-    "title-bar": (280, 200, 560, 44, "29aa6c793ffc6f22"),
+    "memory-button": (832, 720, 176, 40, "4d34c54f606ece96"),
+    "title-bar": (280, 200, 560, 44, "891897d1e2240bcf"),
     "close-button": (796, 208, 32, 28, "91eed094308180a1"),
-    "dialog-button": (714, 482, 102, 34, "fb4833e9e242efa8"),
-    "launcher-menu": (560, 532, 260, 172, "873fd0e5c1d1e417"),
-    "launcher-glass": (560, 532, 260, 172, "396da118bdbeab89"),
+    "dialog-button": (714, 482, 102, 34, "14d43ce2f0f44e3a"),
+    "launcher-menu": (560, 532, 260, 172, "d33650ed0fc95946"),
+    "launcher-glass": (560, 532, 260, 172, "0e91dcb0c6aa2f40"),
+    # Arabic text as the guest lays it out.
+    "heading": (880, 24, 112, 56, "d47002392d699591"),
+    "hint": (400, 332, 224, 28, "60b98537a45d1094"),
+    "mixed-line": (580, 434, 236, 22, "b8879d4362fa69a5"),
 }
 
 
@@ -372,7 +376,7 @@ class DesktopCheck:
         self.move(60, 480)
         desktop = self.wait_frame("09-theme-desktop", lambda frame:
                                   frame.pixel(398 + 3, 222 + 7) != (247, 251, 255))
-        for name in ("moon", "dunes", "launcher-button", "memory-button"):
+        for name in ("moon", "dunes", "launcher-button", "memory-button", "heading", "hint"):
             self.fixed_rectangle(desktop, name)
         print("THEME_WALLPAPER_AND_TASKBAR=PASS", flush=True)
 
@@ -382,7 +386,7 @@ class DesktopCheck:
         # The window returns to where the drag left it.
         window = self.wait_frame("10-theme-window", lambda frame:
                                  self.window_visible(frame, 280, 200))
-        for name in ("title-bar", "close-button", "dialog-button"):
+        for name in ("title-bar", "close-button", "dialog-button", "mixed-line"):
             self.fixed_rectangle(window, name)
         # Rounded top corner: the corner pixel is not title bar paint.
         if window.pixel(280, 200) == window.pixel(280 + 30, 200 + 12):

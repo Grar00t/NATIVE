@@ -2,17 +2,20 @@
 #include "memory.h"
 #include "heap.h"
 #include "input.h"
-#include "assets.h"
 #define OLIVEC_IMPLEMENTATION
 /* Keep the pinned upstream header byte-identical. Its unused 3D helper
- * type-puns a float and its font uses nested {0} initializers. */
+ * type-puns a float, its font uses nested {0} initializers, and the desktop
+ * draws text from its own atlas instead of that font. */
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wmissing-braces"
 #pragma GCC diagnostic ignored "-Wstrict-aliasing"
+#pragma GCC diagnostic ignored "-Wunused-variable"
 #include "third_party/olive.c"
 #pragma GCC diagnostic pop
 #include "theme.h"
 #include "icons.h"
+#include "text.h"
+#include "atlas.h"
 
 #define BACK_BYTES ((usize)SCREEN_W * SCREEN_H * sizeof(u32))
 #define FB_VIRTUAL 0xffff800100000000UL
@@ -119,25 +122,26 @@ static void display_init(void)
     theme_wallpaper(wallpaper);
 }
 
-static void label(int x, int y, const struct desktop_label *p, u32 color)
+static void plot_ink(void *context, int x, int y, unsigned alpha)
 {
-    for (unsigned row = 0; row < p->height; ++row) {
-        for (unsigned col = 0; col < p->width; ++col) {
-            const unsigned i = row * p->width + col;
-            const unsigned packed = p->alpha4[i >> 1];
-            const u32 alpha = ((i & 1U) ? (packed & 15U) : (packed >> 4)) * 17U;
-            const int dx = x + (int)col, dy = y + (int)row;
-            if (alpha && dx >= 0 && dx < SCREEN_W && dy >= 0 && dy < SCREEN_H)
-                olivec_blend_color(&OLIVEC_PIXEL(canvas, dx, dy),
-                                  (color & 0x00ffffffU) | (alpha << 24));
-        }
-    }
+    const u32 color = *(const u32 *)context;
+    put(canvas, x, y, (color & 0x00ffffffU) | ((u32)alpha << 24));
 }
 
-/* All callers supply bounded ASCII; Arabic uses the shaped masks above. */
-static void text(int x, int y, const char *s, u32 color, unsigned scale)
+enum align { ALIGN_LEFT, ALIGN_CENTER, ALIGN_RIGHT };
+
+/* Draws one line of UTF-8 on a baseline. x is the left edge, the centre or the
+ * right edge, as align says. Every string here is the desktop's own, so a
+ * layout failure or a missing glyph is a defect. */
+static void write_text(const struct text_face *face, int x, int baseline, enum align align,
+                       const char *utf8, u32 color)
 {
-    olivec_text(canvas, s, x, y, olivec_default_font, scale, color);
+    static struct text_line line;
+    if (text_layout(face, utf8, TEXT_AUTO, &line)) fail("text_layout");
+    if (line.missing) fail("text_glyph_missing");
+    if (align == ALIGN_CENTER) x -= line.width / 2;
+    else if (align == ALIGN_RIGHT) x -= line.width;
+    text_render(face, &line, x, baseline, plot_ink, &color);
 }
 
 static void icon(int x, int y, const struct pixel_icon *art)
@@ -149,14 +153,29 @@ static void icon(int x, int y, const struct pixel_icon *art)
         }
 }
 
-static void number(int x, int y, u64 value, u32 color)
+/* Appends text, or a number in decimal, to a bounded string. */
+static usize append(char *out, usize used, usize size, const char *s)
 {
-    char backwards[21], digits[21];
+    while (*s && used + 1 < size) out[used++] = *s++;
+    out[used] = '\0';
+    return used;
+}
+
+static usize append_number(char *out, usize used, usize size, u64 value)
+{
+    char backwards[21];
     unsigned n = 0;
     do { backwards[n++] = (char)('0' + value % 10UL); value /= 10UL; } while (value);
-    for (unsigned i = 0; i < n; ++i) digits[i] = backwards[n - i - 1U];
-    digits[n] = '\0';
-    text(x, y, digits, color, 2);
+    while (n && used + 1 < size) out[used++] = backwards[--n];
+    out[used] = '\0';
+    return used;
+}
+
+static void write_number(int x, int baseline, u64 value, u32 color)
+{
+    char digits[24];
+    append_number(digits, 0, sizeof digits, value);
+    write_text(&face_ui, x, baseline, ALIGN_LEFT, digits, color);
 }
 
 static u64 free_page_count(void)
@@ -224,39 +243,45 @@ static void click(int x, int y)
     }
 }
 
+/* Labels read from the right edge of the window; values sit at the left. */
+static void row(int x, int baseline, const char *name, u64 value)
+{
+    write_text(&face_ui, x + WINDOW_W - 24, baseline, ALIGN_RIGHT, name, INK);
+    write_number(x + 28, baseline, value, INK_VALUE);
+}
+
 static void draw_window(const struct desktop_input *input)
 {
     const int x = window_x, y = window_y;
     const struct box close = window_close_box(x, y), button = window_button_box(x, y);
     theme_window(canvas, x, y, box_has(close, input->x, input->y));
     icon(close.x + 8, close.y + 6, &icon_close16);
-    label(x + 24, y + 13, &label_memory, WHITE);
-    icon(x + 34 + label_memory.width, y + 14, &icon_memory16);
-    label(x + WINDOW_W - 24 - label_physical.width, y + 65, &label_physical, INK);
+    icon(close.x - 28, y + 14, &icon_memory16);
+    write_text(&face_title, close.x - 36, y + 29, ALIGN_RIGHT, "الذاكرة", WHITE);
+    write_text(&face_ui, x + WINDOW_W - 24, y + 82, ALIGN_RIGHT, "الذاكرة الفعلية", INK);
     fill(canvas, x + 24, y + 103, WINDOW_W - 48, 1, RULE);
-    label(x + WINDOW_W - 24 - label_pages.width, y + 121, &label_pages, INK);
-    number(x + 28, y + 126, usable_pages, INK_VALUE);
-    text(x + WINDOW_W - 24 - 120, y + 172, "free pages", INK, 2);
-    number(x + 28, y + 172, free_page_count(), INK_VALUE);
-    label(x + WINDOW_W - 24 - label_backbuffer.width, y + 209, &label_backbuffer, INK);
-    text(x + 28, y + 213, "3 mib", INK_VALUE, 2);
-    text(x + 28, y + 247, "reserved:", INK, 1);
-    number(x + 90, y + 244, (1UL << backbuffer_order) / 256UL, INK);
-    text(x + 109, y + 247, "mib", INK, 1);
+    row(x, y + 136, "صفحات قابلة للاستخدام", usable_pages);
+    row(x, y + 174, "الصفحات الحرة", free_page_count());
+    write_text(&face_ui, x + WINDOW_W - 24, y + 212, ALIGN_RIGHT, "مخزن الرسم", INK);
+    write_text(&face_ui, x + 28, y + 212, ALIGN_LEFT, "3 MiB", INK_VALUE);
+    char reserved[64];
+    usize used = append(reserved, 0, sizeof reserved, "المحجوز: ");
+    used = append_number(reserved, used, sizeof reserved, (1UL << backbuffer_order) / 256UL);
+    append(reserved, used, sizeof reserved, " MiB");
+    write_text(&face_ui, x + WINDOW_W - 24, y + 250, ALIGN_RIGHT, reserved, INK);
     theme_button(canvas, button, button_stops, 4, 6,
                  box_has(button, input->x, input->y), 0);
-    label(button.x + (button.w - label_close.width) / 2,
-          button.y + (button.h - label_close.height) / 2, &label_close, INK);
+    write_text(&face_ui, button.x + button.w / 2, button.y + 23, ALIGN_CENTER, "إغلاق", INK);
 }
 
 /* One launcher entry: the icon on the right, its label to the left of it. */
 static void menu_item(const struct desktop_input *input, struct box b,
-                      const struct pixel_icon *art, const struct desktop_label *name)
+                      const struct pixel_icon *art, const char *name)
 {
     if (box_has(b, input->x, input->y))
         theme_button(canvas, b, amber_stops, 4, 7, 0, 0);
     icon(b.x + b.w - 42, b.y + 6, art);
-    label(b.x + b.w - 52 - name->width, b.y + (b.h - name->height) / 2, name, WHITE);
+    write_text(&face_ui, b.x + b.w - 52, b.y + 28, ALIGN_RIGHT, name, WHITE);
 }
 
 static void draw_launcher(const struct desktop_input *input)
@@ -264,18 +289,19 @@ static void draw_launcher(const struct desktop_input *input)
     const struct box menu = launcher_menu_box;
     theme_shadow(canvas, menu, 10);
     theme_glass(canvas, menu, 10);
-    label(menu.x + menu.w - 20 - label_hadeed.width, menu.y + 12, &label_hadeed, WHITE);
-    menu_item(input, launcher_memory_box, &icon_memory32, &label_memory);
-    menu_item(input, launcher_close_box, &icon_close32, &label_close);
+    write_text(&face_title, menu.x + menu.w - 20, menu.y + 30, ALIGN_RIGHT, "حديد", WHITE);
+    menu_item(input, launcher_memory_box, &icon_memory32, "الذاكرة");
+    menu_item(input, launcher_close_box, &icon_close32, "إغلاق");
 }
 
 static void draw(const struct desktop_input *input)
 {
     for (usize i = 0; i < (usize)SCREEN_W * SCREEN_H; ++i)
         canvas.pixels[i] = wallpaper.pixels[i];
-    label(48, 46, &label_hadeed, WHITE);
+    write_text(&face_headline, SCREEN_W - 48, 58, ALIGN_RIGHT, "حديد", WHITE);
     if (!window_open)
-        label((SCREEN_W - label_hint.width) / 2, 332, &label_hint, WHITE);
+        write_text(&face_ui, SCREEN_W / 2, 350, ALIGN_CENTER, "افتح الذاكرة من شريط المهام",
+                   WHITE);
     if (window_open) draw_window(input);
     theme_taskbar(canvas);
 
@@ -283,9 +309,8 @@ static void draw(const struct desktop_input *input)
                  box_has(task_memory_box, input->x, input->y),
                  window_open);
     icon(task_memory_box.x + task_memory_box.w - 40, task_memory_box.y + 4, &icon_memory32);
-    label(task_memory_box.x + (task_memory_box.w - 40 - label_memory.width) / 2,
-          task_memory_box.y + (task_memory_box.h - label_memory.height) / 2,
-          &label_memory, WHITE);
+    write_text(&face_title, task_memory_box.x + (task_memory_box.w - 40) / 2,
+               task_memory_box.y + 27, ALIGN_CENTER, "الذاكرة", WHITE);
 
     theme_button(canvas, launcher_button_box, teal_stops, 4, 18,
                  box_has(launcher_button_box, input->x, input->y),
@@ -300,7 +325,7 @@ static void draw(const struct desktop_input *input)
         (char)('0' + (seconds / 10UL) % 6UL),
         (char)('0' + seconds % 10UL), '\0'
     };
-    text(24, 735, clock, WHITE, 2);
+    write_text(&face_ui, 24, 747, ALIGN_LEFT, clock, WHITE);
     icon(clock_tray_box.x + clock_tray_box.w - 24, clock_tray_box.y + 10, &icon_anvil16);
     if (launcher_open) draw_launcher(input);
     icon(input->x, input->y, &icon_cursor);

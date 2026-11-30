@@ -35,8 +35,13 @@ $(BUILD)/%.o: %.asm
 	mkdir -p $(dir $@)
 	$(AS) --64 $< -o $@
 
-$(BUILD)/desktop/main.o: desktop/assets.h desktop/input.h desktop/theme.h \
-                         desktop/third_party/olive.c $(BUILD)/icons.h
+include desktop/text/text.mk
+
+TEXT_OBJS := $(BUILD)/desktop/text/text.o $(TEXT_GEN)/sheenbidi.o
+
+$(BUILD)/desktop/main.o: CFLAGS += -Idesktop/text -I$(TEXT_GEN)
+$(BUILD)/desktop/main.o: desktop/input.h desktop/theme.h desktop/third_party/olive.c \
+                         desktop/text/text.h $(TEXT_GEN)/atlas.h $(BUILD)/icons.h
 
 $(BUILD)/icons.h: desktop/icons.txt desktop/generate_icons.py
 	mkdir -p $(dir $@)
@@ -44,9 +49,11 @@ $(BUILD)/icons.h: desktop/icons.txt desktop/generate_icons.py
 
 $(BUILD)/desktop/input.o: desktop/input.h
 
-$(BUILD)/kernel.elf: $(OBJECTS) desktop/linker.ld
+$(BUILD)/kernel.elf: $(OBJECTS) $(TEXT_OBJS) desktop/linker.ld
 	$(LD) -m elf_x86_64 -nostdlib --build-id=none -z noexecstack \
-	    -T desktop/linker.ld -o $@ $(OBJECTS)
+	    -T desktop/linker.ld -o $@ $(OBJECTS) $(TEXT_OBJS)
+	@undefined=$$(nm -u $@); test -z "$$undefined" || \
+	    { echo "undefined kernel symbols: $$undefined" >&2; exit 1; }
 
 $(BUILD)/kernel.bin: $(BUILD)/kernel.elf
 	$(OBJCOPY) -O binary $< $@
@@ -91,7 +98,7 @@ $(IMAGE): $(BUILD)/boot.bin $(BUILD)/stage1.pad $(BUILD)/kernel.pad
 	dd if=$(BUILD)/stage1.pad of=$@ bs=512 seek=1 conv=notrunc status=none
 	dd if=$(BUILD)/kernel.pad of=$@ bs=512 seek=$(KERNEL_LBA) conv=notrunc status=none
 
-check: $(IMAGE)
+check: $(IMAGE) text-test
 	$(PYTHON) desktop/test_icons.py
 	QEMU="$(QEMU)" $(PYTHON) desktop/check.py $(IMAGE)
 
