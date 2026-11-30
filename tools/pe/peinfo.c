@@ -6,8 +6,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#define MAX_FILE (64u * 1024u * 1024u)
-#define ARENA_BYTES (32u * 1024u * 1024u)
+#define MAX_FILE ((size_t)64 * 1024 * 1024)
+#define ARENA_BYTES ((size_t)32 * 1024 * 1024)
 
 int main(int argc, char **argv)
 {
