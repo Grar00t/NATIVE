@@ -455,7 +455,13 @@ static HBuf *http_get_retry(const char *host, const char *path, RagCtx *ctx, uin
         hbuf_free(resp);
 
         if (status == 403u || status == 429u || status == 503u) {
-            uint32_t wait = RAG_BACKOFF_BASE_MS << (attempt - 1);
+            uint32_t wait;
+            if (attempt == RAG_MAX_ATTEMPTS) {
+                tr_add(ctx, TRACE_WARN, 0.0f, t0, "http %u rate-limited (%d/%d)",
+                       status, attempt, RAG_MAX_ATTEMPTS);
+                break;
+            }
+            wait = RAG_BACKOFF_BASE_MS << (attempt - 1);
             tr_add(ctx, TRACE_WARN, 0.0f, t0, "http %u rate-limited, waiting %u ms (%d/%d)",
                    status, wait, attempt, RAG_MAX_ATTEMPTS);
             sleep_ms(wait);
@@ -466,8 +472,7 @@ static HBuf *http_get_retry(const char *host, const char *path, RagCtx *ctx, uin
         return NULL;
     }
 
-    tr_add(ctx, TRACE_WARN, 0.0f, t0, "blocked after %d attempts, try CASPER_BACKEND=searxng",
-           RAG_MAX_ATTEMPTS);
+    tr_add(ctx, TRACE_WARN, 0.0f, t0, "rate-limited on all %d attempts", RAG_MAX_ATTEMPTS);
     return NULL;
 }
 
