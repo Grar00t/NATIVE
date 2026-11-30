@@ -254,6 +254,10 @@ uint32_t tokenizer_encode(const char *text, uint32_t *tokens, uint32_t max_len)
                 width = 4u;
             }
 
+            /* RFC 3629: overlong forms are invalid. Keep their bytes. */
+            if ((width == 3u && uc < 0x800u) || (width == 4u && uc < 0x10000u))
+                uc = 0xFFFDu;
+
             id = codepoint_id(uc);
             if (id != TOK_UNK) tokens[pos++] = id;
             else emit_bytes(start, width, tokens, &pos, max_len);
