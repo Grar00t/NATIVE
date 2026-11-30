@@ -14,6 +14,8 @@
 .set KERNEL_BOUNCE,  0x10000
 .set KERNEL_PHYS,    0x100000
 .set KERNEL_LBA,     9
+/* One BIOS read per 32 KiB, so no transfer crosses a segment limit. */
+.set CHUNK_SECTORS,  64
 
 stage1:
     cli
@@ -79,11 +81,29 @@ e820_error:
     jmp 1b
 
 e820_ready:
+    movw $KERNEL_SECTORS, kernel_remaining
+load_chunk:
+    movw kernel_remaining, %ax
+    cmpw $CHUNK_SECTORS, %ax
+    jbe 1f
+    movw $CHUNK_SECTORS, %ax
+1:
+    movw %ax, kernel_chunk
+    movw %ax, kernel_dap + 2
     movb boot_drive, %dl
     movw $kernel_dap, %si
     movb $0x42, %ah
     int $0x13
     jc disk_error
+    xorw %ax, %ax
+    movw %ax, %ds
+    movw %ax, %es
+    cld
+    addw $(CHUNK_SECTORS * 32), kernel_dap + 6   /* segment of the next 32 KiB */
+    addl $CHUNK_SECTORS, kernel_dap + 8
+    movw kernel_chunk, %ax
+    subw %ax, kernel_remaining
+    jnz load_chunk
 
     call vbe_select_framebuffer
 
@@ -161,6 +181,11 @@ kernel_dap:
 
 boot_drive:
     .byte 0
+.align 2
+kernel_remaining:
+    .word 0
+kernel_chunk:
+    .word 0
 
 .include "desktop/vbe.inc"
 

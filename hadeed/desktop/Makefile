@@ -45,12 +45,12 @@ $(BUILD)/kernel.elf: $(OBJECTS) desktop/linker.ld
 $(BUILD)/kernel.bin: $(BUILD)/kernel.elf
 	$(OBJCOPY) -O binary $< $@
 	@test $$(wc -c < $@) -gt 0
-	@test $$(wc -c < $@) -le 32768
+	@test $$(wc -c < $@) -le 229376
 
 $(BUILD)/stage1.o: desktop/stage1.asm desktop/vbe.inc $(BUILD)/kernel.bin
 	@set -eu; bytes=$$(wc -c < $(BUILD)/kernel.bin); \
 	sectors=$$(( (bytes + 511) / 512 )); \
-	test $$sectors -gt 0; test $$sectors -le 64; \
+	test $$sectors -gt 0; test $$sectors -le 448; \
 	$(AS) --64 --defsym KERNEL_SECTORS=$$sectors $< -o $@
 
 $(BUILD)/stage1.bin: $(BUILD)/stage1.o
