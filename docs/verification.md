@@ -7,6 +7,7 @@ Run from the repository root on x86-64 Linux or WSL.
 | `make check-host` | Engine, model training and loading, language interpreter and compiler, integer matrix kernels, search APIs and static ELF linkage |
 | `make check-boot` | BIOS boot at 16, 64 and 320 MiB, timer interrupts, page allocation and mapping, heap reuse, matrix multiplication and guest exit 33 |
 | `make test-qkv-gradients` | C11 finite differences for all three attention projections, finite 240-epoch checkpoints, and the second training step on a one-example corpus |
+| `make -C hadeed -f desktop/Makefile check` | Desktop text layout with golden images, icon source parser, and the QEMU desktop: PS/2 input, theme pixel rectangles and Arabic text on screen. `make check-host` runs the text test only; it needs FreeType on the host |
 | `make check-local-only` | Rejects workflow YAML in the checkout |
 | `make check-memory` | Host C and C++ tests under AddressSanitizer and UndefinedBehaviorSanitizer in a temporary build tree |
 | `make check-dalw-offline` | Arabic index, search, citation and shard pin under strace in a new network namespace, a traced control connection that must fail, a changed source byte that must fail citation, and a file audit. Without strace or a namespace it reports `UNMEASURED` and fails. Evidence stays in `build/dalw-offline`. See [Offline citation check](dalw-offline-check.md) |

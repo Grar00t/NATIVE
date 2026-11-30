@@ -27,6 +27,7 @@ check-host: all
 	sh tests/integration.sh
 	sh tests/assembly-models.sh
 	$(MAKE) -C hadeed static-test memory-test trace-verify m4-trace-verify
+	$(MAKE) -C hadeed -f desktop/Makefile text-test
 
 check-boot: hadeed
 	$(MAKE) -C hadeed runtime-test

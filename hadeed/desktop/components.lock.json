@@ -22,5 +22,5 @@
     "license": "MIT",
     "upstream_file_modified": false
   },
-  "arabic_assets_notice": "assets-NOTICE.md"
+  "third_party_notice": "third_party/NOTICE.md"
 }

@@ -21,5 +21,6 @@ Run the desktop acceptance test locally:
 make -C hadeed -f desktop/Makefile check
 ```
 
-The fixed Arabic labels are shaped bitmap masks. The graphics target contains
-no Windows compatibility layer or NVIDIA/CUDA driver.
+At that revision the Arabic labels were pre-rendered bitmap masks; current text
+layout is described in [Desktop text](../../docs/desktop-text.md). The graphics
+target contains no Windows compatibility layer or NVIDIA/CUDA driver.
