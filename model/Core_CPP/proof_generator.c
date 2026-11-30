@@ -126,7 +126,7 @@ int niyah_proof_save_hashed(const char *path,const uint8_t proof[32],const char 
     int rc=0;
     if(!path||!proof)return -1;
     if(!rh){hash_text(NULL,empty_rules_hash);rh=empty_rules_hash;}
-    f=fopen(path,"w");
+    f=niyah_fopen_utf8(path,"w");
     if(!f)return -1;
     if(fputs("NIYAH-PROOF-V2\n",f)==EOF)rc=-1;
     niyah_hash_to_hex(proof,hex);if(fprintf(f,"hash: %s\n",hex)<0)rc=-1;
@@ -151,7 +151,7 @@ bool niyah_proof_verify(const char *proof_path,const char *prompt,const char *ou
     char line[4096],header[32]={0},stored_hex[65]={0},prompt_hex[65]={0},output_hex[65]={0},rules_hex[65]={0};
     uint8_t stored[32],actual[32],actual_prompt[32],actual_output[32],actual_rules[32],meta[32];
     if(!proof_path)return false;
-    f=fopen(proof_path,"r");
+    f=niyah_fopen_utf8(proof_path,"r");
     if(!f)return false;
     if(!fgets(header,sizeof(header),f)){(void)fclose(f);return false;}
     header[strcspn(header,"\r\n")]='\0';
@@ -281,7 +281,7 @@ bool niyah_proof_verify_saved(const char *proof_path,const char *rule_file_path,
         if (v1) return niyah_proof_verify_saved_v1(proof_path, rule_file_path,
                                                     rules_bound, rules_verified);
     }
-    f=fopen(proof_path,"rb");
+    f=niyah_fopen_utf8(proof_path,"rb");
     if(!f)return false;
     if(!proof_file_size_ok(f)){fclose(f);return false;}
     line=read_line_alloc(f,NIYAH_PROOF_MAX_LINE_BYTES);

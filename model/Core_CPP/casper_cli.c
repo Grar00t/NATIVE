@@ -3,6 +3,7 @@
 #include "rule_parser.h"
 #include "rule_source_guard.h"
 #include "proof_generator.h"
+#include "utf8_file.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -53,7 +54,7 @@ static char *read_text_file(const char *path, size_t max_bytes) {
     char *buf;
     size_t got;
     if (!path) return NULL;
-    fp = fopen(path, "rb");
+    fp = niyah_fopen_utf8(path, "rb");
     if (!fp) return NULL;
     if (fseek(fp, 0, SEEK_END) != 0) { fclose(fp); return NULL; }
     len = ftell(fp);
