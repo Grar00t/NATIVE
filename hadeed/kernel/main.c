@@ -1,4 +1,7 @@
 #include "heap.h"
+#ifdef HADEED_FRAMEBUFFER
+#include "boot_display.h"
+#endif
 
 typedef unsigned short vga_u16;
 
@@ -19,6 +22,9 @@ __attribute__((used, section(".rodata.m4"))) static const u16 m4_page_counts[] =
 
 static void debug_putc(char ch)
 {
+#ifdef HADEED_FRAMEBUFFER
+    boot_display_putc(ch);
+#endif
     __asm__ volatile ("outb %0, $0xe9" :: "a" ((u8)ch));
 }
 
@@ -78,8 +84,10 @@ __attribute__((noinline)) static int check_heap_reuse(u64 expected)
 
 __attribute__((noreturn)) void kmain(void)
 {
+#ifndef HADEED_FRAMEBUFFER
     volatile vga_u16 *const vga = (volatile vga_u16 *)0xb8000;
     const usize base = 12 * 80 + 36;
+#endif
     const usize count = sizeof m4_page_counts / sizeof m4_page_counts[0];
     u64 blocks[sizeof m4_page_counts / sizeof m4_page_counts[0]];
     u32 orders[sizeof m4_page_counts / sizeof m4_page_counts[0]];
@@ -87,10 +95,12 @@ __attribute__((noreturn)) void kmain(void)
     volatile u8 *a, *b, *c;
     usize i;
 
+#ifndef HADEED_FRAMEBUFFER
     for (i = 0; i < sizeof m2_banner - 1; ++i)
         vga[base + i] = (vga_u16)(0x0f00U | (u8)m2_banner[i]);
     for (i = 0; i < sizeof m2_banner - 1; ++i)
         if (vga[base + i] != (vga_u16)(0x0f00U | (u8)m2_banner[i])) finish(m4_fail_marker);
+#endif
     debug_write(m2_debug_marker);
     if (g_ticks != 0) finish(m4_fail_marker);
     idt_install();
@@ -104,6 +114,10 @@ __attribute__((noreturn)) void kmain(void)
 
     usable_pages = memory_init();
     if (!usable_pages) finish(m4_fail_marker);
+#ifdef HADEED_FRAMEBUFFER
+    /* memory_init() has now initialized the page-table pool. */
+    if (boot_display_open(m2_banner) != 0) finish(m4_fail_marker);
+#endif
     debug_write(m4_pages_prefix);
     debug_write_u64(usable_pages);
     debug_putc('\n');

@@ -14,6 +14,8 @@ lang/tests/native_result_probe
 *.actual
 *.o
 *.a
+*.deb
+__pycache__/
 retrieval/native/test_*
 !retrieval/native/*.c
 retrieval/lowlevel/test_dalw

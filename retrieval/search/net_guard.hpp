@@ -21,29 +21,35 @@ inline bool ipv4_public(std::uint32_t a) {  // host byte order
     if (o1 == 169 && o2 == 254) return false;               // link-local + cloud metadata
     if (o1 == 172 && o2 >= 16 && o2 <= 31) return false;
     if (o1 == 192 && o2 == 168) return false;
-    if (o1 == 192 && o2 == 0 && o3 == 0) return false;
+    if (o1 == 192 && o2 == 0 && (o3 == 0 || o3 == 2)) return false;  // protocol assignments, documentation
+    if (o1 == 192 && o2 == 88 && o3 == 99) return false;    // deprecated 6to4 relay
+    if (o1 == 198 && o2 == 51 && o3 == 100) return false;   // documentation
+    if (o1 == 203 && o2 == 0 && o3 == 113) return false;    // documentation
     if (o1 == 198 && (o2 == 18 || o2 == 19)) return false;
     if (o1 >= 224) return false;                            // multicast, reserved, broadcast
     return true;
 }
 
+// Only global unicast (2000::/3) and the two translation prefixes that carry a
+// checked IPv4 address are public. Everything else is refused, which covers
+// ::, ::1, IPv4-compatible, unique local, link-local, site-local, multicast,
+// local-use NAT64 (64:ff9b:1::/48), discard and segment routing prefixes.
 inline bool ipv6_public(const std::uint8_t *b) {  // 16 bytes
-    static const std::uint8_t zero15[15] = {0};
-    const bool first15zero = std::memcmp(b, zero15, 15) == 0;
-    if (first15zero && b[15] <= 1) return false;            // :: and ::1
     auto v4 = [&](int at) {
         return ipv4_public(std::uint32_t(b[at]) << 24 | std::uint32_t(b[at + 1]) << 16 |
                            std::uint32_t(b[at + 2]) << 8 | std::uint32_t(b[at + 3]));
     };
-    if (std::memcmp(b, zero15, 12) == 0) return false;      // ::a.b.c.d, IPv4-compatible (deprecated)
-    if (std::memcmp(b, zero15, 10) == 0 && b[10] == 0xff && b[11] == 0xff) return v4(12);  // ::ffff:a.b.c.d
+    static const std::uint8_t mapped[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
+    if (std::memcmp(b, mapped, 12) == 0) return v4(12);     // ::ffff:a.b.c.d
     static const std::uint8_t nat64[12] = {0, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0};
-    if (std::memcmp(b, nat64, 12) == 0) return v4(12);                                      // 64:ff9b::/96
-    if (std::memcmp(b, nat64, 4) == 0 && b[4] == 0 && b[5] == 1) return false;              // 64:ff9b:1::/48 local NAT64
+    if (std::memcmp(b, nat64, 12) == 0) return v4(12);      // 64:ff9b::/96
+    if ((b[0] & 0xe0) != 0x20) return false;
     if (b[0] == 0x20 && b[1] == 0x02) return v4(2);         // 2002::/16, 6to4 carries an IPv4 address
-    if ((b[0] & 0xfe) == 0xfc) return false;                // fc00::/7 unique local
-    if (b[0] == 0xfe && (b[1] & 0x80) == 0x80) return false;  // fe80::/10 link-local, fec0::/10 site-local
-    if (b[0] == 0xff) return false;                         // multicast
+    if (b[0] == 0x20 && b[1] == 0x01) {
+        if ((b[2] & 0xfe) == 0) return false;               // 2001::/23, protocol assignments, Teredo
+        if (b[2] == 0x0d && b[3] == 0xb8) return false;     // 2001:db8::/32, documentation
+    }
+    if (b[0] == 0x3f && b[1] == 0xff && (b[2] & 0xf0) == 0) return false;  // 3fff::/20, documentation
     return true;
 }
 

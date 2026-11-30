@@ -16,7 +16,7 @@ SOURCES += src/casper_ffi.c
 endif
 OBJECTS := $(addprefix $(OUT)/,$(SOURCES:.c=.o)) $(OUT)/niyah_publish_internal.o
 BINS := niyah-model niyah-train niyah-hybrid niyah-query niyah-chronicle
-TESTS := test_raw_weights test_niyah_sampler test_proof_v1 test_rag_json test_gguf_infer test_chronicle_pool test_chronicle_api test_chronicle_stream
+TESTS := test_raw_weights test_tokenizer_utf8 test_niyah_sampler test_proof_v1 test_rag_json test_gguf_infer test_chronicle_pool test_chronicle_api test_chronicle_stream
 ifeq ($(findstring mingw,$(shell $(CC) -dumpmachine)),)
 TESTS += test_local_http test_rag_retry test_chronicle_alloc_fail test_chronicle_io test_chronicle_proof_stream_errors
 endif

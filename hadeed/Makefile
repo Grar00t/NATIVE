@@ -29,6 +29,14 @@ KERNEL_OBJS := \
 	$(BUILD)/kernel_memory.o \
 	$(BUILD)/kernel_heap.o $(BUILD)/gemm_i8.o $(BUILD)/tensor_check.o
 
+ifeq ($(BUILD),build/framebuffer)
+CFLAGS += -Os -DHADEED_FRAMEBUFFER
+VIDEO_ASFLAGS := --defsym HADEED_FRAMEBUFFER=1
+VIDEO_INPUT := boot/vbe.inc
+KERNEL_OBJS += $(BUILD)/boot_display.o
+VIDEO_MAIN_HEADER := kernel/boot_display.h
+endif
+
 all: $(BUILD)/hadeed.img $(BUILD)/m2_image_test $(BUILD)/m2_trace_verify $(BUILD)/m3_trace_verify $(BUILD)/m4_trace_verify
 
 $(BUILD):
@@ -40,7 +48,7 @@ $(BUILD)/kernel_entry.o: kernel/entry.asm | $(BUILD)
 $(BUILD)/kernel_isr.o: kernel/isr.asm | $(BUILD)
 	$(AS) --64 $< -o $@
 
-$(BUILD)/kernel_main.o: kernel/main.c kernel/memory.h kernel/heap.h | $(BUILD)
+$(BUILD)/kernel_main.o: kernel/main.c kernel/memory.h kernel/heap.h $(VIDEO_MAIN_HEADER) | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/kernel_idt.o: kernel/idt.c | $(BUILD)
@@ -66,11 +74,11 @@ $(BUILD)/kernel.bin: $(BUILD)/kernel.elf
 	@test $$(wc -c < $@) -gt 0
 	@test $$(wc -c < $@) -le 32768
 
-$(BUILD)/stage1.o: boot/stage1.asm $(BUILD)/kernel.bin | $(BUILD)
+$(BUILD)/stage1.o: boot/stage1.asm $(BUILD)/kernel.bin $(VIDEO_INPUT) | $(BUILD)
 	@set -eu; bytes=$$(wc -c < $(BUILD)/kernel.bin); \
 	sectors=$$(( (bytes + 511) / 512 )); \
 	test $$sectors -gt 0; test $$sectors -le 64; \
-	$(AS) --64 --defsym KERNEL_SECTORS=$$sectors $< -o $@
+	$(AS) --64 $(VIDEO_ASFLAGS) --defsym KERNEL_SECTORS=$$sectors $< -o $@
 
 $(BUILD)/stage1.bin: $(BUILD)/stage1.o
 	$(LD) -m elf_x86_64 -nostdlib -Ttext 0x8000 --oformat binary -e stage1 -o $@ $<
@@ -154,6 +162,22 @@ runtime-test: $(BUILD)/hadeed.img
 	done
 
 check: static-test memory-test trace-verify m4-trace-verify runtime-test
+
+$(BUILD)/boot_display.o: kernel/boot_display.c kernel/boot_display.h kernel/memory.h kernel/fonts/font8x8_basic.h | $(BUILD)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+framebuffer:
+	$(MAKE) BUILD=build/framebuffer build/framebuffer/hadeed.img
+
+check-framebuffer: framebuffer
+	$(MAKE) BUILD=build/framebuffer runtime-test
+
+run-framebuffer: framebuffer
+	$(QEMU) -machine pc,accel=tcg -m 64M -vga std -nic none -snapshot \
+	    -drive format=raw,file=build/framebuffer/hadeed.img,if=ide,index=0,media=disk \
+	    -boot c -serial none -monitor none -debugcon stdio -global isa-debugcon.iobase=0xe9 -no-reboot
+
+.PHONY: framebuffer check-framebuffer run-framebuffer
 
 run: $(BUILD)/hadeed.img
 	sh scripts/run-qemu.sh $<
