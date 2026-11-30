@@ -135,6 +135,8 @@ bool niyah_url_canonicalize(const char *input, char *output, size_t output_size)
         if (host_start[i] == ' ' || host_start[i] == '\\') return false;
         if (host_start[i] == '@') host_name = i + 1u;
     }
+    /* RFC 9110, section 4.2.1: an empty host is invalid. */
+    if (host_name == host_len || host_start[host_name] == ':') return false;
     for (size_t i = 0u; i < host_limit; ++i) {
         unsigned char c = (unsigned char)host_start[i];
         if (i >= host_name) c = (unsigned char)tolower(c);
