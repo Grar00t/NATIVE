@@ -120,6 +120,11 @@ check-agents: build/think
 all: build/think
 check-host: check-agents
 
+.PHONY: check-pe
+check-components: check-pe
+check-pe:
+	$(MAKE) -C tools/pe test
+
 .PHONY: check-ribat check-al-kimiyya
 check-components: check-ribat check-al-kimiyya
 check-ribat:
