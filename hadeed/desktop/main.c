@@ -30,6 +30,12 @@ struct video_handoff { u32 physical; u16 pitch, width, height; };
 _Static_assert(__builtin_offsetof(struct video_handoff, height) == 8,
                "VBE handoff layout");
 
+/* The linker places this after all other loaded bytes. A short load leaves it
+ * unset, whatever the size of the image. */
+#define IMAGE_TAIL 0x4c494154U
+__attribute__((used, section(".tail")))
+static const volatile u32 image_tail = IMAGE_TAIL;
+
 volatile u64 g_ticks;
 extern void idt_install(void);
 extern int idt_check(void);
@@ -282,6 +288,7 @@ void kmain(void)
     struct desktop_input input;
     u64 last_second;
     debug_text("HADEED_DESKTOP_BOOT\n");
+    if (image_tail != IMAGE_TAIL) fail("kernel_load");
     idt_install();
     if (!idt_check()) fail("idt");
     usable_pages = memory_init();
