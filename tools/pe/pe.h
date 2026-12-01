@@ -66,6 +66,7 @@ typedef struct {
  * referenced afterwards. Import descriptors stay within the declared directory
  * and each address table, including its terminator, must be file backed. This
  * validates image structure only; it does not resolve DLLs or authorize entry.
+ * Arena allocations begin at 64-byte aligned addresses.
  * Output pointers remain valid until the arena is reused or released.
  * On failure *error is a static description, *image is zeroed, and the
  * arena allocation cursor is unchanged. Prior allocations remain valid. */
