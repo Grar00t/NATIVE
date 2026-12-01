@@ -63,8 +63,11 @@ typedef struct {
 } PeImage;
 
 /* On success fills *image with pointers into the arena; the input buffer is not
- * referenced afterwards. On failure *error is a static description and *image
- * is zeroed. */
+ * referenced afterwards. Import descriptors stay within the declared directory
+ * and each address table, including its terminator, must be file backed. This
+ * validates image structure only; it does not resolve DLLs or authorize entry.
+ * Output pointers remain valid until the arena is reused or released.
+ * On failure *error is a static description and *image is zeroed. */
 PeStatus pe_parse(const uint8_t *data, size_t size, PeArena *arena, PeImage *image,
                   const char **error);
 
