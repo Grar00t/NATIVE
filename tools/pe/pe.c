@@ -427,7 +427,11 @@ PeStatus pe_parse(const uint8_t *data, size_t size, PeArena *arena, PeImage *ima
         if (error) *error = "missing argument";
         return PE_MALFORMED;
     }
-    if (!read_image(&r)) memset(image, 0, sizeof *image);
+    const size_t arena_save = arena->used;
+    if (!read_image(&r)) {
+        arena->used = arena_save;
+        memset(image, 0, sizeof *image);
+    }
     if (error) *error = r.error;
     return r.status;
 }
