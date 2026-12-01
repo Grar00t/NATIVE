@@ -9,6 +9,8 @@ link="-no-pie $flags"
 export ASAN_OPTIONS=detect_leaks=1:halt_on_error=1
 export UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1
 
+make -C "$root/verification" "OUT=$work/verification" sanitize
+
 "${CC:-cc}" -std=c11 $flags -DTHINK_WITH_AGENTS -c "$root/tools/think.c" -o "$work/think.o"
 "${CXX:-c++}" -std=c++17 $link "$root/tools/agents.cpp" "$root/tools/agent_connectors.cpp" "$work/think.o" -o "$work/think"
 sh "$root/tests/agents.sh" "$work/think"
