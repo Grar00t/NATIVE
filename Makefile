@@ -168,5 +168,6 @@ check-kspike-kernel:
 .PHONY: check-native-sources
 check-native-sources:
 	sh tests/check-native-sources.sh
+	sh tests/check-native-sources-test.sh
 
 check-host: check-native-sources
