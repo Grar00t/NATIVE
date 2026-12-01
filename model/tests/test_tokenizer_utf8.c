@@ -24,7 +24,7 @@ int main(void)
         uint32_t n = tokenizer_encode(cases[i], tokens, 64u);
         char *text = tokenizer_decode(tokens, n);
         if (!text || strcmp(text, cases[i]) != 0) {
-            fprintf(stderr, "tokenizer utf-8: case %zu did not round trip\n", i);
+            fprintf(stderr, "tokenizer utf-8: case %llu did not round trip\n", (unsigned long long)i);
             ++failures;
         }
         tokenizer_free_string(text);
