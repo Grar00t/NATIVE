@@ -67,7 +67,8 @@ typedef struct {
  * and each address table, including its terminator, must be file backed. This
  * validates image structure only; it does not resolve DLLs or authorize entry.
  * Output pointers remain valid until the arena is reused or released.
- * On failure *error is a static description and *image is zeroed. */
+ * On failure *error is a static description, *image is zeroed, and the
+ * arena allocation cursor is unchanged. Prior allocations remain valid. */
 PeStatus pe_parse(const uint8_t *data, size_t size, PeArena *arena, PeImage *image,
                   const char **error);
 
