@@ -34,6 +34,7 @@ check-host: all
 
 check-boot: hadeed
 	$(HADEED_MAKE) runtime-test
+	$(HADEED_MAKE) -f desktop/Makefile check
 
 .PHONY: check-memory
 check-memory:
