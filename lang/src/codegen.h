@@ -3,8 +3,9 @@
 
 #include "parser.h"
 
-/* Native Linux x86-64 ET_EXEC emitter. The compiler is hosted C; generated
- * files use only Linux write/exit syscalls, with separate RX/RW segments and
+/* Native Linux x86-64 ET_EXEC or static ET_DYN emitter. The compiler is hosted C; generated
+ * PIE uses RIP-relative globals, with no interpreter or dynamic relocations.
+ * Files use only Linux write/exit syscalls, with separate RX/RW segments and
  * a non-executable stack. No source text, interpreter, assembler or linker
  * is embedded or invoked. Inputs must be an arena produced by parser_parse.
  * The semantic checker runs before emission. The entry is رئيسية() -> صحيح.
@@ -39,6 +40,13 @@ typedef struct {
     int semantic_error;         /* checker diagnostic, not an emitter error */
 } CodegenResult;
 
+typedef enum {
+    CODEGEN_ELF_EXEC = 0,
+    CODEGEN_ELF_PIE = 1
+} CodegenElfMode;
+
+int codegen_elf64_mode(const Parser *parser, u32 root, u8 *output, u32 capacity,
+                       CodegenElfMode mode, CodegenResult *result);
 int codegen_elf64(const Parser *parser, u32 root, u8 *output, u32 capacity,
                   CodegenResult *result);
 #endif
