@@ -5,7 +5,7 @@ FT_LIBS    ?= -lfreetype
 TEXT       := desktop/text
 SHEEN      := desktop/third_party/sheenbidi
 TEXT_GEN   := $(BUILD)/text
-SHEEN_DEFS := -DSB_CONFIG_UNITY -DSB_CONFIG_DISABLE_SCRATCH_MEMORY -DNDEBUG \
+SHEEN_DEFS := -DSB_CONFIG_DISABLE_SCRATCH_MEMORY -DNDEBUG \
               -Dmalloc=text_arena_malloc -Drealloc=text_arena_realloc -Dfree=text_arena_free
 # The only entry points the desktop uses; everything else is dropped.
 SHEEN_USED := SBAlgorithmCreate SBAlgorithmCreateParagraph SBAlgorithmRelease \
@@ -14,6 +14,12 @@ SHEEN_USED := SBAlgorithmCreate SBAlgorithmCreateParagraph SBAlgorithmRelease \
               SBMirrorLocatorLoadLine SBMirrorLocatorGetAgent SBMirrorLocatorMoveNext \
               SBMirrorLocatorRelease
 SHEEN_FILES := $(shell find $(SHEEN) -name '*.[ch]')
+# One object per upstream source file; SheenBidi.c only serves unity builds.
+SHEEN_SRCS := $(patsubst $(SHEEN)/Source/%,%,$(filter-out $(SHEEN)/Source/SheenBidi.c, \
+              $(filter $(SHEEN)/Source/%.c,$(SHEEN_FILES))))
+SHEEN_OBJS := $(addprefix $(TEXT_GEN)/sheenbidi/,$(SHEEN_SRCS:.c=.o))
+SHEEN_HOST_OBJS := $(addprefix $(TEXT_GEN)/sheenbidi-host/,$(SHEEN_SRCS:.c=.o))
+SHEEN_INCLUDES := -I$(SHEEN)/Headers -I$(SHEEN)/Source
 ATLAS_FONTS := $(wildcard desktop/third_party/fonts/*.ttf)
 
 $(TEXT_GEN)/atlas: $(TEXT)/atlas.c
@@ -23,30 +29,33 @@ $(TEXT_GEN)/atlas: $(TEXT)/atlas.c
 $(TEXT_GEN)/atlas.h: $(TEXT_GEN)/atlas $(TEXT)/atlas.spec $(ATLAS_FONTS)
 	$(TEXT_GEN)/atlas $(TEXT)/atlas.spec $@ --coverage $(TEXT_GEN)/coverage.tsv
 
-# Vendored code: warnings stay on its own rule, off. Its unused tables are
-# removed by the relocatable link.
-$(TEXT_GEN)/sheenbidi_all.o: $(SHEEN_FILES) $(wildcard $(TEXT)/libc/*.h)
+# Vendored code builds under the same warning rules. Its unused functions and
+# tables are removed by the relocatable link.
+$(SHEEN_OBJS): $(TEXT_GEN)/sheenbidi/%.o: $(SHEEN)/Source/%.c $(SHEEN_FILES) \
+               $(wildcard $(TEXT)/libc/*.h)
 	mkdir -p $(@D)
-	$(CC) $(filter-out -Wall -Wextra -Wpedantic -Werror -MMD -MP,$(CFLAGS)) -w \
-	    -ffunction-sections -fdata-sections -nostdinc \
-	    -isystem $(shell $(CC) -print-file-name=include) -I$(TEXT)/libc \
-	    -I$(SHEEN)/Headers -I$(SHEEN)/Source $(SHEEN_DEFS) -c $(SHEEN)/Source/SheenBidi.c -o $@
+	$(CC) $(filter-out -MMD -MP,$(CFLAGS)) -ffunction-sections -fdata-sections \
+	    -nostdinc -isystem $(shell $(CC) -print-file-name=include) -I$(TEXT)/libc \
+	    $(SHEEN_INCLUDES) $(SHEEN_DEFS) -c $< -o $@
 
-$(TEXT_GEN)/sheenbidi.o: $(TEXT_GEN)/sheenbidi_all.o
-	$(LD) -m elf_x86_64 -r --gc-sections $(addprefix -u ,$(SHEEN_USED)) -o $@ $<
+$(TEXT_GEN)/sheenbidi.o: $(SHEEN_OBJS)
+	$(LD) -m elf_x86_64 -r --gc-sections $(addprefix -u ,$(SHEEN_USED)) -o $@ $^
 
 $(BUILD)/desktop/text/text.o: $(TEXT)/text.c $(TEXT)/text.h $(TEXT)/arabic_forms.h
 	mkdir -p $(@D)
 	$(CC) $(CFLAGS) -I$(TEXT_GEN) -I$(SHEEN)/Headers -c $< -o $@
 
 # The host test compiles the same text.c, hosted, from the same generated data.
+$(SHEEN_HOST_OBJS): $(TEXT_GEN)/sheenbidi-host/%.o: $(SHEEN)/Source/%.c $(SHEEN_FILES)
+	mkdir -p $(@D)
+	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror $(TEXT_TEST_CFLAGS) \
+	    $(SHEEN_DEFS) $(SHEEN_INCLUDES) -c $< -o $@
+
 $(TEXT_GEN)/text_test: $(TEXT)/text_test.c $(TEXT)/text.c $(TEXT)/text.h \
-                       $(TEXT_GEN)/atlas.h $(TEXT)/arabic_forms.h $(SHEEN_FILES)
-	$(HOSTCC) -std=c11 -O2 -w $(TEXT_TEST_CFLAGS) $(SHEEN_DEFS) -I$(SHEEN)/Headers \
-	    -I$(SHEEN)/Source -c $(SHEEN)/Source/SheenBidi.c -o $(TEXT_GEN)/sheenbidi_host.o
+                       $(TEXT_GEN)/atlas.h $(TEXT)/arabic_forms.h $(SHEEN_HOST_OBJS)
 	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror $(TEXT_TEST_CFLAGS) -I$(TEXT) \
 	    -I$(TEXT_GEN) -I$(SHEEN)/Headers $(TEXT)/text_test.c $(TEXT)/text.c \
-	    $(TEXT_GEN)/sheenbidi_host.o -o $@
+	    $(SHEEN_HOST_OBJS) -o $@
 
 .PHONY: text-test text-images
 text-test: $(TEXT_GEN)/text_test
