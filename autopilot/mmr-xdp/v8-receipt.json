@@ -1,0 +1,65 @@
+{
+  "format": 1,
+  "revision_label": "V8",
+  "parent": "fa6ae46ed0b717b7d6bc802f72b43c59c5a0d8c4",
+  "observed_date": "2026-12-01",
+  "provenance": "Owner-supplied Ubuntu terminal transcript; source copies independently SHA-256 matched before publication. Raw multi-GiB kernel receipt retained by owner, not uploaded.",
+  "source_sha256": {
+    "verification/mmr.c": "e72760a327d5f7ae3b05dd7d3b7b028086cf8aca024004ab4c9ca2e1c60e1123",
+    "verification/sha256.c": "d0664aadc2ebe96f7a80eecae3f46da68c7d9db6d8aa14685c9759bb6c474ab7"
+  },
+  "object_sha256": "897aceff3d8e4e7382168d6a5041e0f6bb6d608563c3eadf532298d133f4b5d9",
+  "reported_commands": [
+    {
+      "argv": [
+        "make",
+        "-B",
+        "check-verification"
+      ],
+      "exit_code": 0,
+      "mmr_checks": 278392,
+      "packet_checks": 439722,
+      "oracle_checks": 75223,
+      "append_operations": 65535,
+      "valid_proofs": 8649,
+      "invalid_proofs_rejected": 126,
+      "sha256_lengths": 66,
+      "root_counts": 141,
+      "packet_fixtures": 394,
+      "cleanup_checks": 26,
+      "maximum_root_hex": "84f7ec3855363b515123897534ffa763273971a93c6a6921d83d5d2dbf84ff5f"
+    },
+    {
+      "argv": [
+        "make",
+        "-C",
+        "verification",
+        "-B",
+        "bpf"
+      ],
+      "exit_code": 0
+    },
+    {
+      "argv": [
+        "sudo",
+        "python3",
+        "verification/kernel_test.py",
+        "--object",
+        "build/verification/kspike.bpf.o",
+        "--fixtures",
+        "build/verification/fixtures",
+        "--log",
+        "<local-receipt>"
+      ],
+      "exit_code": 0,
+      "reported_output": "kernel XDP: 380 cases passed; no interface attached",
+      "interface_attached": false
+    }
+  ],
+  "limitations": [
+    "Full make check and make check-memory were reported passing on an earlier V4 working tree, not rerun on V8.",
+    "No NIC attachment, throughput or replay protection verification.",
+    "Previous verifier complexity failures and an OOM interruption preserved in owner archive.",
+    "kernel_test.py captures verbose verifier logs in memory; the successful receipt was approximately 1.7 GiB."
+  ]
+}

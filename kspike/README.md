@@ -7,10 +7,12 @@ in `kspike.h`. IPv4, IPv6, and other EtherTypes are passed through. Ethernet
 frames shorter than 14 bytes, truncated VLAN tags, and more than two VLAN
 tags are dropped.
 
-The BPF build sets `NATIVE_BPF=1`. Shared functions then have internal
-linkage, and the parser plus the two tiny SHA word helpers are forced inline.
-The host library retains its external C API. Larger hashing and MMR
-functions are not forced inline.
+The BPF build sets `NATIVE_BPF=1`. Most shared functions retain internal
+linkage; the typed SHA compression and workspace entry points are global
+BPF subprograms. The proof and SHA-round loops use `bpf_loop`; the digest
+comparison preserves scalar XOR/OR reduction to bound verifier branching.
+The host library retains its external C API and ordinary C loops.
+The target kernel must support these helpers and subprograms.
 
 The `kspike_policy` ARRAY map has one 40-byte value at key zero:
 native-endian `uint32_t enabled`, native-endian `uint32_t leaf_count`, then

@@ -78,8 +78,8 @@ workspace's ptrace arrangement; the recorded ASan/UBSan run explicitly uses
 The BPF build separately requires a Clang build with the BPF target and Linux
 UAPI headers. Override `BPF_CC` and `BPF_ARCH_INCLUDE` when needed. It targets
 BPF ISA v3 and uses BTF maps, bounded loops and read-only hash constants; actual
-kernel acceptance must be established on the intended kernel. BPF-only static
-linkage preserves call-site pointer context and omits unused host APIs.
+kernel acceptance must be established on the intended kernel. BPF-specific bounded callbacks, typed global SHA subprograms and scalar
+digest reduction constrain verifier exploration; unused host APIs are omitted.
 
 `kernel_test.py` uses `bpftool`, BPF privileges, and an existing writable bpffs
 mount. For each independent fixture policy it loads the object, initializes and
@@ -105,7 +105,9 @@ Array maps allocate kernel memory when loaded; packet handling uses the
 preallocated values. This does not eliminate CPU/memory traffic or establish
 zero latency. Host tests do not prove verifier acceptance or NIC attachment.
 Actual command exits and source digests are recorded in
-[`receipt.json`](../autopilot/mmr-xdp/receipt.json).
+[`receipt.json`](../autopilot/mmr-xdp/receipt.json) (initial revision) and
+[`v8-receipt.json`](../autopilot/mmr-xdp/v8-receipt.json) (owner-reported
+380 kernel XDP cases passed; no interface attached).
 
 ## Cleanup
 
