@@ -514,16 +514,18 @@ static void unaligned_arena(int is_64)
 {
     uint8_t f[FILE_BYTES];
     build(f, is_64);
-    for (size_t shift = 0; shift < 8; ++shift) {
+    for (size_t shift = 0; shift < 64; ++shift) {
         PeArena arena = {arena_bytes + shift, 4096, 0};
         PeImage image;
         const char *error;
         CHECK(pe_parse(f, sizeof f, &arena, &image, &error) == PE_OK);
         if (!image.sections) continue;
-        CHECK((uintptr_t)image.sections % _Alignof(PeSection) == 0);
-        CHECK((uintptr_t)image.imports % _Alignof(PeImport) == 0);
-        CHECK((uintptr_t)image.imports[0].symbols % _Alignof(PeSymbol) == 0);
-        CHECK((uintptr_t)image.relocations % _Alignof(PeRelocation) == 0);
+        CHECK((uintptr_t)image.sections % 64u == 0);
+        CHECK((uintptr_t)image.imports % 64u == 0);
+        CHECK((uintptr_t)image.imports[0].symbols % 64u == 0);
+        CHECK((uintptr_t)image.relocations % 64u == 0);
+        CHECK((uintptr_t)image.imports[0].library % 64u == 0);
+        CHECK((uintptr_t)image.imports[0].symbols[0].name % 64u == 0);
     }
 }
 

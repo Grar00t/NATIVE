@@ -53,7 +53,7 @@ static int read32(Reader *r, uint64_t offset, uint32_t *out)
 static void *take(Reader *r, size_t count, size_t each)
 {
     PeArena *a = r->arena;
-    const size_t align = sizeof(uint64_t);
+    const size_t align = 64u;
     /* Align the address, since the caller's base may have any alignment. */
     const size_t past = (size_t)((uintptr_t)(a->base + a->used) % align);
     const size_t pad = past ? align - past : 0;
