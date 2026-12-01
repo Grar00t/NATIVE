@@ -23,6 +23,10 @@ sh "$root/tests/agents.sh" "$work/think"
 make -C "$root/tools/pe" "BUILD=$work/pe" \
     "CFLAGS=-std=c11 -Wall -Wextra -Wpedantic -Werror -Wshadow -Wconversion $link" LDFLAGS= test
 
+# The icon compiler, on the checked in art and on malformed sources.
+"${CC:-cc}" -std=c11 -Wall -Wextra -Wpedantic -Werror $link "$root/hadeed/desktop/generate_icons.c" -o "$work/generate-icons"
+"$work/generate-icons" --test "$root/hadeed/desktop/icons.txt"
+
 # Desktop text layout and the bidi library, from the sources the kernel uses.
 make -C "$root/hadeed" -f desktop/Makefile "BUILD=$work/desktop" \
     "TEXT_TEST_CFLAGS=$link" text-test
