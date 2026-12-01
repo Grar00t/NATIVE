@@ -3,15 +3,7 @@
 #include "heap.h"
 #include "input.h"
 #define OLIVEC_IMPLEMENTATION
-/* Keep the pinned upstream header byte-identical. Its unused 3D helper
- * type-puns a float, its font uses nested {0} initializers, and the desktop
- * draws text from its own atlas instead of that font. */
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wmissing-braces"
-#pragma GCC diagnostic ignored "-Wstrict-aliasing"
-#pragma GCC diagnostic ignored "-Wunused-variable"
 #include "third_party/olive.c"
-#pragma GCC diagnostic pop
 #include "theme.h"
 #include "icons.h"
 #include "text.h"
