@@ -20,7 +20,8 @@
     "file": "third_party/olive.c",
     "sha256": "14887c5f712082ad02d173c45a01f55a5a7813dab1894cea37083f7712517b3d",
     "license": "MIT",
-    "upstream_file_modified": false
+    "local_sha256": "f5f9d83c4b516a42f9e006608ab79772d851b0982b84a8e18087daff38c4835d",
+    "upstream_file_modified": true
   },
   "third_party_notice": "third_party/NOTICE.md"
 }
