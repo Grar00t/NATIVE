@@ -200,12 +200,24 @@ static void damaged(int is_64)
         {"section alignment zero", 0, 0, OPT + 32, 4, 0, PE_MALFORMED},
         {"file alignment odd", 0, 0, OPT + 36, 4, 0x300, PE_MALFORMED},
         {"file alignment above section", 0, 0, OPT + 36, 4, 0x2000, PE_MALFORMED},
+        {"file alignment below 512 with page sections", 0, 0, OPT + 36, 4, 0x100, PE_MALFORMED},
+        {"sub-page alignment mismatch", 0, 0, OPT + 32, 4, 0x800, PE_MALFORMED},
         {"image size zero", 0, 0, OPT + 56, 4, 0, PE_MALFORMED},
+        {"image size unaligned", 0, 0, OPT + 56, 4, 0x3001, PE_MALFORMED},
         {"header size past file", 0, 0, OPT + 60, 4, 0x1000, PE_MALFORMED},
+        {"header size unaligned", 0, 0, OPT + 60, 4, 0x201, PE_MALFORMED},
+        {"header size excludes section table", 0, 0, OPT + 60, 4, 0, PE_MALFORMED},
         {"directory count", 1, 0, (size_t)-4, 4, 17, PE_MALFORMED},
         {"import address unmapped", 1, 0, 8, 4, 0x9000, PE_MALFORMED},
         {"import address in a gap", 1, 0, 8, 4, 0x1900, PE_MALFORMED},
+        {"import size without address", 1, 0, 8, 4, 0, PE_MALFORMED},
         {"empty import directory", 1, 0, 12, 4, 0, PE_MALFORMED},
+        {"import terminator beyond directory", 1, 0, 12, 4, 20, PE_MALFORMED},
+        {"import terminator last byte beyond directory", 1, 0, 12, 4, 39, PE_MALFORMED},
+        {"import directory beyond section", 1, 0, 12, 4, 0x800, PE_MALFORMED},
+        {"import terminator lookup nonzero", 0, 0, 0x414, 4, 0x2080, PE_MALFORMED},
+        {"import terminator stamp nonzero", 0, 0, 0x418, 4, 1, PE_MALFORMED},
+        {"import terminator forwarder nonzero", 0, 0, 0x41c, 4, 1, PE_MALFORMED},
         {"relocation address unmapped", 1, 0, 40, 4, 0x8000, PE_MALFORMED},
         {"relocation size past section", 1, 0, 44, 4, 0x1000, PE_MALFORMED},
         {"relocation size without address", 1, 0, 40, 4, 0, PE_MALFORMED},
@@ -218,6 +230,8 @@ static void damaged(int is_64)
         {"library name empty", 0, 0, 0x500, 1, 0, PE_MALFORMED},
         {"library name control byte", 0, 0, 0x500, 1, 0x1b, PE_MALFORMED},
         {"address table missing", 0, 0, 0x410, 4, 0, PE_MALFORMED},
+        {"address table unmapped with valid lookup", 0, 0, 0x410, 4, 0x5000, PE_MALFORMED},
+        {"address table in a gap with valid lookup", 0, 0, 0x410, 4, 0x1900, PE_MALFORMED},
         {"lookup table unmapped", 0, 0, 0x400, 4, 0x5000, PE_MALFORMED},
         {"symbol name unmapped", 0, 0, 0x480, 4, 0x6000, PE_MALFORMED},
         {"relocation block too small", 0, 0, 0x704, 4, 6, PE_MALFORMED},
@@ -265,6 +279,140 @@ static void damaged(int is_64)
     CHECK(parse_exact(f, sizeof f, &image, sizeof arena_bytes) != PE_OK);
 }
 
+static void import_and_alignment_boundaries(int is_64)
+{
+    uint8_t f[FILE_BYTES];
+    PeImage image;
+    const size_t width = is_64 ? 8u : 4u;
+    const Layout l = build(f, is_64);
+
+    /* Malformed raw alignment must fail even when import data is unaffected. */
+    w32(f, l.text + 16, 0x201);
+    CHECK(parse_exact(f, sizeof f, &image, sizeof arena_bytes) == PE_MALFORMED);
+    build(f, is_64);
+    w32(f, l.text + 20, 0x201);
+    CHECK(parse_exact(f, sizeof f, &image, sizeof arena_bytes) == PE_MALFORMED);
+
+    /* The last IAT terminator may end exactly at the backed section end. */
+    build(f, is_64);
+    const uint32_t address_rva = 0x2400u - (uint32_t)(3u * width);
+    memcpy(f + FILE_BYTES - 3u * width, f + 0x4c0, 3u * width);
+    w32(f, 0x410, address_rva);
+    CHECK(parse_exact(f, sizeof f, &image, sizeof arena_bytes) == PE_OK);
+    w32(f, 0x410, address_rva + 1u);
+    CHECK(parse_exact(f, sizeof f, &image, sizeof arena_bytes) == PE_MALFORMED);
+
+    build(f, is_64);
+    f[0x4c0 + 2u * width] = 1u;
+    CHECK(parse_exact(f, sizeof f, &image, sizeof arena_bytes) == PE_MALFORMED);
+
+    /* Binding changes IAT addresses, not the separate import lookup table. */
+    build(f, is_64);
+    w32(f, 0x404, 1u);
+    if (is_64) {
+        w64(f, 0x4c0, UINT64_C(0x1234000033333333));
+        w64(f, 0x4c8, UINT64_C(0x1234000044444444));
+    } else {
+        w32(f, 0x4c0, 0x76761111u);
+        w32(f, 0x4c4, 0x76762222u);
+    }
+    CHECK(parse_exact(f, sizeof f, &image, sizeof arena_bytes) == PE_OK);
+    CHECK(image.import_count == 1u && image.imports[0].symbol_count == 2u);
+
+    /* Valid low-alignment x86 images keep file offsets equal to RVAs. */
+    build(f, is_64);
+    w32(f, OPT + 16, 0x210);
+    w32(f, OPT + 32, 0x100);
+    w32(f, OPT + 36, 0x100);
+    w32(f, OPT + 56, FILE_BYTES);
+    w32(f, l.directories - 4, 0);
+    w32(f, l.text + 12, 0x200);
+    w32(f, l.data + 12, 0x400);
+    CHECK(parse_exact(f, sizeof f, &image, sizeof arena_bytes) == PE_OK);
+    CHECK(image.section_count == 2u && image.section_alignment == 0x100u);
+    /* File alignment alone is insufficient below the x86 page size. */
+    w32(f, l.text + 20, 0x300);
+    CHECK(parse_exact(f, sizeof f, &image, sizeof arena_bytes) == PE_MALFORMED);
+}
+
+/* Adjacent RVA sections may have a gap between their raw file ranges. */
+static Layout build_adjacent_sections(uint8_t *f, int is_64, uint32_t data_at)
+{
+    uint8_t base[FILE_BYTES];
+    const Layout l = build(base, is_64);
+    memset(f, 0, 0x1800);
+    memcpy(f, base, 0x400);
+    memcpy(f + data_at, base + 0x400, 0x400);
+    w32(f, l.text + 8, 0x1000);
+    w32(f, l.text + 16, 0x1000);
+    w32(f, l.data + 20, data_at);
+    return l;
+}
+
+static void import_section_boundaries(int is_64)
+{
+    uint8_t f[0x1800];
+    PeImage image;
+    const unsigned width = is_64 ? 8u : 4u;
+    for (uint32_t disjoint = 0; disjoint <= 1u; ++disjoint) {
+        const uint32_t data_at = 0x1200u + disjoint * 0x200u;
+        const size_t size = (size_t)data_at + 0x400u;
+
+        for (unsigned split = 0; split < 2u; ++split) {
+            const Layout l = build_adjacent_sections(f, is_64, data_at);
+            uint8_t descriptor[20];
+            const unsigned before = split ? 10u : 20u;
+            memcpy(descriptor, f + data_at, sizeof descriptor);
+            memset(f + data_at, 0, 40u - before);
+            memcpy(f + 0x1200u - before, descriptor, before);
+            memcpy(f + data_at, descriptor + before, 20u - before);
+            w32(f, l.directories + 8, 0x2000u - before);
+            CHECK(parse_exact(f, size, &image, sizeof arena_bytes) == PE_OK);
+            CHECK(image.import_count == 1u && image.imports[0].symbol_count == 2u);
+
+            /* A gap in RVA space is different from a gap in file offsets. */
+            w32(f, l.data + 12, 0x3000);
+            w32(f, OPT + 56, 0x4000);
+            CHECK(parse_exact(f, size, &image, sizeof arena_bytes) == PE_MALFORMED);
+            w32(f, l.data + 12, 0x2000);
+            w32(f, OPT + 56, 0x3000);
+            /* The first section's zero-filled tail is not file backed. */
+            w32(f, l.text + 16, 0xe00);
+            CHECK(parse_exact(f, size, &image, sizeof arena_bytes) == PE_MALFORMED);
+            w32(f, l.text + 16, 0x1000);
+            CHECK(parse_exact(f, size - 1u, &image, sizeof arena_bytes) == PE_TRUNCATED);
+        }
+
+        for (unsigned split = 0; split < 2u; ++split) {
+            for (unsigned fallback = 0; fallback < 2u; ++fallback) {
+                const Layout l = build_adjacent_sections(f, is_64, data_at);
+                uint8_t descriptor[20], table[24];
+                const unsigned bytes = 3u * width;
+                /* Split either before the terminator or inside its last word. */
+                const unsigned before = split ? bytes - 1u : 2u * width;
+                memcpy(descriptor, f + data_at, sizeof descriptor);
+                memcpy(table, f + data_at + 0xc0u, bytes);
+                memset(f + data_at, 0, 0x80);
+                memcpy(f + data_at + 0x40u, descriptor, sizeof descriptor);
+                memcpy(f + 0x1200u - before, table, before);
+                memcpy(f + data_at, table + before, bytes - before);
+                w32(f, l.directories + 8, 0x2040);
+                w32(f, data_at + 0x50u, 0x2000u - before);
+                if (fallback) w32(f, data_at + 0x40u, 0);
+                CHECK(parse_exact(f, size, &image, sizeof arena_bytes) == PE_OK);
+                CHECK(image.import_count == 1u && image.imports[0].symbol_count == 2u);
+
+                w32(f, l.text + 16, 0xe00);
+                CHECK(parse_exact(f, size, &image, sizeof arena_bytes) == PE_MALFORMED);
+                w32(f, l.text + 16, 0x1000);
+                CHECK(parse_exact(f, size - 1u, &image, sizeof arena_bytes) == PE_TRUNCATED);
+                f[data_at + bytes - before - 1u] = 1u;
+                CHECK(parse_exact(f, size, &image, sizeof arena_bytes) == PE_MALFORMED);
+            }
+        }
+    }
+}
+
 static void truncation_and_memory(int is_64)
 {
     uint8_t f[FILE_BYTES];
@@ -284,7 +432,9 @@ static void truncation_and_memory(int is_64)
      * relocation block of padding only, with the arena ending at every byte. */
     const Layout l = build(f, is_64);
     w32(f, 0x480, 0);
+    w32(f, 0x4c0, 0);
     if (is_64) w32(f, 0x484, 0);
+    if (is_64) w32(f, 0x4c4, 0);
     w32(f, l.directories + 44, 12);
     w16(f, 0x708, 0);
     first_success = 0;
@@ -373,7 +523,7 @@ static void limits(int is_64)
         }
         memcpy(f + 0x400 + 0x5800, "base.dll", 9);
         w32(f, l.directories + 8, 0x2000);
-        w32(f, l.directories + 12, 20);
+        w32(f, l.directories + 12, (count + 1u) * 20u);
         CHECK(parse_exact(f, size, &image, sizeof arena_bytes) == (extra ? PE_LIMIT : PE_OK));
         if (!extra) CHECK(image.import_count == count);
         free(f);
@@ -489,6 +639,8 @@ int main(int argc, char **argv)
     for (int is_64 = 0; is_64 <= 1; ++is_64) {
         valid(is_64);
         damaged(is_64);
+        import_and_alignment_boundaries(is_64);
+        import_section_boundaries(is_64);
         truncation_and_memory(is_64);
         unaligned_arena(is_64);
         section_bounds(is_64);
