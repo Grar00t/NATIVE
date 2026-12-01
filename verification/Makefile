@@ -61,6 +61,8 @@ sanitize: | $(OUT)
 	$(CC) $(STRICT) -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -no-pie ../kspike/test_packet.c $(PACKET) $(CORE) -o $(OUT)/test_packet_sanitize
 	ASAN_OPTIONS="$(ASAN_OPTIONS)" UBSAN_OPTIONS="$(UBSAN_OPTIONS)" $(OUT)/test_mmr_sanitize
 	ASAN_OPTIONS="$(ASAN_OPTIONS)" UBSAN_OPTIONS="$(UBSAN_OPTIONS)" $(OUT)/test_packet_sanitize
+	$(CC) $(STRICT) -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -no-pie oracle.c ../engine/src/niyah_sha256.c $(CORE) $(PACKET) -o $(OUT)/oracle_sanitize
+	ASAN_OPTIONS="$(ASAN_OPTIONS)" UBSAN_OPTIONS="$(UBSAN_OPTIONS)" $(OUT)/oracle_sanitize $(OUT)/fixtures_sanitize
 
 # This is a separate gate: a host compiler cannot validate a BPF object.
 $(OUT)/kspike.bpf.o: ../kspike/kspike.c $(PACKET) $(PACKET_HEADERS) $(CORE) $(HEADERS) | $(OUT)
@@ -76,4 +78,4 @@ kernel: bpf oracle
 clean:
 	rm -f $(OUT)/test_mmr $(OUT)/test_packet $(OUT)/oracle \
 		$(OUT)/mmr.o $(OUT)/sha256.o $(OUT)/packet.o $(OUT)/freestanding \
-		$(OUT)/test_mmr_sanitize $(OUT)/test_packet_sanitize $(OUT)/kspike.bpf.o
+		$(OUT)/test_mmr_sanitize $(OUT)/test_packet_sanitize $(OUT)/oracle_sanitize $(OUT)/kspike.bpf.o
