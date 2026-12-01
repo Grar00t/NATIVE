@@ -19,7 +19,7 @@ typedef struct {
     CodegenResult *result;
     u8 *out;
     u32 cap, pos, current;
-    int failed;
+    int failed, pie;
     Function functions[CODEGEN_MAX_FUNCTIONS];
     u32 function_count;
     Binding bindings[CODEGEN_MAX_SLOTS];
@@ -82,7 +82,7 @@ static void reloc(Emitter *e,u32 kind,u32 target) {
         fail(e,e->current,"relocation capacity exceeded");return;
     }
     e->relocations[e->relocation_count++]=(Relocation){location,target,kind};
-    if(kind==RELOC_GLOBAL)word64(e,0);else word32(e,0);
+    if(kind==RELOC_GLOBAL && !e->pie)word64(e,0);else word32(e,0);
 }
 static u32 jump(Emitter *e,int condition) {
     u32 p;
@@ -101,7 +101,9 @@ static void tick(Emitter *e) {
     raw(e,"\x49\xff\xcd",3);            /* dec r13 */
 }
 static void global_address(Emitter *e,u32 slot) {
-    byte(e,0x49);byte(e,0xbb);reloc(e,RELOC_GLOBAL,slot); /* movabs r11 */
+    if(e->pie)raw(e,"\x4c\x8d\x1d",3); /* lea r11,[rip+disp32] */
+    else {byte(e,0x49);byte(e,0xbb);}       /* movabs r11 */
+    reloc(e,RELOC_GLOBAL,slot);
 }
 static Binding *lookup(Emitter *e,Token name) {
     u32 i=e->binding_count;
@@ -390,7 +392,9 @@ static void program_header(u8 *p,u32 type,u32 flags,uint64_t offset,
 }
 static int finish_elf(Emitter *e) {
     u32 code_end=e->pos,data_offset,i,data_size=e->global_count*16;
+    const uint64_t base=e->pie?0:ELF_BASE;
     if(!data_size)data_size=16;
+    if(code_end>UINT32_MAX-4095U)return fail(e,e->current,"ELF alignment overflow");
     data_offset=(code_end+4095U)&~4095U;
     while(e->pos<data_offset && !e->failed)byte(e,0);
     for(i=0;i<data_size && !e->failed;i++)byte(e,0);
@@ -398,29 +402,33 @@ static int finish_elf(Emitter *e) {
     for(i=0;i<e->relocation_count;i++) {
         Relocation r=e->relocations[i];
         if(r.kind==RELOC_GLOBAL) {
-            put64(e->out+r.location,(uint64_t)ELF_BASE+data_offset+16*r.target);
+            const u32 target=data_offset+16*r.target;
+            if(e->pie)patch_jump(e,r.location,target);
+            else put64(e->out+r.location,base+target);
         } else patch_jump(e,r.location,r.kind==RELOC_CALL ?
                           e->functions[r.target].address:e->traps[r.target]);
     }
     if(e->failed)return 0;
     memcpy(e->out,"\x7f" "ELF",4);
     e->out[4]=2;e->out[5]=1;e->out[6]=1;
-    put16(e->out+16,2);put16(e->out+18,62);put32(e->out+20,1);
-    put64(e->out+24,ELF_BASE+CODE_START);put64(e->out+32,64);
+    put16(e->out+16,e->pie?3:2);put16(e->out+18,62);put32(e->out+20,1);
+    put64(e->out+24,base+CODE_START);put64(e->out+32,64);
     put16(e->out+52,64);put16(e->out+54,56);put16(e->out+56,3);
-    program_header(e->out+64,1,5,0,ELF_BASE,code_end,code_end,4096);
-    program_header(e->out+120,1,6,data_offset,ELF_BASE+data_offset,data_size,data_size,4096);
+    program_header(e->out+64,1,5,0,base,code_end,code_end,4096);
+    program_header(e->out+120,1,6,data_offset,base+data_offset,data_size,data_size,4096);
     program_header(e->out+176,0x6474e551U,6,0,0,0,0,16);
     e->result->size=e->pos;return 1;
 }
-int codegen_elf64(const Parser *parser,u32 root,u8 *output,u32 capacity,CodegenResult *result) {
+int codegen_elf64_mode(const Parser *parser,u32 root,u8 *output,u32 capacity,
+                       CodegenElfMode mode,CodegenResult *result) {
     Emitter *e;
     Checker *checker;
     u32 entry=0,i,id,init;
     int ok=0;
     if(!result)return 0;
     memset(result,0,sizeof(*result));
-    if(!parser || !output || !parser->nodes || !root || root>=parser->count ||
+    if((mode!=CODEGEN_ELF_EXEC && mode!=CODEGEN_ELF_PIE) ||
+       !parser || !output || !parser->nodes || !root || root>=parser->count ||
        parser->count>CODEGEN_MAX_NODES || capacity<CODE_START || parser->nodes[root].kind!=A_PROGRAM) {
         result->error="invalid compiler input or capacity";return 0;
     }
@@ -435,6 +443,7 @@ int codegen_elf64(const Parser *parser,u32 root,u8 *output,u32 capacity,CodegenR
     e=(Emitter *)calloc(1,sizeof(*e));
     if(!e){result->error="out of memory";return 0;}
     e->p=parser;e->out=output;e->cap=capacity;e->pos=CODE_START;e->result=result;e->current=root;
+    e->pie=mode==CODEGEN_ELF_PIE;
     memset(output,0,CODE_START);
     if(!collect(e,root,&entry))goto done;
     raw(e,"\x45\x31\xe4",3);              /* xor r12d,r12d */
@@ -454,4 +463,8 @@ int codegen_elf64(const Parser *parser,u32 root,u8 *output,u32 capacity,CodegenR
     emit_traps(e);ok=finish_elf(e);
 done:
     free(e);return ok;
+}
+
+int codegen_elf64(const Parser *parser,u32 root,u8 *output,u32 capacity,CodegenResult *result) {
+    return codegen_elf64_mode(parser,root,output,capacity,CODEGEN_ELF_EXEC,result);
 }
