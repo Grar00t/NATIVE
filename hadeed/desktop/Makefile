@@ -3,7 +3,6 @@ AS      ?= as
 LD      ?= ld
 OBJCOPY ?= objcopy
 QEMU    ?= qemu-system-x86_64
-PYTHON  ?= python3
 
 .DEFAULT_GOAL := all
 .DELETE_ON_ERROR:
@@ -43,9 +42,12 @@ $(BUILD)/desktop/main.o: CFLAGS += -Idesktop/text -I$(TEXT_GEN)
 $(BUILD)/desktop/main.o: desktop/input.h desktop/theme.h desktop/third_party/olive.c \
                          desktop/text/text.h $(TEXT_GEN)/atlas.h $(BUILD)/icons.h
 
-$(BUILD)/icons.h: desktop/icons.txt desktop/generate_icons.py
+$(BUILD)/generate-icons: desktop/generate_icons.c
 	mkdir -p $(dir $@)
-	$(PYTHON) desktop/generate_icons.py $< $@
+	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror $< -o $@
+
+$(BUILD)/icons.h: desktop/icons.txt $(BUILD)/generate-icons
+	$(BUILD)/generate-icons $< $@
 
 $(BUILD)/desktop/input.o: desktop/input.h
 
@@ -98,9 +100,16 @@ $(IMAGE): $(BUILD)/boot.bin $(BUILD)/stage1.pad $(BUILD)/kernel.pad
 	dd if=$(BUILD)/stage1.pad of=$@ bs=512 seek=1 conv=notrunc status=none
 	dd if=$(BUILD)/kernel.pad of=$@ bs=512 seek=$(KERNEL_LBA) conv=notrunc status=none
 
-check: $(IMAGE) text-test
-	$(PYTHON) desktop/test_icons.py
-	QEMU="$(QEMU)" $(PYTHON) desktop/check.py $(IMAGE)
+$(BUILD)/qmp-json.o: ../third_party/yyjson/yyjson.c ../third_party/yyjson/yyjson.h
+	mkdir -p $(dir $@)
+	$(HOSTCC) -std=c11 -O2 -DYYJSON_DISABLE_FILE=1 -DYYJSON_DISABLE_NON_STANDARD=1 -c $< -o $@
+
+$(BUILD)/desktop-check: desktop/check.cpp $(BUILD)/qmp-json.o
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror -I../third_party/yyjson $^ -o $@
+
+check: $(IMAGE) text-test $(BUILD)/desktop-check
+	$(BUILD)/generate-icons --test desktop/icons.txt
+	QEMU="$(QEMU)" $(BUILD)/desktop-check $(IMAGE)
 
 run: $(IMAGE)
 	$(QEMU) -machine pc,accel=tcg -m 64M -vga std -nic none -snapshot \

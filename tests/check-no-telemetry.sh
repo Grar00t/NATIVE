@@ -198,7 +198,7 @@ while IFS= read -r file; do
     printf '%s\n' "$file" >> "$work/emulator"
 done < "$work/files"
 # The boot tests must be among the files seen, or the pattern stopped matching.
-for required in hadeed/tests/boot.sh hadeed/desktop/check.py; do
+for required in hadeed/tests/boot.sh hadeed/desktop/check.cpp; do
     grep -qxF "$required" "$work/emulator" || fail "no emulator start found in $required"
 done
 

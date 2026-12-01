@@ -164,3 +164,9 @@ check-kspike-bpf:
 
 check-kspike-kernel:
 	$(MAKE) -C verification kernel
+
+.PHONY: check-native-sources
+check-native-sources:
+	sh tests/check-native-sources.sh
+
+check-host: check-native-sources

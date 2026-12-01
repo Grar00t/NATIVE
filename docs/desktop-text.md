@@ -11,7 +11,7 @@ make -C hadeed -f desktop/Makefile text-images  # write images for review
 make -C hadeed -f desktop/Makefile check        # text test, then the QEMU desktop check
 ```
 
-The build host needs FreeType headers and library, and Python 3.
+The build host needs FreeType headers and library, and C11/C++17 compilers.
 
 ## Coverage
 
