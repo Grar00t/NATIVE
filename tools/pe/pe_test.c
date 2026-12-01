@@ -448,6 +448,67 @@ static void truncation_and_memory(int is_64)
           !image.imports[0].symbol_count && !image.relocation_count);
 }
 
+/* Failed parses must not consume the caller's arena or invalidate earlier
+ * successful outputs, even when the base and initial watermark are unaligned. */
+static void arena_rollback(int is_64)
+{
+    uint8_t valid_bytes[FILE_BYTES], bad[FILE_BYTES];
+    unsigned char storage[1024], saved[1024];
+    PeImage previous, image, zero;
+    const char *error;
+    memset(&zero, 0, sizeof zero);
+    const Layout l = build(valid_bytes, is_64);
+
+    for (unsigned mode = 0; mode < 4u; ++mode) {
+        memset(storage, 0xa5, sizeof storage);
+        PeArena arena = {storage + 1, sizeof storage - 1u, 3u};
+        CHECK(pe_parse(valid_bytes, sizeof valid_bytes, &arena, &previous, &error) == PE_OK);
+        if (!previous.sections || !previous.imports) return;
+        const size_t watermark = arena.used;
+        memcpy(saved, arena.base, watermark);
+        memcpy(bad, valid_bytes, sizeof bad);
+        PeStatus expected = PE_MALFORMED;
+        switch (mode) {
+        case 0: /* Fail after all import allocations, in the relocation reader. */
+            w32(bad, 0x704, 6);
+            break;
+        case 1: /* Fail after allocating the section array. */
+            w32(bad, l.data + 20u, 0xfffffff0u);
+            expected = PE_TRUNCATED;
+            break;
+        case 2: /* Fail after section allocation, before import allocation. */
+            arena.size = watermark + 2u * sizeof(PeSection) + 8u;
+            expected = PE_NO_MEMORY;
+            break;
+        case 3: /* Fail after the section and import arrays were allocated. */
+            memset(bad + 0x500, 'a', PE_MAX_NAME + 1u);
+            expected = PE_LIMIT;
+            break;
+        }
+        const unsigned rounds = mode == 0u ? 4096u : 1u;
+        for (unsigned i = 0; i < rounds; ++i) {
+            memset(&image, 0xa5, sizeof image);
+            const PeStatus status = pe_parse(bad, sizeof bad, &arena, &image, &error);
+            CHECK(status == expected);
+            CHECK(error && strcmp(error, "no error") != 0);
+            CHECK(memcmp(&image, &zero, sizeof image) == 0);
+            CHECK(memcmp(arena.base, saved, watermark) == 0);
+            if (arena.used != watermark) {
+                fprintf(stderr, "arena rollback: PE%s mode=%u before=%zu after=%zu\n",
+                        is_64 ? "32+" : "32", mode, watermark, arena.used);
+                CHECK(arena.used == watermark);
+                break;
+            }
+            if (status != expected) break;
+        }
+        arena.size = sizeof storage - 1u;
+        CHECK(pe_parse(valid_bytes, sizeof valid_bytes, &arena, &image, &error) == PE_OK);
+        CHECK(arena.used > watermark);
+        CHECK(memcmp(arena.base, saved, watermark) == 0);
+        CHECK(!strcmp(previous.imports[0].library, "base.dll"));
+    }
+}
+
 /* The arena base may have any alignment; the returned arrays must not. */
 static void unaligned_arena(int is_64)
 {
@@ -642,6 +703,7 @@ int main(int argc, char **argv)
         import_and_alignment_boundaries(is_64);
         import_section_boundaries(is_64);
         truncation_and_memory(is_64);
+        arena_rollback(is_64);
         unaligned_arena(is_64);
         section_bounds(is_64);
         limits(is_64);
