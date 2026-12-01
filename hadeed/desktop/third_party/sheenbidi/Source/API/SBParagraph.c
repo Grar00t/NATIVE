@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+/* Changed for NATIVE: compiler warnings fixed in this file. */
 
 
 #include <stddef.h>
@@ -673,10 +674,9 @@ static SBParagraphRef CreateParagraph(SBAlgorithmRef algorithm,
 SB_INTERNAL SBParagraphRef SBParagraphCreateWithAlgorithm(SBAlgorithmRef algorithm,
     SBUInteger paragraphOffset, SBUInteger suggestedLength, SBLevel baseLevel)
 {
-    SBUInteger stringLength = algorithm->codepointSequence.stringLength;
-
     /* The specified range MUST be valid */
-    SBAssert(SBUIntegerVerifyRange(stringLength, paragraphOffset, suggestedLength) && suggestedLength > 0);
+    SBAssert(SBUIntegerVerifyRange(algorithm->codepointSequence.stringLength,
+        paragraphOffset, suggestedLength) && suggestedLength > 0);
 
     return CreateParagraph(algorithm, NULL, NULL, paragraphOffset, suggestedLength, baseLevel);
 }
@@ -685,10 +685,9 @@ SB_INTERNAL SBParagraphRef SBParagraphCreateWithCodepointSequence(
     const SBCodepointSequence *codepointSequence, const SBBidiType *refBidiTypes,
     SBUInteger paragraphOffset, SBUInteger suggestedLength, SBLevel baseLevel)
 {
-    SBUInteger stringLength = codepointSequence->stringLength;
-
     /* The specified range MUST be valid */
-    SBAssert(SBUIntegerVerifyRange(stringLength, paragraphOffset, suggestedLength) && suggestedLength > 0);
+    SBAssert(SBUIntegerVerifyRange(codepointSequence->stringLength,
+        paragraphOffset, suggestedLength) && suggestedLength > 0);
 
     return CreateParagraph(NULL, codepointSequence, refBidiTypes, paragraphOffset, suggestedLength, baseLevel);
 }
