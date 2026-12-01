@@ -1,0 +1,175 @@
+{
+  "repository": "Grar00t/NATIVE",
+  "base_commit": "14b2e45d3ebc251573cbf6d53b3cd07523d76b48",
+  "branch": "verify/mmr-xdp-static",
+  "status": "PARTIAL",
+  "host_core_status": "PASS",
+  "bpf_object_status": "NOT_BUILT",
+  "kernel_verifier_status": "NOT_RUN",
+  "live_interface_attached": false,
+  "existing_mmr_vulnerability_reproduced": false,
+  "existing_rust_crates_found": 0,
+  "source_scope": "New verification and KSpike modules; existing ecosystem heap allocation remains.",
+  "memory_bytes": {
+    "state": 516,
+    "proof": 1044,
+    "workspace": 324,
+    "policy": 40,
+    "scratch_per_cpu": 1400
+  },
+  "checks": {
+    "mmr": 278392,
+    "packet": 439722,
+    "independent_oracle": 75223,
+    "cleanup": 26
+  },
+  "independent_oracle": {
+    "appends": 65535,
+    "root_comparisons": 141,
+    "valid_proofs": 8649,
+    "invalid_proofs_rejected": 126,
+    "hash_lengths": 66,
+    "packet_fixtures": 394,
+    "host_packet_executions": 407
+  },
+  "environment": {
+    "compiler": "cc (Debian 14.2.0-19) 14.2.0",
+    "kernel": "Linux 6.18.57",
+    "clang_available": false,
+    "cmake_available": false,
+    "bpftool_available": false,
+    "bpf_array_map_create": "PASS",
+    "xdp_program_load_errno": 1,
+    "xdp_program_load_error": "EPERM",
+    "leak_sanitizer": "Cannot run under ptrace; default gate retained, focused ASan+UBSan explicitly disable leak detection."
+  },
+  "kernel_permission_probe_source": "#define _GNU_SOURCE\n#include <linux/bpf.h>\n#include <sys/syscall.h>\n#include <unistd.h>\n#include <stdint.h>\n#include <stdio.h>\n#include <errno.h>\nint main(void){\n struct bpf_insn code[2]={{.code=BPF_ALU64|BPF_MOV|BPF_K,.dst_reg=BPF_REG_0,.imm=XDP_PASS},{.code=BPF_JMP|BPF_EXIT}};\n static char log[65536];\n static const char license[]=\"Proprietary\";\n union bpf_attr a={0};\n a.prog_type=BPF_PROG_TYPE_XDP;a.insn_cnt=2;a.insns=(uint64_t)(uintptr_t)code;a.license=(uint64_t)(uintptr_t)license;a.log_buf=(uint64_t)(uintptr_t)log;a.log_size=sizeof log;a.log_level=1;\n int fd=(int)syscall(__NR_bpf,BPF_PROG_LOAD,&a,sizeof a);int e=errno;\n printf(\"BPF_PROG_LOAD type=XDP fd=%d errno=%d\\n%s\\n\",fd,fd<0?e:0,log);\n if(fd>=0){close(fd);return 0;}return 1;\n}\n",
+  "commands": [
+    {
+      "phase": "final_host_gate",
+      "command": "make check-verification",
+      "exit_code": 0,
+      "elapsed_ms": 2506,
+      "key_output_line": "clean-native-repo: 26 checks passed",
+      "output": "make -C verification check\nmake[1]: Entering directory '/workspace/scratch/57793c6de96d/NATIVE/verification'\ncc -std=c11 -Wall -Wextra -Wpedantic -Werror -O2   test_mmr.c mmr.c sha256.c  -o \"../build/verification/test_mmr\"\ncc -std=c11 -Wall -Wextra -Wpedantic -Werror -O2   ../kspike/test_packet.c ../kspike/packet.c mmr.c sha256.c  -o \"../build/verification/test_packet\"\nfreestanding link: zero undefined symbols; no libc or allocator linked\n../build/verification/freestanding\ncc -std=c11 -Wall -Wextra -Wpedantic -Werror -O2 -ffreestanding -fno-builtin -fno-stack-protector -fPIC -shared mmr.c sha256.c ../kspike/packet.c -o \"../build/verification/libmmr_test.so\"\npython3 oracle.py --library ../build/verification/libmmr_test.so --fixtures ../build/verification/fixtures\n{\"append_operations\": 65535, \"checks_passed\": 75223, \"ctypes_bytes\": {\"policy\": 40, \"proof\": 1044, \"scratch\": 1400, \"state\": 516, \"workspace\": 324}, \"fixtures\": {\"ctypes_parser_cases_checked\": 407, \"manifests\": [\"manifest.json\", \"disabled/manifest.json\", \"bad-root/manifest.json\", \"invalid-enabled/manifest.json\", \"empty-policy/manifest.json\", \"maximum/manifest.json\"], \"packet_fixtures\": 394, \"parser_symbol_available\": true}, \"invalid_proofs_rejected\": 126, \"maximum_root_hex\": \"84f7ec3855363b515123897534ffa763273971a93c6a6921d83d5d2dbf84ff5f\", \"root_counts_compared\": 141, \"sha256_lengths_compared\": 66, \"valid_proofs_accepted\": 8649}\n../build/verification/test_mmr\nprefixes=130 valid_proofs=8515 altered_leaf/sibling/peak/root/metadata/padding=PASS\noccupied_zero_peaks=PASS empty_peak_consumption=PASS\ncapacity=65535 append_overflow_atomicity=PASS maximum_peak_mapping=PASS\nmmr: 278392 checks PASS; state=516 proof=1044 workspace=324 bytes\n../build/verification/test_packet\nKSpike packet: 439722 checks, 0 failures; policy=40 scratch=1400\nmake[1]: Leaving directory '/workspace/scratch/57793c6de96d/NATIVE/verification'\nbash tests/clean-native-repo.sh\nclean-native-repo: 26 checks passed\n"
+    },
+    {
+      "phase": "oracle_final",
+      "command": "make -C verification oracle",
+      "exit_code": 0,
+      "elapsed_ms": 566,
+      "key_output_line": "make: Leaving directory '/workspace/scratch/57793c6de96d/NATIVE/verification'",
+      "output": "make: Entering directory '/workspace/scratch/57793c6de96d/NATIVE/verification'\npython3 oracle.py --library ../build/verification/libmmr_test.so --fixtures ../build/verification/fixtures\n{\"append_operations\": 65535, \"checks_passed\": 75223, \"ctypes_bytes\": {\"policy\": 40, \"proof\": 1044, \"scratch\": 1400, \"state\": 516, \"workspace\": 324}, \"fixtures\": {\"ctypes_parser_cases_checked\": 407, \"manifests\": [\"manifest.json\", \"disabled/manifest.json\", \"bad-root/manifest.json\", \"invalid-enabled/manifest.json\", \"empty-policy/manifest.json\", \"maximum/manifest.json\"], \"packet_fixtures\": 394, \"parser_symbol_available\": true}, \"invalid_proofs_rejected\": 126, \"maximum_root_hex\": \"84f7ec3855363b515123897534ffa763273971a93c6a6921d83d5d2dbf84ff5f\", \"root_counts_compared\": 141, \"sha256_lengths_compared\": 66, \"valid_proofs_accepted\": 8649}\nmake: Leaving directory '/workspace/scratch/57793c6de96d/NATIVE/verification'\n"
+    },
+    {
+      "phase": "final_sanitizers",
+      "command": "make -C verification sanitize ASAN_OPTIONS=detect_leaks=0:halt_on_error=1",
+      "exit_code": 0,
+      "elapsed_ms": 3789,
+      "key_output_line": "make: Leaving directory '/workspace/scratch/57793c6de96d/NATIVE/verification'",
+      "output": "make: Entering directory '/workspace/scratch/57793c6de96d/NATIVE/verification'\ncc -std=c11 -Wall -Wextra -Wpedantic -Werror -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -no-pie test_mmr.c mmr.c sha256.c -o ../build/verification/test_mmr_sanitize\ncc -std=c11 -Wall -Wextra -Wpedantic -Werror -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -no-pie ../kspike/test_packet.c ../kspike/packet.c mmr.c sha256.c -o ../build/verification/test_packet_sanitize\nASAN_OPTIONS=\"detect_leaks=0:halt_on_error=1\" UBSAN_OPTIONS=\"halt_on_error=1\" ../build/verification/test_mmr_sanitize\nprefixes=130 valid_proofs=8515 altered_leaf/sibling/peak/root/metadata/padding=PASS\noccupied_zero_peaks=PASS empty_peak_consumption=PASS\ncapacity=65535 append_overflow_atomicity=PASS maximum_peak_mapping=PASS\nmmr: 278392 checks PASS; state=516 proof=1044 workspace=324 bytes\nASAN_OPTIONS=\"detect_leaks=0:halt_on_error=1\" UBSAN_OPTIONS=\"halt_on_error=1\" ../build/verification/test_packet_sanitize\nKSpike packet: 439722 checks, 0 failures; policy=40 scratch=1400\nmake: Leaving directory '/workspace/scratch/57793c6de96d/NATIVE/verification'\n"
+    },
+    {
+      "phase": "freestanding",
+      "command": "make -C verification freestanding",
+      "exit_code": 0,
+      "elapsed_ms": 260,
+      "key_output_line": "make: Leaving directory '/workspace/scratch/57793c6de96d/NATIVE/verification'",
+      "output": "make: Entering directory '/workspace/scratch/57793c6de96d/NATIVE/verification'\nmkdir -p \"../build/verification\"\ncc -std=c11 -Wall -Wextra -Wpedantic -Werror -O2 -ffreestanding -fno-builtin -fno-stack-protector -c mmr.c -o \"../build/verification/mmr.o\"\ncc -std=c11 -Wall -Wextra -Wpedantic -Werror -O2 -ffreestanding -fno-builtin -fno-stack-protector -c sha256.c -o \"../build/verification/sha256.o\"\ncc -std=c11 -Wall -Wextra -Wpedantic -Werror -O2 -ffreestanding -fno-builtin -fno-stack-protector -c ../kspike/packet.c -o \"../build/verification/packet.o\"\ncc -std=c11 -Wall -Wextra -Wpedantic -Werror -O2 -ffreestanding -fno-builtin -fno-stack-protector -fno-pie -nostdlib -static -Wl,--no-undefined -Wl,-e,_start \\\n\tstart_x86_64.S freestanding_probe.c ../build/verification/mmr.o ../build/verification/sha256.o ../build/verification/packet.o -o \"../build/verification/freestanding\"\nfreestanding link: zero undefined symbols; no libc or allocator linked\n../build/verification/freestanding\nmake: Leaving directory '/workspace/scratch/57793c6de96d/NATIVE/verification'\n"
+    },
+    {
+      "phase": "symbol_tool_failure",
+      "command": "make -C verification check-symbols NM=false",
+      "exit_code": 2,
+      "elapsed_ms": 224,
+      "key_output_line": "make: Leaving directory '/workspace/scratch/57793c6de96d/NATIVE/verification'",
+      "output": "make: Entering directory '/workspace/scratch/57793c6de96d/NATIVE/verification'\ncc -std=c11 -Wall -Wextra -Wpedantic -Werror -O2 -ffreestanding -fno-builtin -fno-stack-protector -c mmr.c -o \"../build/verification/mmr.o\"\ncc -std=c11 -Wall -Wextra -Wpedantic -Werror -O2 -ffreestanding -fno-builtin -fno-stack-protector -c sha256.c -o \"../build/verification/sha256.o\"\ncc -std=c11 -Wall -Wextra -Wpedantic -Werror -O2 -ffreestanding -fno-builtin -fno-stack-protector -c ../kspike/packet.c -o \"../build/verification/packet.o\"\ncc -std=c11 -Wall -Wextra -Wpedantic -Werror -O2 -ffreestanding -fno-builtin -fno-stack-protector -fno-pie -nostdlib -static -Wl,--no-undefined -Wl,-e,_start \\\n\tstart_x86_64.S freestanding_probe.c ../build/verification/mmr.o ../build/verification/sha256.o ../build/verification/packet.o -o \"../build/verification/freestanding\"\nmake: *** [Makefile:46: check-symbols] Error 1\nmake: Leaving directory '/workspace/scratch/57793c6de96d/NATIVE/verification'\n",
+      "expected_exit_nonzero": true
+    },
+    {
+      "phase": "bpf_translation_unit_host_syntax",
+      "command": "cc -std=c11 -O2 -Wall -Wextra -Werror -DNATIVE_BPF=1 -ffreestanding -fno-builtin -c kspike/kspike.c -o build/verification/kspike.host-syntax.o",
+      "exit_code": 0,
+      "elapsed_ms": 145,
+      "key_output_line": "no output",
+      "output": "",
+      "evidence_scope": "Host-target C linkage only; not eBPF code generation."
+    },
+    {
+      "phase": "repository_privacy_final",
+      "command": "make check-no-telemetry check-local-only",
+      "exit_code": 0,
+      "elapsed_ms": 54926,
+      "key_output_line": "sh tests/check-local-only.sh",
+      "output": "sh tests/check-no-telemetry.sh\nNO_TELEMETRY_CHECK=PASS files=600 image_inputs=24 allowed=46\nsh tests/check-no-telemetry-test.sh\nNO_TELEMETRY_TEST=PASS cases=31\nsh tests/check-local-only.sh\n"
+    },
+    {
+      "phase": "required_make_check",
+      "command": "make check",
+      "exit_code": 2,
+      "elapsed_ms": 2,
+      "key_output_line": "make: *** [Makefile:13: engine] Error 127",
+      "output": "cmake -S engine -B build/engine -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXE_LINKER_FLAGS=-static -DNIYAH_BUILD_TESTS=ON\nmake: cmake: No such file or directory\nmake: *** [Makefile:13: engine] Error 127\n"
+    },
+    {
+      "phase": "required_make_memory",
+      "command": "make check-memory",
+      "exit_code": 2,
+      "elapsed_ms": 3529,
+      "key_output_line": "make: *** [Makefile:40: check-memory] Error 2",
+      "output": "CC=\"cc\" sh tests/check-memory.sh \"2\"\nmake[1]: Entering directory '/workspace/scratch/57793c6de96d/NATIVE/verification'\nmkdir -p \"/tmp/tmp.EESRvifHJm/verification\"\ncc -std=c11 -Wall -Wextra -Wpedantic -Werror -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -no-pie test_mmr.c mmr.c sha256.c -o /tmp/tmp.EESRvifHJm/verification/test_mmr_sanitize\ncc -std=c11 -Wall -Wextra -Wpedantic -Werror -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -no-pie ../kspike/test_packet.c ../kspike/packet.c mmr.c sha256.c -o /tmp/tmp.EESRvifHJm/verification/test_packet_sanitize\nASAN_OPTIONS=\"detect_leaks=1:halt_on_error=1\" UBSAN_OPTIONS=\"halt_on_error=1:print_stacktrace=1\" /tmp/tmp.EESRvifHJm/verification/test_mmr_sanitize\n==35==LeakSanitizer has encountered a fatal error.\n==35==HINT: For debugging, try setting environment variable LSAN_OPTIONS=verbosity=1:log_threads=1\n==35==HINT: LeakSanitizer does not work under ptrace (strace, gdb, etc)\nmake[1]: *** [Makefile:62: sanitize] Error 1\nmake[1]: Leaving directory '/workspace/scratch/57793c6de96d/NATIVE/verification'\nmake: *** [Makefile:40: check-memory] Error 2\n"
+    },
+    {
+      "phase": "final_bpf_compile",
+      "command": "make check-kspike-bpf",
+      "exit_code": 2,
+      "elapsed_ms": 5,
+      "key_output_line": "make: *** [Makefile:163: check-kspike-bpf] Error 2",
+      "output": "make -C verification bpf\nmake[1]: Entering directory '/workspace/scratch/57793c6de96d/NATIVE/verification'\nclang -target bpf -mcpu=v3 -DNATIVE_BPF=1 -std=c11 -O2 -g -ffreestanding -fno-builtin \\\n\t-fno-stack-protector -Wall -Wextra -Werror -I/usr/include/x86_64-linux-gnu \\\n\t-c ../kspike/kspike.c -o \"../build/verification/kspike.bpf.o\"\n/bin/sh: 1: clang: not found\nmake[1]: *** [Makefile:68: ../build/verification/kspike.bpf.o] Error 127\nmake[1]: Leaving directory '/workspace/scratch/57793c6de96d/NATIVE/verification'\nmake: *** [Makefile:163: check-kspike-bpf] Error 2\n"
+    },
+    {
+      "phase": "kernel_gate",
+      "command": "python3 verification/kernel_test.py --object build/verification/kspike.bpf.o --fixtures build/verification/fixtures --log build/verification/kernel-receipt.json",
+      "exit_code": 1,
+      "elapsed_ms": 47,
+      "key_output_line": "bpftool is required; kernel verification was not run",
+      "output": "bpftool is required; kernel verification was not run\n"
+    },
+    {
+      "phase": "xdp_load_permission",
+      "command": "/workspace/scratch/57793c6de96d/bpf_load_probe",
+      "exit_code": 1,
+      "elapsed_ms": 1,
+      "key_output_line": "",
+      "output": "BPF_PROG_LOAD type=XDP fd=-1 errno=1\n\n"
+    }
+  ],
+  "source_sha256": {
+    "Makefile": "5f00bc4b401eb4cf4064dff6ffd5abad0c81fc8fae669f7335b60a6112af8e07",
+    "clean_native_repo.sh": "acacbde6f09774b4f40fe79cfbeffcd891f6a418172ab4d3b47477a5f98f83a2",
+    "kspike/README.md": "a4a1bc0285ab35407965d297693fcc6582be8fc0c2fe47034cde30f303380b6d",
+    "kspike/kspike.c": "bb460ff44266dc62e9bc9e92d1d74991aa38f1afb00ca99a58efae93aba115d9",
+    "kspike/kspike.h": "8fc6374a09cd2fc6b77eea5853580feb8f841d57ab3943371aa6711bafd0bc31",
+    "kspike/packet.c": "2befe735e1fe8fb0dfbc48932928d40fc72e1e7f68dcebcbf532335fec7418f5",
+    "kspike/test_packet.c": "bdb4d0d18475fa75a1d1e0418cd55d9a5129478f9c12a3fbaba1c9395c199a05",
+    "tests/check-memory.sh": "f8e3bb7061f35d7190b9bd33633b0b875cf531f2ce1cd0116de7b12a64e9329f",
+    "tests/clean-native-repo.sh": "ff1fe073d070accbda2500ded6491ac5a8c1f670037aa30b01aaddce826655c3",
+    "verification/Makefile": "5c1dd2a44bfafd4f3986828c1b8d8b4f6f508d4cb4d534b813019ae1dd973020",
+    "verification/README.md": "86a090878d5481e0b31db4fb5970d61045933eaa4754a112e31afc6708d49cc3",
+    "verification/freestanding_probe.c": "de2f31b7ba47f070f654ecf9919df9de442e61fd069f478378f80d6a289aa34f",
+    "verification/kernel_test.py": "77c8822ba5e8b9cf1ff553377ba833175d1b784cdfd00ee214c93ac689d6d7d3",
+    "verification/mmr.c": "6c29186743846fb24a0cae20f602417c5861d3c8cdf450ab2177bec32c78e600",
+    "verification/mmr.h": "11f92d40e1cd74b3763076be7bfb2d0c817d0fcb4edd797d4191452cb75c3044",
+    "verification/oracle.py": "b20af340ed094b545faa986cb445324f281c82b4d27fb495bf3f9e546940148e",
+    "verification/sha256.c": "4abccdc9347e95458363ae7d72c915b384577195671ba1b1d170e64a8335c591",
+    "verification/sha256.h": "9697cb487c6c6851b2157aaf9727aa1f7797a71d375f0124e4a00a5d34a39d74",
+    "verification/start_x86_64.S": "f9b8ae1aa7d16f9777ffe43d8ae4795d11b514237f05a4ff0fea516ec39e7907",
+    "verification/test_mmr.c": "9f918338345645fecdb5911355615a1068f4b58cff709baf959f6bde80c98b55"
+  },
+  "binary_sha256": {
+    "build/verification/freestanding": "d5065334af5b9a2d212acaf3080b233299b12c4904cd76f918d0266027f08fe8",
+    "build/verification/test_mmr": "c9c8b2b711baf24142e0398b37a5ae5119539073f1f8525c67f86e53d68ffc16",
+    "build/verification/test_packet": "88876139f63343296d3e9fe7c8e6bcce087086a9eec18f7856bd91a48b1a077d",
+    "build/verification/libmmr_test.so": "0379972609c6e034e362d193c9a5e8750a644a161c35b17a34e1583b7e48ad9a"
+  }
+}
