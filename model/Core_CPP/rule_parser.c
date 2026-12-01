@@ -26,7 +26,7 @@
 
 static void *rule_malloc(size_t n) {
     void *p = malloc(n);
-    if (!p) { fprintf(stderr, "[niyah_rule] OOM: %zu bytes\n", n); abort(); }
+    if (!p) { fprintf(stderr, "[niyah_rule] OOM: %llu bytes\n", (unsigned long long)n); abort(); }
     return p;
 }
 

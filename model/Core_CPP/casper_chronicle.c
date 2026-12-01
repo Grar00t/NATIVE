@@ -1097,30 +1097,31 @@ int casper_chronicle_benchmark(void) {
     uint8_t hash[32]; char corpus_hex[65], proof_hex[65]; int rc = 1;
     if (!scratch_available(path, "Ahmed Khalid", NULL) || benchmark_corpus(path, &bytes_n) != 0) return 1;
     chr_pool_reset_peak();
-    if (timespec_get(&begin, TIME_UTC) != TIME_UTC) goto done;
+    if (clock_gettime(CLOCK_MONOTONIC, &begin) != 0) goto done;
     if (casper_chronicle_ingest(path, &store, &receipt) != 0) goto done;
-    if (timespec_get(&end, TIME_UTC) != TIME_UTC) goto done;
+    if (clock_gettime(CLOCK_MONOTONIC, &end) != 0) goto done;
     ingest_s = elapsed(begin, end);
-    if (timespec_get(&begin, TIME_UTC) != TIME_UTC) goto done;
+    if (clock_gettime(CLOCK_MONOTONIC, &begin) != 0) goto done;
     if (casper_chronicle_query(store, "Ahmed Khalid", &json, &qreceipt) != 0 ||
         !expect_status(json, "PARTIAL") ||
         !strstr(json, "\"settled\":{\"num\":40,\"den\":1}")) goto done;
-    if (timespec_get(&end, TIME_UTC) != TIME_UTC) goto done;
+    if (clock_gettime(CLOCK_MONOTONIC, &end) != 0) goto done;
     query_s = elapsed(begin, end);
-    if (timespec_get(&begin, TIME_UTC) != TIME_UTC || casper_chronicle_verify(qreceipt) != 0) goto done;
-    if (timespec_get(&end, TIME_UTC) != TIME_UTC) goto done;
+    if (clock_gettime(CLOCK_MONOTONIC, &begin) != 0 || casper_chronicle_verify(qreceipt) != 0) goto done;
+    if (clock_gettime(CLOCK_MONOTONIC, &end) != 0) goto done;
     verify_s = elapsed(begin, end);
     if (!niyah_sha256_file(path, hash)) goto done;
     niyah_hash_to_hex(hash, corpus_hex);
     if (!niyah_sha256_file(qreceipt, hash)) goto done;
     niyah_hash_to_hex(hash, proof_hex);
-    printf("benchmark_words=1000000\ninput_bytes=%zu\nextracted_events=4\n"
+    printf("benchmark_words=1000000\ninput_bytes=%llu\nextracted_events=4\n"
            "elapsed_seconds=%.9f\nthroughput_bytes_per_second=%.3f\n"
            "query_seconds=%.9f\nverify_seconds=%.9f\n"
-           "arena_capacity_bytes=%u\narena_peak_bytes=%zu\n"
+           "arena_capacity_bytes=%u\narena_peak_bytes=%llu\n"
            "corpus_sha256=%s\nreceipt_sha256=%s\nstatus=PARTIAL\nsettled=40/100\n",
-           bytes_n, ingest_s, ingest_s > 0.0 ? (double)bytes_n / ingest_s : 0.0,
-           query_s, verify_s, CHRONICLE_POOL_SIZE, chr_pool_peak(), corpus_hex, proof_hex);
+           (unsigned long long)bytes_n, ingest_s, ingest_s > 0.0 ? (double)bytes_n / ingest_s : 0.0,
+           query_s, verify_s, CHRONICLE_POOL_SIZE, (unsigned long long)chr_pool_peak(),
+           corpus_hex, proof_hex);
     rc = 0;
 done:
     if (qreceipt) niyah_remove_utf8(qreceipt);
@@ -1128,6 +1129,6 @@ done:
     if (store) niyah_remove_utf8(store);
     niyah_remove_utf8(path);
     chr_free(json); chr_free(qreceipt); chr_free(receipt); chr_free(store);
-    printf("arena_live_after_free=%zu\n", chr_pool_used());
+    printf("arena_live_after_free=%llu\n", (unsigned long long)chr_pool_used());
     return rc || chr_pool_used() != 0u ? 1 : 0;
 }

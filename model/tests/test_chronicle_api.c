@@ -57,7 +57,8 @@ int main(void) {
     casper_chronicle_free(json); casper_chronicle_free(proof);
     casper_chronicle_free(store); casper_chronicle_free(receipt);
     CHECK(chr_pool_used() == 0u); CHECK(heap_calls == 0u);
-    printf("chronicle_api_checks=%zu failures=0 direct_heap_calls=%zu arena_live_bytes=%zu\n",
-           checks, heap_calls, chr_pool_used());
+    printf("chronicle_api_checks=%llu failures=0 direct_heap_calls=%llu arena_live_bytes=%llu\n",
+           (unsigned long long)checks, (unsigned long long)heap_calls,
+           (unsigned long long)chr_pool_used());
     return 0;
 }

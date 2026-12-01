@@ -13,6 +13,9 @@ CORE := niyah_core niyah_train_full hybrid_reasoner constraint_solver rule_parse
 SOURCES := $(addprefix Core_CPP/,$(addsuffix .c,$(CORE))) src/niyah_gguf_map.c src/niyah_yyjson.c tokenizer.c
 ifneq ($(findstring mingw,$(shell $(CC) -dumpmachine)),)
 SOURCES += src/casper_ffi.c
+LDLIBS += -lwinhttp -lwinpthread
+# The chronicle tool starts at wmain.
+$(OUT)/niyah-chronicle: private override LDFLAGS += -municode
 endif
 OBJECTS := $(addprefix $(OUT)/,$(SOURCES:.c=.o)) $(OUT)/niyah_publish_internal.o
 BINS := niyah-model niyah-train niyah-hybrid niyah-query niyah-chronicle
