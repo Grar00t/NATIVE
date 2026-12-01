@@ -212,7 +212,7 @@ int main(int argc, char **argv)
 
     printf("training_mode=full_parameter_detached_kv\n");
     printf("vocab_size=%u\n", cfg.vocab_size);
-    printf("parameters=%zu\n", niyah_param_count(model));
+    printf("parameters=%llu\n", (unsigned long long)niyah_param_count(model));
     printf("seed=%llu\n", (unsigned long long)seed);
     fflush(stdout);
 

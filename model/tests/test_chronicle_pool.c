@@ -26,6 +26,6 @@ int main(void) {
     CHECK(chr_malloc(1024u) == NULL);
     chr_free(a); CHECK(chr_pool_used() == 0u);
     CHECK(chr_pool_peak() <= CHRONICLE_POOL_SIZE);
-    printf("chronicle_pool_checks=%zu failures=0\n", checks);
+    printf("chronicle_pool_checks=%llu failures=0\n", (unsigned long long)checks);
     return 0;
 }
