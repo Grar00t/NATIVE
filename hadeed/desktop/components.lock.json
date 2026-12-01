@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "base_repository": "NATIVE",
+  "base_commit": "5cb68ba99b2559c70ff1d25afb21c31a8e7445d1",
+  "reused_kernel_sources": {
+    "boot/bootloader.asm": "f4abe456ee050cc7c2a220f78c9e67ebfd9b69fb41580796333cc6aaa21ff161",
+    "kernel/entry.asm": "5fec3166bb48febed2d0b629408897ea48b1306e27d30b958adc8c28f1ebc1d7",
+    "kernel/isr.asm": "da12049083718e67f11cfd07a9bad14326bbbe20cb28d63e017a9baf2b1a78ad",
+    "kernel/idt.c": "cfa6a145ff991737197eebf45d5d1068818734c0f1970e71a7cba4ea1b04911b",
+    "kernel/pic.c": "1b069fa25a9ad6e2d1bccbf427b09ae76543c6794f262d6e465fb7444980e709",
+    "kernel/pit.c": "174c9c31a73c79a062dfb586931e6c79639a94cc0f3f2a19f930aa79da0dfd67",
+    "kernel/memory.c": "1c4653ef4b5564ecc992adf23ecac6768d62d53ccf3caeafa40676a1a99a304b",
+    "kernel/memory.h": "57829396def4e10ba7f0510230db07c48a2375af3d55520e20ac56bad2b8653f",
+    "kernel/heap.c": "ae5a38e155f5826390770a5586bc9a432308aae6de6393dd7832667a61d5a8d8",
+    "kernel/heap.h": "2b3f398a6043b8bddce5048411cfbab5bba129b3fbb287423d900fa0b3cba4a3"
+  },
+  "olive": {
+    "repository": "https://github.com/tsoding/olive.c",
+    "commit": "e2a3edb585ea643717f4f0d7f927ee83c9ec472c",
+    "file": "third_party/olive.c",
+    "sha256": "14887c5f712082ad02d173c45a01f55a5a7813dab1894cea37083f7712517b3d",
+    "license": "MIT",
+    "local_sha256": "f5f9d83c4b516a42f9e006608ab79772d851b0982b84a8e18087daff38c4835d",
+    "upstream_file_modified": true
+  },
+  "third_party_notice": "third_party/NOTICE.md"
+}
