@@ -33,8 +33,9 @@ make -C "$work/ribat" -j"$jobs" "CFLAGS=-std=c11 -Wall -Wextra -Wpedantic -Werro
 
 for component in engine retrieval/search; do
     build="$work/build/$component"
-    cmake -S "$root/$component" -B "$build" -DCMAKE_BUILD_TYPE=Debug \
-        "-DCMAKE_C_FLAGS=$flags" "-DCMAKE_CXX_FLAGS=$flags" "-DCMAKE_EXE_LINKER_FLAGS=$link"
+    set -- "-DCMAKE_C_FLAGS=$flags" "-DCMAKE_EXE_LINKER_FLAGS=$link"
+    if [ "$component" = retrieval/search ]; then set -- "$@" "-DCMAKE_CXX_FLAGS=$flags"; fi
+    cmake -S "$root/$component" -B "$build" -DCMAKE_BUILD_TYPE=Debug "$@"
     cmake --build "$build" --parallel "$jobs"
     if [ "$component" = retrieval/search ]; then ctest --test-dir "$build" --output-on-failure; fi
 done
@@ -60,18 +61,20 @@ for module in native lowlevel; do
     cp "$src/"*.[ch] "$src/Makefile" "$work/retrieval/$module/"
 done
 cp "$root/retrieval/lowlevel/test_cli.sh" "$work/retrieval/lowlevel/"
-make -C "$work/retrieval/native" -j"$jobs" "CC=${CC:-cc} -no-pie" \
-    "CFLAGS=-std=c11 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow $flags" "LDLIBS=$flags -lm" test
-make -C "$work/retrieval/lowlevel" -j"$jobs" "CC=${CC:-cc} -no-pie" \
-    "CFLAGS=-std=c11 -Wall -Wextra -fPIC $flags" test test-adapter test-json
+make -C "$work/retrieval/native" -j"$jobs" "CC=${CC:-cc}" \
+    "CFLAGS=-std=c11 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow $flags" "LDLIBS=$link -lm" test
+make -C "$work/retrieval/lowlevel" -j"$jobs" "CC=${CC:-cc}" \
+    "CFLAGS=-std=c11 -Wall -Wextra -fPIC $flags" "LDFLAGS=$link" test test-adapter test-json
 
 cp -R "$root/lang/src" "$root/lang/examples" "$work/lang/"
 cp "$root/lang/Makefile" "$root/lang/Makefile.tensor" "$work/lang/"
-cp "$root/lang/tests/"*.c "$work/lang/tests/"
+cp "$root/lang/tests/"*.c "$root/lang/tests/native_cli_test.sh" "$work/lang/tests/"
 cd "$work/lang"
 units='tests/lexer_test tests/lexer_recovery_test tests/morph_test tests/parser_test tests/check_test tests/eval_test tests/depth_test'
 make -j"$jobs" "HOST_CFLAGS=-std=c11 -Wall -Wextra -Wpedantic -Werror $flags" \
-    "HOST_LDFLAGS=$link" niyahrun $units
+    "HOST_LDFLAGS=$link" niyahrun niyahc tests/native_result_probe $units
 for unit in $units; do "./$unit"; done
 test "$(./niyahrun "$root/tests/recursive-assignment.niy")" = RESULT=80
+NIYAH_PIE=0 sh tests/native_cli_test.sh
+NIYAH_PIE=1 sh tests/native_cli_test.sh
 printf '%s\n' 'Native memory checks passed'
