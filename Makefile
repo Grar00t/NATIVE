@@ -150,3 +150,17 @@ check-al-kimiyya: build/al-kimiyya
 	test "$$($< encrypt A '')" = ''
 	! $< encrypt '' ABC
 	! $< encrypt A 'A B'
+
+.PHONY: check-verification check-kspike-bpf check-kspike-kernel
+check-host: check-verification
+check-verification:
+	$(MAKE) -C verification check
+	bash tests/clean-native-repo.sh
+
+# Require an explicit invocation: Linux BPF capabilities are not available in
+# every development environment. Failure to compile or load remains a failure.
+check-kspike-bpf:
+	$(MAKE) -C verification bpf
+
+check-kspike-kernel:
+	$(MAKE) -C verification kernel
