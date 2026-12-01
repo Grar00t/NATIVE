@@ -27,7 +27,15 @@ bench_isect: bench_isect.c $(LIB)
 test_analysis: test_analysis.c dalw_analysis.h $(LIB)
 > $(CC) $(CFLAGS) $(LDFLAGS) $< $(LIB) -lm -o $@
 
-test: test_dalw test_analysis dalw-cli
+test-bench-oom: $(LIB)
+> @set -e; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; \
+>   $(CC) $(CFLAGS) -Werror -Dmain=bench_isect_main -Dmalloc=bench_test_malloc -Dfree=bench_test_free -c bench_isect.c -o "$$dir/bench.o"; \
+>   $(CC) $(CFLAGS) -Werror $(LDFLAGS) test_bench_oom.c "$$dir/bench.o" $(LIB) -lm -o "$$dir/test"; \
+>   "$$dir/test"
+
+.PHONY: test-bench-oom
+
+test: test_dalw test_analysis dalw-cli test-bench-oom
 > sh test_cli.sh "$(CURDIR)/dalw-cli"
 > @set -e; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; cd "$$dir"; "$(CURDIR)/test_dalw"; "$(CURDIR)/test_analysis"
 

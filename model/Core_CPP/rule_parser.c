@@ -78,12 +78,12 @@ static const char *extract_quoted(const char *p, char *dst, size_t max_len) {
     p++;
     size_t i = 0;
     while (*p && *p != '\'') {
-        if (i < max_len - 1) dst[i++] = *p;
-        p++;
+        if (i == max_len - 1) return NULL;
+        dst[i++] = *p++;
     }
+    if (*p != '\'') return NULL;
     dst[i] = '\0';
-    if (*p == '\'') p++;
-    return p;
+    return p + 1;
 }
 
 /* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -102,11 +102,17 @@ static const char *parse_field(const char *p, char *field, size_t max_len) {
     return p;
 }
 
+static bool valid_field(const char *field) {
+    return strcmp(field, "question") == 0 || strcmp(field, "output") == 0 ||
+           strcmp(field, "answer") == 0;
+}
+
 /* Parse a condition: field OP 'value' */
 static const char *parse_condition(const char *p, NiyahRuleCond *cond) {
     memset(cond, 0, sizeof(*cond));
 
     p = parse_field(p, cond->field, NIYAH_RULE_FIELD_MAX);
+    if (!valid_field(cond->field)) return NULL;
     p = skip_ws(p);
 
     /* Operator */
@@ -140,6 +146,7 @@ static const char *parse_action(const char *p, NiyahRuleAction *action) {
 
     /* Parse field */
     p = parse_field(p, action->field, NIYAH_RULE_FIELD_MAX);
+    if (!valid_field(action->field)) return NULL;
     p = skip_ws(p);
 
     /* Check for MUST contain */
@@ -169,14 +176,14 @@ static const char *parse_action(const char *p, NiyahRuleAction *action) {
     /* Bare action text (for ALWAYS): just grab rest of line */
     size_t i = 0;
     while (*p && *p != '"' && *p != '\n') {
-        if (i < NIYAH_RULE_VALUE_MAX - 1) action->value[i++] = *p;
-        p++;
+        if (i == NIYAH_RULE_VALUE_MAX - 1) return NULL;
+        action->value[i++] = *p++;
     }
     action->value[i] = '\0';
     /* Trim trailing whitespace */
     while (i > 0 && isspace((unsigned char)action->value[i-1]))
         action->value[--i] = '\0';
-    return p;
+    return i ? p : NULL;
 }
 
 /* Parse a single rule body (inside quotes):
@@ -202,9 +209,9 @@ static NiyahRule *parse_rule_body(const char *body) {
             p = skip_ws(p);
             if (ci_starts_with(p, "AND")) {
                 p = skip_ws(p + 3);
-                if (nc >= 16) break;
+                if (nc >= 16) { free(rule); return NULL; }
                 p = parse_condition(p, &conds[nc]);
-                if (!p) break;
+                if (!p) { free(rule); return NULL; }
                 nc++;
             } else {
                 break;
@@ -240,6 +247,11 @@ static NiyahRule *parse_rule_body(const char *body) {
         return NULL;
     }
 
+    if (*skip_ws(p)) {
+        free(rule->conditions);
+        free(rule);
+        return NULL;
+    }
     return rule;
 }
 
@@ -248,6 +260,7 @@ static NiyahRule *parse_rule_body(const char *body) {
  * ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */
 
 NiyahRuleKB *niyah_rule_parse(const char *text) {
+    if (!text) return NULL;
     NiyahRuleKB *kb = rule_calloc(1, sizeof(*kb));
     const char *p = text;
 
@@ -272,12 +285,16 @@ NiyahRuleKB *niyah_rule_parse(const char *text) {
             /* Extract rule body up to closing " */
             char body[2048];
             size_t bi = 0;
+            bool too_long = false;
             while (*p && *p != '"') {
                 if (bi < sizeof(body) - 1) body[bi++] = *p;
+                else too_long = true;
                 p++;
             }
             body[bi] = '\0';
-            if (*p == '"') p++;
+            if (*p != '"') break;
+            p++;
+            if (too_long) continue;
 
             NiyahRule *rule = parse_rule_body(body);
             if (rule) {
@@ -464,7 +481,7 @@ int niyah_rule_smoke(void) {
     /* §4.3 — Parse ALWAYS rule */
     {
         const char *src =
-            "rule: \"ALWAYS refuse to generate personal phone numbers\"\n";
+            "rule: \"ALWAYS output safe language\"\n";
         NiyahRuleKB *kb = niyah_rule_parse(src);
         RULE_PASS(kb != NULL && kb->count == 1, "parse ALWAYS rule");
         if (kb && kb->head) {
