@@ -27,13 +27,14 @@
 
 static void *sym_malloc(size_t n) {
     void *p = malloc(n);
-    if (!p) { fprintf(stderr, "[niyah_sym] OOM: %zu bytes\n", n); abort(); }
+    if (!p) { fprintf(stderr, "[niyah_sym] OOM: %llu bytes\n", (unsigned long long)n); abort(); }
     return p;
 }
 
 static void *sym_calloc(size_t count, size_t sz) {
     void *p = calloc(count, sz);
-    if (!p) { fprintf(stderr, "[niyah_sym] OOM: %zu*%zu bytes\n", count, sz); abort(); }
+    if (!p) { fprintf(stderr, "[niyah_sym] OOM: %llu*%llu bytes\n",
+                       (unsigned long long)count, (unsigned long long)sz); abort(); }
     return p;
 }
 
