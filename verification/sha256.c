@@ -1,4 +1,11 @@
 #include "sha256.h"
+#if defined(NATIVE_BPF) && NATIVE_BPF
+#define MMR_SHA_UNROLL _Pragma("clang loop unroll(full)")
+#define MMR_SHA_COPY(dst, src, i) (((volatile uint8_t *)(dst))[i] = ((const volatile uint8_t *)(src))[i])
+#else
+#define MMR_SHA_UNROLL
+#define MMR_SHA_COPY(dst, src, i) ((dst)[i] = (src)[i])
+#endif
 
 /* SHA-256 compression with the FIPS 180-4 constants and a 16-word circular
  * message schedule. All persistent temporary storage belongs to the caller. */
@@ -32,39 +39,81 @@ MMR_TINY_INLINE uint32_t mmr_sha_load_be32(const uint8_t *p)
            ((uint32_t)p[2] << 8) | (uint32_t)p[3];
 }
 
-static void mmr_sha_compress(MmrSha256Workspace *w)
-{
-    uint32_t a = w->state[0], b = w->state[1];
-    uint32_t c = w->state[2], d = w->state[3];
-    uint32_t e = w->state[4], f = w->state[5];
-    uint32_t g = w->state[6], h = w->state[7];
-    uint32_t i;
+/* MMR_SHA_BPF_LOOP_V5: one bounded callback per SHA round. */
+#if defined(NATIVE_BPF) && NATIVE_BPF
+#include <linux/bpf.h>
+static long (*const mmr_bpf_loop)(uint32_t, long (*)(uint32_t, void *),
+                                  void *, uint64_t) =
+    (long (*)(uint32_t, long (*)(uint32_t, void *), void *, uint64_t))BPF_FUNC_loop;
+#endif
 
+typedef struct {
+    MmrSha256Workspace *w;
+    uint32_t a, b, c, d, e, f, g, h;
+} MmrShaRoundContext;
+
+static long mmr_sha_round(uint32_t i, void *opaque)
+{
+    MmrShaRoundContext *r = opaque;
+    MmrSha256Workspace *w = r->w;
+    uint32_t a = r->a, b = r->b, c = r->c, d = r->d;
+    uint32_t e = r->e, f = r->f, g = r->g, h = r->h;
+    uint32_t word, sum0, sum1, choose, majority, t1, t2;
+    if (i >= 64u)
+        return 1;
+#if defined(NATIVE_BPF) && NATIVE_BPF
+    __asm__ __volatile__("" : "+r"(i));
+    i &= 63u;
+#endif
+    if (i >= 16u) {
+        uint32_t x = w->schedule[(i + 1u) & 15u];
+        uint32_t y = w->schedule[(i + 14u) & 15u];
+        uint32_t s0 = mmr_sha_rotr(x, 7u) ^ mmr_sha_rotr(x, 18u) ^ (x >> 3);
+        uint32_t s1 = mmr_sha_rotr(y, 17u) ^ mmr_sha_rotr(y, 19u) ^ (y >> 10);
+        w->schedule[i & 15u] += s0 + w->schedule[(i + 9u) & 15u] + s1;
+    }
+    word = w->schedule[i & 15u];
+    sum1 = mmr_sha_rotr(e, 6u) ^ mmr_sha_rotr(e, 11u) ^ mmr_sha_rotr(e, 25u);
+    choose = (e & f) ^ (~e & g);
+    t1 = h + sum1 + choose + mmr_sha256_k[i] + word;
+    sum0 = mmr_sha_rotr(a, 2u) ^ mmr_sha_rotr(a, 13u) ^ mmr_sha_rotr(a, 22u);
+    majority = (a & b) ^ (a & c) ^ (b & c);
+    t2 = sum0 + majority;
+    r->h = g; r->g = f; r->f = e; r->e = d + t1;
+    r->d = c; r->c = b; r->b = a; r->a = t1 + t2;
+    return 0;
+}
+
+/* MMR_GLOBAL_COMPRESS_V7: independently verified, typed 160-byte argument. */
+#if defined(NATIVE_BPF) && NATIVE_BPF
+__attribute__((noinline))
+#else
+static
+#endif
+int mmr_sha_compress(MmrSha256Workspace *w)
+{
+    if (w == 0)
+        return 1;
+    MmrShaRoundContext r = {w, w->state[0], w->state[1], w->state[2],
+                             w->state[3], w->state[4], w->state[5],
+                             w->state[6], w->state[7]};
+    uint32_t i;
+    MMR_SHA_UNROLL
     for (i = 0; i < 16u; ++i)
         w->schedule[i] = mmr_sha_load_be32(w->block + 4u * i);
-    for (i = 0; i < 64u; ++i) {
-        uint32_t word, sum0, sum1, choose, majority, t1, t2;
-        if (i >= 16u) {
-            uint32_t x = w->schedule[(i + 1u) & 15u];
-            uint32_t y = w->schedule[(i + 14u) & 15u];
-            uint32_t s0 = mmr_sha_rotr(x, 7u) ^ mmr_sha_rotr(x, 18u) ^ (x >> 3);
-            uint32_t s1 = mmr_sha_rotr(y, 17u) ^ mmr_sha_rotr(y, 19u) ^ (y >> 10);
-            w->schedule[i & 15u] += s0 + w->schedule[(i + 9u) & 15u] + s1;
-        }
-        word = w->schedule[i & 15u];
-        sum1 = mmr_sha_rotr(e, 6u) ^ mmr_sha_rotr(e, 11u) ^ mmr_sha_rotr(e, 25u);
-        choose = (e & f) ^ (~e & g);
-        t1 = h + sum1 + choose + mmr_sha256_k[i] + word;
-        sum0 = mmr_sha_rotr(a, 2u) ^ mmr_sha_rotr(a, 13u) ^ mmr_sha_rotr(a, 22u);
-        majority = (a & b) ^ (a & c) ^ (b & c);
-        t2 = sum0 + majority;
-        h = g; g = f; f = e; e = d + t1;
-        d = c; c = b; b = a; a = t1 + t2;
-    }
-    w->state[0] += a; w->state[1] += b;
-    w->state[2] += c; w->state[3] += d;
-    w->state[4] += e; w->state[5] += f;
-    w->state[6] += g; w->state[7] += h;
+#if defined(NATIVE_BPF) && NATIVE_BPF
+    if (mmr_bpf_loop(64u, mmr_sha_round, &r, 0u) != 64)
+        return 1;
+#else
+    for (i = 0; i < 64u; ++i)
+        if (mmr_sha_round(i, &r) != 0)
+            return 1;
+#endif
+    w->state[0] += r.a; w->state[1] += r.b;
+    w->state[2] += r.c; w->state[3] += r.d;
+    w->state[4] += r.e; w->state[5] += r.f;
+    w->state[6] += r.g; w->state[7] += r.h;
+    return 0;
 }
 
 MMR_API int mmr_sha256_short(const uint8_t *input, uint32_t length,
@@ -82,22 +131,62 @@ MMR_API int mmr_sha256_short(const uint8_t *input, uint32_t length,
     workspace->state[5] = 0x9b05688cu;
     workspace->state[6] = 0x1f83d9abu;
     workspace->state[7] = 0x5be0cd19u;
-    blocks = length < 56u ? 1u : 2u;
-    for (block_index = 0; block_index < 2u; ++block_index) {
-        if (block_index >= blocks)
-            break;
-        for (i = 0; i < 64u; ++i) {
-            uint32_t position = block_index * 64u + i;
-            workspace->block[i] = position < length ? input[position] :
-                                  (position == length ? 0x80u : 0u);
+    /* MMR_FIXED_PADDING_V6: exact domain lengths, generic fallback retained. */
+    if (length == 65u) {
+        MMR_SHA_UNROLL
+        for (i = 0; i < 64u; ++i)
+            MMR_SHA_COPY(workspace->block, input, i);
+        if (mmr_sha_compress(workspace) != 0)
+            return 1;
+        MMR_SHA_UNROLL
+        for (i = 0; i < 64u; ++i)
+            workspace->block[i] = 0u;
+        workspace->block[0] = input[64];
+        workspace->block[1] = 0x80u;
+        workspace->block[62] = 2u;
+        workspace->block[63] = 8u;
+        if (mmr_sha_compress(workspace) != 0)
+            return 1;
+    } else if (length == 33u || length == 37u) {
+        MMR_SHA_UNROLL
+        for (i = 0; i < 64u; ++i)
+            workspace->block[i] = 0u;
+        if (length == 33u) {
+            MMR_SHA_UNROLL
+            for (i = 0; i < 33u; ++i)
+                MMR_SHA_COPY(workspace->block, input, i);
+            workspace->block[33] = 0x80u;
+            workspace->block[62] = 1u;
+            workspace->block[63] = 8u;
+        } else {
+            MMR_SHA_UNROLL
+            for (i = 0; i < 37u; ++i)
+                MMR_SHA_COPY(workspace->block, input, i);
+            workspace->block[37] = 0x80u;
+            workspace->block[62] = 1u;
+            workspace->block[63] = 40u;
         }
-        if (block_index + 1u == blocks) {
-            /* length <= 65, so only the last two bit-length bytes can differ
-             * from zero. The first six are already zero padding. */
-            workspace->block[62] = (uint8_t)((length * 8u) >> 8);
-            workspace->block[63] = (uint8_t)(length * 8u);
+        if (mmr_sha_compress(workspace) != 0)
+            return 1;
+    } else {
+        blocks = length < 56u ? 1u : 2u;
+        for (block_index = 0; block_index < 2u; ++block_index) {
+            if (block_index >= blocks)
+                break;
+            for (i = 0; i < 64u; ++i) {
+                uint32_t position = block_index * 64u + i;
+                workspace->block[i] = position < length ? input[position] :
+                                      (position == length ? 0x80u : 0u);
+            }
+            if (block_index + 1u == blocks) {
+                /* length <= 65, so only the last two bit-length bytes can differ
+                 * from zero. The first six are already zero padding. */
+                workspace->block[62] = (uint8_t)((length * 8u) >> 8);
+                workspace->block[63] = (uint8_t)(length * 8u);
+            }
+            if (mmr_sha_compress(workspace) != 0)
+                return 1;
         }
-        mmr_sha_compress(workspace);
     }
     for (i = 0; i < 8u; ++i) {
         uint32_t value = workspace->state[i];
