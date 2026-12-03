@@ -95,6 +95,24 @@ NiyahStatus niyah_audio_features(const float *mono, size_t count, const float *w
  * failure reopen the handle before retrying. Caller frees the feature array. */
 NiyahStatus niyah_wave_features(niyah_wave_t *wave, float **features, size_t *valid_samples);
 
+typedef struct {
+    float *data;
+    size_t frames, valid_samples;
+    uint8_t *active_frames;
+} niyah_asr_mel_t;
+
+/* Read the entire PCM16 WAVE on the 16 kHz clock. Compute 80 or 128 mel
+ * bands on one continuous grid, with 30 seconds of right context for the
+ * last decoder seek. Free data and active_frames after use. Each activity
+ * flag covers 10 ms of unpadded PCM. An exactly silent input succeeds
+ * with data == NULL and preserves its true sample count. */
+NiyahStatus niyah_wave_transcription_features(niyah_wave_t *wave, size_t bands,
+                                             niyah_asr_mel_t *out);
+
+/* Intersect an ASR segment (10 ms ticks) with nonzero PCM. Return 0 for an
+ * empty span, 1 for a retained span. This only detects exact digital silence. */
+int niyah_asr_active_span(const niyah_asr_mel_t *mel, int64_t *start, int64_t *end);
+
 #ifdef __cplusplus
 }
 #endif

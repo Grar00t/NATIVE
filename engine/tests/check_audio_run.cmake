@@ -31,7 +31,7 @@ function(make_model path width)
 endfunction()
 
 function(expect_failure stage)
-    execute_process(COMMAND "${NIYAH_CLI}" run ${ARGN}
+    execute_process(COMMAND "${NIYAH_CLI}" audio-smoke ${ARGN}
         RESULT_VARIABLE rc OUTPUT_FILE "${dir}/failed.bin" ERROR_VARIABLE err)
     file(SIZE "${dir}/failed.bin" written)
     if(rc EQUAL 0 OR NOT err MATCHES "${stage}" OR written GREATER 0)
@@ -41,12 +41,17 @@ endfunction()
 
 make_model("${ckpt}" 512)
 set(opts --checkpoint "${ckpt}" --adapter "${adapter}" --backend "${BACKEND}")
+execute_process(COMMAND "${NIYAH_CLI}" run --audio "${WAV_DIR}/sine_440hz.wav" ${opts}
+    RESULT_VARIABLE rc OUTPUT_VARIABLE rejected ERROR_VARIABLE err)
+if(rc EQUAL 0 OR NOT rejected STREQUAL "" OR NOT err MATCHES "native_speech_projection_unavailable")
+    message(FATAL_ERROR "untrained native projection yielded output or concealed the error")
+endif()
 foreach(signal sine_440hz silence)
     set(override)
     if(signal STREQUAL "silence")
         set(override --tokenizer "${tok}")
     endif()
-    execute_process(COMMAND "${NIYAH_CLI}" run ${opts} --audio "${WAV_DIR}/${signal}.wav" ${override}
+    execute_process(COMMAND "${NIYAH_CLI}" audio-smoke ${opts} --audio "${WAV_DIR}/${signal}.wav" ${override}
         RESULT_VARIABLE rc ERROR_VARIABLE err OUTPUT_FILE "${dir}/${signal}.bin")
     if(NOT rc EQUAL 0 OR NOT err MATCHES "encoder=zero_stub" OR
        NOT err MATCHES "adapter_weights_loaded=0" OR NOT err MATCHES "transcription=unavailable" OR
@@ -69,7 +74,7 @@ expect_failure("Usage" ${wave} --checkpoint "${ckpt}")
 make_model("${dir}/weights/narrow.ckpt" 8)
 expect_failure("decoder_width" ${wave} --checkpoint "${dir}/weights/narrow.ckpt" --adapter "${adapter}")
 file(RENAME "${tok}" "${dir}/weights/tok.bin")
-execute_process(COMMAND "${NIYAH_CLI}" run ${wave} ${opts} --max-new-tokens 1
+execute_process(COMMAND "${NIYAH_CLI}" audio-smoke ${wave} ${opts} --max-new-tokens 1
     RESULT_VARIABLE rc OUTPUT_QUIET ERROR_VARIABLE err)
 if(NOT rc EQUAL 0 OR NOT err MATCHES "generated_tokens=1")
     message(FATAL_ERROR "adjacent tokenizer discovery failed ${rc} ${err}")

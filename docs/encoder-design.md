@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Acoustic conditioning for the 512-wide native decoder
 
-**Decision.** Use a learned affine projection from the recovered Najdi adapter into the native decoder's input embedding space. Feed each projected row into causal self-attention at its own position. The executable currently supplies zero rows from a test encoder. Training the projection and evaluating speech recognition are separate work.
+**Decision.** Use a learned affine projection from the recovered Najdi adapter into the native decoder's input embedding space. Feed each projected row into causal self-attention at its own position. The `audio-smoke` diagnostic exercises this interface with zero rows. Speech recognition is available through `niyah transcribe`, which feeds native log-mel features to a local Whisper encoder and speech decoder. A trained native projection is still required for direct conditioning of the NIYAH text decoder.
 
 ## Tensor and timing contract
 
@@ -37,16 +37,39 @@ The recovered file `speech_adapter_stage_a.pt` has SHA-256 `fe0b86c0a3c28de94cd0
 
 For a future weighted backend, store the projection as a versioned local binary containing a magic value, format version, little-endian FP32 dtype, declared tensor dimensions and payload length, followed by row-major W and b. Bind it to the SHA-256 identities of the Whisper, adapter and native text checkpoints and tokenizer. Reject a binding, shape or length mismatch before inference. The existing native checkpoint loader already verifies the tokenizer binding. A CTC label vocabulary and blank ID are inapplicable to this continuous-prefix contract.
 
-## Local CLI
+## Offline transcription
+
+Build the engine with an installed whisper.cpp CMake package. The workstation used v1.9.6 at `96ec4d9823e9d0211944172da35f9f29134af990`. For a private Linux shared-library prefix, configure whisper.cpp with `-DCMAKE_INSTALL_RPATH='$ORIGIN'` so its sibling libraries resolve when the shell has no library path override. Pass the installation prefix to the native build. The build performs no model downloads.
+
+```sh
+cmake -S engine -B build/asr -DNIYAH_AUDIO_ENABLED=ON -DNIYAH_ENABLE_WHISPER=ON \
+  -DCMAKE_PREFIX_PATH="$WHISPER_PREFIX" -DCMAKE_BUILD_TYPE=Release
+cmake --build build/asr --target niyah_cli --parallel 2
+build/asr/niyah transcribe --audio speech.wav --model "$WHISPER_GGML_MODEL" --language ar
+```
+
+The input is mono PCM16 WAVE. The C11 reader resamples to 16 kHz, computes one continuous log-mel spectrogram across the whole recording and supplies its true duration to the decoder. A final window of right padding supports seeks near the end of the file. Audio stays on the machine. The model determines whether 80 or 128 mel bands are needed. Use `--language auto` for language detection, `--device cpu` to require CPU inference and `--format srt` for timed captions. The default device policy allows the installed backend to use a GPU. The writer drops timestamps that cover only exact digital silence and trims fully silent frames from the ends of a caption. Background sound, singing and foreign technical terms still require review. For a compressed or stereo source, convert it locally with `ffmpeg -i input.mp3 -ac 1 -ar 16000 -c:a pcm_s16le speech.wav`.
+
+To use recognized speech as the prompt for the native text decoder, save the transcript and pass its exact bytes through the existing tokenizer and context checks. An empty transcript stops the command chain. Long transcripts can reach the selected text model's context limit even when audio recognition succeeds.
+
+```sh
+build/asr/niyah transcribe --audio speech.wav --model "$WHISPER_GGML_MODEL" > speech.txt &&
+  build/asr/niyah run --prompt-file speech.txt --tokenizer "$NIYAH_TOKENIZER" \
+    --checkpoint "$NIYAH_CHECKPOINT" --max-new-tokens 8
+```
+
+To run the weighted recognition test, configure `NIYAH_ASR_TEST_MODEL` to a local GGML model that supports English and `NIYAH_ASR_TEST_WAV` to the upstream `samples/jfk.wav`. The test checks words in the decoded recording and empty output on exact digital silence. The default engine test suite runs without downloading either file. [whisper.cpp](https://github.com/ggml-org/whisper.cpp)
+
+## Native continuous-prefix diagnostic
 
 ```sh
 root=checkpoints/niyah-native-20m-full-200k-c11-cuda-training
 adapter=checkpoints/allam-speech-stage-a-v4-tokenrank/allam-speech-stage-a/speech_adapter_stage_a.pt
-build/phase1-gpu/niyah run --audio engine/tests/fixtures/audio/sine_440hz.wav \
+build/phase1-gpu/niyah audio-smoke --audio engine/tests/fixtures/audio/sine_440hz.wav \
   --checkpoint "$root/niyah_training_receipts/cuda-stage-0034.ckpt" --adapter "$adapter"
 ```
 
-The default text backend is CPU with a four-token greedy budget. `--backend cuda` runs the text decoder on the GPU. The acoustic stub produces host FP32 zeros in either case. Use `--max-new-tokens`, `--temperature` and `--seed` to control generation. The CLI first looks for `tok.bin` beside the checkpoint and then in its parent directory. `--tokenizer FILE` selects a specific local tokenizer. Stdout carries the decoded text bytes. Stderr identifies the stub, loaded weights, number of acoustic and cached prefix positions, generated token count and stop reason.
+The diagnostic's default text backend is CPU with a four-token greedy budget. `--backend cuda` runs the text decoder on the GPU. The acoustic stub produces host FP32 zeros in either case. Use `--max-new-tokens`, `--temperature` and `--seed` to control generation. The CLI first looks for `tok.bin` beside the checkpoint and then in its parent directory. `--tokenizer FILE` selects a specific local tokenizer. Stdout carries the decoded text bytes. Stderr identifies the stub, loaded weights, number of acoustic and cached prefix positions, generated token count and stop reason.
 
 ## Workstation verification
 
