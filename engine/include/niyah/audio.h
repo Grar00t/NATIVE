@@ -38,6 +38,14 @@ int niyah_wave_read(niyah_wave_t *wave, float *buf, size_t count);
 /* Accepts NULL. Owning handles must be released exactly once. */
 void niyah_wave_close(niyah_wave_t *wave);
 
+/* Output length uses nearest-even rounding as in the training notebook.
+ * Linear interpolation uses half-pixel centers and replicates the endpoints.
+ * Returns a caller-owned float array or NULL on invalid input or allocation failure. */
+NiyahStatus niyah_resample_count(size_t n_samples, uint32_t src_rate,
+                                 uint32_t dst_rate, size_t *out_count);
+float *niyah_resample_linear(const float *src, uint32_t src_rate,
+                             uint32_t dst_rate, size_t n_samples);
+
 #ifdef __cplusplus
 }
 #endif

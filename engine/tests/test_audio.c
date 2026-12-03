@@ -84,11 +84,54 @@ fail:
     return status;
 }
 
+static int test_resample(void)
+{
+    const float ramp[] = {0, 4}, expected[] = {0, 1, 3, 4};
+    const float alternating[] = {1, -1, 1, -1};
+    float *src = NULL, *dst = NULL;
+    size_t n = 0;
+    double input_power = 0, output_power = 0;
+    int status = EXIT_FAILURE;
+    REQUIRE(niyah_resample_count(5, 2, 1, &n) == NIYAH_OK && n == 2);
+    REQUIRE(niyah_resample_count(7, 2, 1, &n) == NIYAH_OK && n == 4);
+    REQUIRE(niyah_resample_count(SIZE_MAX, 1, 2, &n) == NIYAH_ERR_OVERFLOW);
+    REQUIRE(!niyah_resample_linear(NULL, 1, 2, 2) && !niyah_resample_linear(ramp, 0, 1, 2));
+    dst = niyah_resample_linear(ramp, 1, 2, 2);
+    REQUIRE(dst && !memcmp(dst, expected, sizeof(expected)));
+    free(dst);
+    dst = niyah_resample_linear(alternating, 2, 1, 4);
+    REQUIRE(dst && dst[0] == 0 && dst[1] == 0);
+    free(dst);
+    dst = NULL;
+    src = malloc(44100 * sizeof(*src));
+    REQUIRE(src);
+    for (size_t i = 0; i < 44100; ++i) {
+        src[i] = (float)sin(2.0 * acos(-1.0) * 440.0 * i / 44100.0);
+        input_power += (double)src[i] * src[i];
+    }
+    REQUIRE(niyah_resample_count(44100, 44100, 16000, &n) == NIYAH_OK && n == 16000);
+    dst = niyah_resample_linear(src, 44100, 16000, 44100);
+    REQUIRE(dst);
+    for (size_t i = 0; i < n; ++i) output_power += (double)dst[i] * dst[i];
+    double relative_error = fabs((output_power / n) / (input_power / 44100) - 1.0);
+    printf("440 Hz 44100->16000 mean-square relative error %.8f\n", relative_error);
+    REQUIRE(relative_error < 0.001);
+    free(dst);
+    dst = niyah_resample_linear(src, 44100, 44100, 44100);
+    REQUIRE(dst && !memcmp(src, dst, 44100 * sizeof(*src)));
+    status = EXIT_SUCCESS;
+fail:
+    free(dst);
+    free(src);
+    return status;
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2 || !argv || !argv[1]) return EXIT_FAILURE;
     if (!strcmp(argv[1], "wave_read")) return test_wave_read();
     if (!strcmp(argv[1], "wave_close")) return test_wave_close();
+    if (!strcmp(argv[1], "resample")) return test_resample();
     if (!strcmp(argv[1], "wave_open")) return test_wave_open();
     return EXIT_FAILURE;
 }
