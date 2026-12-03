@@ -299,6 +299,38 @@ fail:
     return status;
 }
 
+static int test_frame(void)
+{
+    float window[400], frame[400], *pcm = NULL;
+    const size_t length = NIYAH_AUDIO_MAX_SAMPLES;
+    int status = EXIT_FAILURE;
+    pcm = malloc((length+1)*sizeof(*pcm));
+    REQUIRE(pcm);
+    for (size_t i = 0; i <= length; ++i) pcm[i] = (float)i;
+    for (size_t i = 0; i < 400; ++i) window[i] = 1.0f;
+    REQUIRE(niyah_frame(pcm, length+1, 0, window, frame, 400) == NIYAH_OK);
+    REQUIRE(frame[0] == 200.0f && frame[199] == 1.0f && frame[200] == 0.0f);
+    REQUIRE(frame[201] == 1.0f && frame[399] == 199.0f);
+    REQUIRE(niyah_frame(pcm, length+1, 2999, window, frame, 400) == NIYAH_OK);
+    REQUIRE(frame[0] == 479640.0f && frame[359] == 479999.0f);
+    REQUIRE(frame[360] == 479998.0f && frame[399] == 479959.0f);
+    window[200] = 0.5f;
+    REQUIRE(niyah_frame(pcm, 161, 1, window, frame, 400) == NIYAH_OK);
+    REQUIRE(frame[200] == 80.0f && frame[201] == 0.0f && frame[399] == 0.0f);
+    REQUIRE(niyah_frame(NULL, 0, 2999, window, frame, 400) == NIYAH_OK);
+    for (size_t i = 0; i < 400; ++i) REQUIRE(frame[i] == 0.0f);
+    REQUIRE(niyah_frame(NULL, 1, 0, window, frame, 400) == NIYAH_ERR_INVALID_ARGUMENT);
+    REQUIRE(niyah_frame(pcm, length, 3000, window, frame, 400) == NIYAH_ERR_INVALID_ARGUMENT);
+    REQUIRE(niyah_frame(pcm, length, 0, window, frame, 399) == NIYAH_ERR_BUFFER_TOO_SMALL);
+    pcm[40] = NAN;
+    REQUIRE(niyah_frame(pcm, length, 0, window, frame, 400) == NIYAH_ERR_INVALID_ARGUMENT);
+    REQUIRE(niyah_frame(pcm, SIZE_MAX, 0, window, frame, 400) == NIYAH_ERR_OVERFLOW);
+    status = EXIT_SUCCESS;
+fail:
+    free(pcm);
+    return status;
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2 || !argv || !argv[1]) return EXIT_FAILURE;
@@ -310,6 +342,7 @@ int main(int argc, char **argv)
     if (!strcmp(argv[1], "power")) return test_power();
     if (!strcmp(argv[1], "mel")) return test_mel();
     if (!strcmp(argv[1], "log_normalize")) return test_log_normalize();
+    if (!strcmp(argv[1], "frame")) return test_frame();
     if (!strcmp(argv[1], "wave_open")) return test_wave_open();
     return EXIT_FAILURE;
 }
