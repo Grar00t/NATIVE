@@ -89,6 +89,12 @@ NiyahStatus niyah_frame(const float *mono, size_t count, size_t index,
 NiyahStatus niyah_audio_features(const float *mono, size_t count, const float *window,
                                  float **out);
 
+/* Consume a freshly opened WAVE handle and return the same mel-major features
+ * plus the usable duration in 16 kHz samples. Resampling uses the original
+ * full-file clock but stores at most one 30-second output clip. On read
+ * failure reopen the handle before retrying. Caller frees the feature array. */
+NiyahStatus niyah_wave_features(niyah_wave_t *wave, float **features, size_t *valid_samples);
+
 #ifdef __cplusplus
 }
 #endif

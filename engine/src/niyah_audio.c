@@ -202,6 +202,22 @@ NiyahStatus niyah_resample_count(size_t n_samples, uint32_t src_rate,
     return *out_count ? NIYAH_OK : NIYAH_ERR_INVALID_CONFIG;
 }
 
+typedef struct { size_t left, right; double fraction; } LinearPair;
+
+static LinearPair resample_pair(size_t i, size_t length, double scale)
+{
+    double position = ((double)i + 0.5) * scale - 0.5;
+    if (position <= 0) return (LinearPair){0,0,0};
+    if (position >= (double)(length-1)) return (LinearPair){length-1,length-1,0};
+    size_t left = (size_t)position;
+    return (LinearPair){left,left+1,position-(double)left};
+}
+
+static float interpolate_pair(float left, float right, double fraction)
+{
+    return (float)((1.0-fraction)*left + fraction*right);
+}
+
 float *niyah_resample_linear(const float *src, uint32_t src_rate,
                              uint32_t dst_rate, size_t n_samples)
 {
@@ -218,14 +234,8 @@ float *niyah_resample_linear(const float *src, uint32_t src_rate,
     }
     const double scale = (double)n_samples / (double)count;
     for (size_t i = 0; i < count; ++i) {
-        double position = ((double)i + 0.5) * scale - 0.5;
-        if (position <= 0) dst[i] = src[0];
-        else if (position >= (double)(n_samples - 1)) dst[i] = src[n_samples - 1];
-        else {
-            size_t left = (size_t)position;
-            double fraction = position - (double)left;
-            dst[i] = (float)((1.0 - fraction) * src[left] + fraction * src[left+1]);
-        }
+        LinearPair pair = resample_pair(i, n_samples, scale);
+        dst[i] = interpolate_pair(src[pair.left], src[pair.right], pair.fraction);
     }
     return dst;
 }
@@ -598,5 +608,74 @@ cleanup:
     free(features);
     mel_release(&bank);
     fft_release(&fft);
+    return status;
+}
+
+typedef struct {
+    niyah_wave_t *wave;
+    float samples[2048], previous;
+    size_t start, length;
+} WaveCursor;
+
+static NiyahStatus wave_sample(WaveCursor *cursor, size_t index, float *sample)
+{
+    if (!cursor || !cursor->wave || !sample || index >= cursor->wave->sample_count)
+        return NIYAH_ERR_INVALID_ARGUMENT;
+    while (index >= cursor->start + cursor->length) {
+        if (cursor->length) cursor->previous = cursor->samples[cursor->length-1];
+        cursor->start += cursor->length;
+        int got = niyah_wave_read(cursor->wave, cursor->samples, sizeof(cursor->samples)/sizeof(float));
+        if (got <= 0) return NIYAH_ERR_IO;
+        cursor->length = (size_t)got;
+    }
+    /* Upsampling can reuse the pair straddling two successive file blocks. */
+    if (index < cursor->start && cursor->start-index != 1) return NIYAH_ERR_INVALID_ARGUMENT;
+    *sample = index < cursor->start ? cursor->previous : cursor->samples[index-cursor->start];
+    return NIYAH_OK;
+}
+
+static NiyahStatus read_clip(niyah_wave_t *wave, size_t full, float *clip, size_t count)
+{
+    if (!wave || !clip || !full || !count || count > full || count > NIYAH_AUDIO_MAX_SAMPLES)
+        return NIYAH_ERR_INVALID_ARGUMENT;
+    if (full == wave->sample_count)
+        return niyah_wave_read(wave,clip,count) == (int)count ? NIYAH_OK : NIYAH_ERR_IO;
+    WaveCursor cursor = {0};
+    cursor.wave = wave;
+    double scale = (double)wave->sample_count/(double)full;
+    for (size_t i = 0; i < count; ++i) {
+        LinearPair pair = resample_pair(i, wave->sample_count, scale);
+        float left, right;
+        NiyahStatus status = wave_sample(&cursor, pair.left, &left);
+        if (status == NIYAH_OK) status = wave_sample(&cursor, pair.right, &right);
+        if (status != NIYAH_OK) return status;
+        clip[i] = interpolate_pair(left, right, pair.fraction);
+    }
+    return NIYAH_OK;
+}
+
+NiyahStatus niyah_wave_features(niyah_wave_t *wave, float **features, size_t *valid_samples)
+{
+    float *clip = NULL;
+    size_t full = 0, count = 0;
+    if (!features || !valid_samples) return NIYAH_ERR_INVALID_ARGUMENT;
+    *features = NULL;
+    *valid_samples = 0;
+    if (!wave || !wave->stream || !wave->hann_window || !wave->sample_rate ||
+        wave->read_failed || wave->remaining != wave->sample_count) return NIYAH_ERR_INVALID_ARGUMENT;
+    NiyahStatus status = NIYAH_OK;
+    if (wave->sample_count) {
+        status = niyah_resample_count(wave->sample_count,wave->sample_rate,NIYAH_AUDIO_SAMPLE_RATE,&full);
+        if (status != NIYAH_OK) goto done;
+        count = full < NIYAH_AUDIO_MAX_SAMPLES ? full : NIYAH_AUDIO_MAX_SAMPLES;
+        clip = malloc(count*sizeof(*clip));
+        if (!clip) { status = NIYAH_ERR_OUT_OF_MEMORY; goto done; }
+        status = read_clip(wave, full, clip, count);
+        if (status != NIYAH_OK) goto done;
+    }
+    status = niyah_audio_features(clip, count, wave->hann_window, features);
+    if (status == NIYAH_OK) *valid_samples = count;
+done:
+    free(clip);
     return status;
 }
