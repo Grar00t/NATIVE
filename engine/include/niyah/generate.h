@@ -53,6 +53,23 @@ NiyahStatus niyah_generate(const NiyahModel *model,
                            float *workspace,
                            size_t workspace_count);
 
+/* Continue a prefilled causal cache. logits contains the last prefix row's
+ * scores. decode appends each sampled token to the same cache and updates
+ * logits. Counts include BOS and all continuous prefix positions. On failure
+ * result is cleared and the caller must reset or discard its decoder state. */
+typedef struct {
+    void *state;
+    NiyahStatus (*decode)(void *state, uint32_t token, float *logits, size_t vocab_size);
+    float *logits;
+    size_t vocab_size, context_length, prefix_positions;
+} NiyahGenerationContinuation;
+
+NiyahStatus niyah_generate_continue_ex(const NiyahGenerationContinuation *continuation,
+                                       const NiyahGenerationConfig *config,
+                                       uint32_t *output_tokens, size_t capacity,
+                                       NiyahGenerationResult *result,
+                                       NiyahGenerationStopReport *stop_report);
+
 /* Repetition applies once per distinct token in the trailing window of
  * generated output only. Prompt tokens are not included. penalty == 1.0f
  * delegates to the legacy API, including its workspace and RNG behavior.
