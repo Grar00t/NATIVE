@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: MIT */
 #include "niyah/audio.h"
 
+#include <errno.h>
+#include <float.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -203,6 +205,29 @@ fail:
     return status;
 }
 
+static int test_power(void)
+{
+    complex_float bins[5] = {{3,4}, {-1,2}, {0,-3}, {1,1}, {3,1}};
+    float power[4] = {-1,-1,-1,999};
+    int status = EXIT_FAILURE;
+    niyah_power_spectrum(bins, 4, power);
+    REQUIRE(power[0] == 25 && power[1] == 5 && power[2] == 9 && power[3] == 999);
+    REQUIRE(niyah_power_spectrum_checked(bins, 5, power, 2) == NIYAH_ERR_BUFFER_TOO_SMALL);
+    REQUIRE(niyah_power_spectrum_checked(bins, 5, power, 3) == NIYAH_OK && power[3] == 999);
+    power[0] = -6;
+    bins[2].real = FLT_MAX;
+    REQUIRE(niyah_power_spectrum_checked(bins, 4, power, 3) == NIYAH_ERR_OVERFLOW && power[0] == -6);
+    bins[2].real = NAN;
+    errno = 0;
+    niyah_power_spectrum(bins, 4, power);
+    REQUIRE(errno == EDOM && power[0] == -6);
+    REQUIRE(niyah_power_spectrum_checked(NULL, 1, power, 1) == NIYAH_ERR_INVALID_ARGUMENT);
+    REQUIRE(niyah_power_spectrum_checked(bins, SIZE_MAX, power, 4) != NIYAH_OK);
+    status = EXIT_SUCCESS;
+fail:
+    return status;
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2 || !argv || !argv[1]) return EXIT_FAILURE;
@@ -211,6 +236,7 @@ int main(int argc, char **argv)
     if (!strcmp(argv[1], "resample")) return test_resample();
     if (!strcmp(argv[1], "hann")) return test_hann();
     if (!strcmp(argv[1], "fft")) return test_fft();
+    if (!strcmp(argv[1], "power")) return test_power();
     if (!strcmp(argv[1], "wave_open")) return test_wave_open();
     return EXIT_FAILURE;
 }
