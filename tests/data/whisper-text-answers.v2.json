@@ -1,0 +1,169 @@
+{
+  "method": "normalized whole-answer exact match v1",
+  "correct": 0,
+  "original_six_correct": 0,
+  "tasks": 9,
+  "percent": 0.0,
+  "jfk_wav_sha256": "59dfb9a4acb36fe2a2affc14bacbee2920ff435cb13cc314a08c13f66ba7860e",
+  "jfk_asr_sha256": "9ad3785e831fb042a9491c8c40d79cc1810750abf17d89d108e7b41f4ebcf41d",
+  "track_srt_sha256": "6f7563f576ac1a532ead79a901d5f6501b6e008bd3fe7dd4564d14e124379c78",
+  "checkpoint_sha256": "efc589cabc3062ee0477fe66fb5e83235930172a9699b45acbe17c08f8b9d94b",
+  "tokenizer_file_sha256": "b21c9264d80ae2b2f941a28a3f9f3d039631f5fadc29803e44d20a58c31e530e",
+  "whisper_sha256": "02d3bb2596d839fb9bc78f30df95929571c6cc22ac887ff50ca133891364cd49",
+  "records": [
+    {
+      "corpus": "jfk",
+      "cue_range": null,
+      "question": "Which group does the speaker address as his fellows? Answer in one word.",
+      "accepted": [
+        "Americans"
+      ],
+      "stop_reason": "TOKEN_BUDGET",
+      "cycle_period": 0,
+      "exact_match": false,
+      "output_bytes": 17,
+      "exit": 0,
+      "prompt_sha256": "34e20640ea505228ceaf0706062469e0b38ddd657e19fae3d4e3bbc1c8db1a7e",
+      "answer_sha256": "2daedbe66fcc7cc32ab00a31c36fcf07ac002af6385e994315db925c6a18f911"
+    },
+    {
+      "corpus": "jfk",
+      "cue_range": null,
+      "question": "For what entity does the speaker ask the listener to act? Answer in one word.",
+      "accepted": [
+        "country"
+      ],
+      "stop_reason": "ENTROPY_FLOOR",
+      "cycle_period": 0,
+      "exact_match": false,
+      "output_bytes": 8,
+      "exit": 20,
+      "prompt_sha256": "3842ac4d2b9baf181db36b8bc0d902be860a3501fc3ccd185c7686cb83315fe9",
+      "answer_sha256": "fcb84c01305a8ca428fe290909b885bf45dacfb7cda44d4bade9991bdf0b26be"
+    },
+    {
+      "corpus": "jfk",
+      "cue_range": null,
+      "question": "Which verb describes the action the listener can take? Use the English verb from the speech.",
+      "accepted": [
+        "do"
+      ],
+      "stop_reason": "ENTROPY_FLOOR",
+      "cycle_period": 0,
+      "exact_match": false,
+      "output_bytes": 8,
+      "exit": 20,
+      "prompt_sha256": "593def22b4c328dbe045b133c17bb4d2c0d5d84ce8c3ec103ba0ab7a2278d3db",
+      "answer_sha256": "9d1200c352226c194ba3fba045a64fd87c6e9436ff182e3f930eabb33afc9d78"
+    },
+    {
+      "corpus": "track",
+      "cue_range": [
+        1,
+        7
+      ],
+      "question": "وش الأداة اللي يطلب من المستمع يفتحها في المقدمة؟ جاوب باسم الأداة فقط.",
+      "accepted": [
+        "terminal",
+        "الترمينال",
+        "الطرفية",
+        "ترمينال"
+      ],
+      "stop_reason": "EOS",
+      "cycle_period": 0,
+      "exact_match": false,
+      "output_bytes": 3,
+      "exit": 0,
+      "prompt_sha256": "b11d4f0aa75f850069cf5df176f14df48bd3b9c2f61017cd50f0b573787c807a",
+      "answer_sha256": "34218fd88a1607bfffd9bb1475c5094b1bc460c5119802d71f63b653745c1302"
+    },
+    {
+      "corpus": "track",
+      "cue_range": [
+        1,
+        7
+      ],
+      "question": "وش جهاز تسجيل الصوت المذكور في المقدمة؟ جاوب باسم الجهاز فقط.",
+      "accepted": [
+        "mic",
+        "مايك",
+        "المايك",
+        "ميكروفون",
+        "الميكروفون"
+      ],
+      "stop_reason": "TOKEN_BUDGET",
+      "cycle_period": 0,
+      "exact_match": false,
+      "output_bytes": 13,
+      "exit": 0,
+      "prompt_sha256": "ed44182fff73d7989d7848c452a95ef28ee3730d63608e74062d1198bb9fca99",
+      "answer_sha256": "aaecee8776ee84f0c36975737eb974694397fbd682b7f5c6aff3321a0a66df53"
+    },
+    {
+      "corpus": "track",
+      "cue_range": [
+        50,
+        55
+      ],
+      "question": "وش أداة إدارة الإصدارات المذكورة في الخاتمة؟ جاوب باسم الأداة فقط.",
+      "accepted": [
+        "git",
+        "جيت",
+        "غيت",
+        "قت"
+      ],
+      "stop_reason": "EOS",
+      "cycle_period": 0,
+      "exact_match": false,
+      "output_bytes": 3,
+      "exit": 0,
+      "prompt_sha256": "d5f443fd429ff8a1f35816dc8443378fabfa19ff4eb87d4759478688b0bb7440",
+      "answer_sha256": "878f52cbaebb47488c7812e15445acc9451e6a5ad01d4e32999e640eb10f779e"
+    },
+    {
+      "corpus": "jfk",
+      "cue_range": null,
+      "question": "Which one-word negative does the speaker use after the first imperative?",
+      "accepted": [
+        "not"
+      ],
+      "stop_reason": "ENTROPY_FLOOR",
+      "cycle_period": 0,
+      "exact_match": false,
+      "output_bytes": 4,
+      "exit": 20,
+      "prompt_sha256": "2a50e8e3d86683bf1692a91f8fe79f5bb6123b24f0c7a52cecf9ad58d7500dd7",
+      "answer_sha256": "eece8142b63d220eccae74d72707bf78ab4cd191055e37c870ce841b0b26294a"
+    },
+    {
+      "corpus": "jfk",
+      "cue_range": null,
+      "question": "Which modal verb expresses ability in the question?",
+      "accepted": [
+        "can"
+      ],
+      "stop_reason": "ENTROPY_FLOOR",
+      "cycle_period": 0,
+      "exact_match": false,
+      "output_bytes": 3,
+      "exit": 20,
+      "prompt_sha256": "75b96e62461c290e46fb3c74c70b83a19a1d4ca3f353d7a8d8c2c5c574314d62",
+      "answer_sha256": "f44e7de33877506904234efeb3d2f357b39c4505c8e598b6ceb144c1b9af13e2"
+    },
+    {
+      "corpus": "jfk",
+      "cue_range": null,
+      "question": "Which second-person subject pronoun does the speaker use?",
+      "accepted": [
+        "you"
+      ],
+      "stop_reason": "TOKEN_BUDGET",
+      "cycle_period": 0,
+      "exact_match": false,
+      "output_bytes": 14,
+      "exit": 0,
+      "prompt_sha256": "87907dddea4d4d1a2f3101bb083d97c801c706ce9e69e3c98cf0fdb07e6f5edb",
+      "answer_sha256": "8e35b165499daf35de9823e4d3feb56382f8dbc7224bf7fdc67ca9e9111c80cf"
+    }
+  ]
+}
