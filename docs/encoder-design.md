@@ -52,6 +52,8 @@ The input is mono PCM16 WAVE. The C11 reader resamples to 16 kHz, computes one c
 
 To use recognized speech as the prompt for the native text decoder, save the transcript and pass its exact bytes through the existing tokenizer and context checks. An empty transcript stops the command chain. Long transcripts can reach the selected text model's context limit even when audio recognition succeeds.
 
+For a model trained on a different feature grid, the C11 API exposes left-aligned frames with selectable window length, hop and end padding through `niyah_audio_frame_count` and `niyah_audio_frame_extract`. Use `niyah_audio_cmvn` on mel-major features for models trained with per-utterance mean and variance normalization. Pass the real frame count to exclude padding and the training-set band statistics for short or nearly constant inputs. Whisper transcription uses its own trained grid and log scaling.
+
 ```sh
 build/asr/niyah transcribe --audio speech.wav --model "$WHISPER_GGML_MODEL" > speech.txt &&
   build/asr/niyah run --prompt-file speech.txt --tokenizer "$NIYAH_TOKENIZER" \
