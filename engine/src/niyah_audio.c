@@ -235,3 +235,132 @@ float *niyah_hann_window(size_t size)
     for (size_t i = 0; i < size; ++i) window[i] = (float)(0.5 * (1.0 - cos(step * (double)i)));
     return window;
 }
+
+typedef struct { double re, im; } Complex64;
+
+typedef struct {
+    size_t length, convolution;
+    Complex64 *chirp, *kernel, *work;
+} BluesteinPlan;
+
+static Complex64 product(Complex64 a, Complex64 b)
+{
+    Complex64 z = {a.re*b.re - a.im*b.im, a.re*b.im + a.im*b.re};
+    return z;
+}
+
+static NiyahStatus radix2(Complex64 *a, size_t n, int inverse)
+{
+    if (!a || !n || (n & (n-1)) || n > SIZE_MAX / sizeof(*a)) return NIYAH_ERR_INVALID_ARGUMENT;
+    for (size_t i = 1, j = 0; i < n; ++i) {
+        size_t bit = n >> 1;
+        while (j & bit) { j ^= bit; bit >>= 1; }
+        j ^= bit;
+        if (i < j) { Complex64 swap = a[i]; a[i] = a[j]; a[j] = swap; }
+    }
+    for (size_t span = 2; span <= n; span *= 2) {
+        double angle = (inverse ? 2.0 : -2.0) * acos(-1.0) / (double)span;
+        Complex64 root = {cos(angle), sin(angle)};
+        for (size_t base = 0; base < n; base += span) {
+            Complex64 w = {1, 0};
+            for (size_t j = 0; j < span/2; ++j) {
+                size_t lo = base+j, hi = lo+span/2;
+                Complex64 u = a[lo], v = product(a[hi], w);
+                a[lo].re = u.re+v.re; a[lo].im = u.im+v.im;
+                a[hi].re = u.re-v.re; a[hi].im = u.im-v.im;
+                w = product(w, root);
+            }
+        }
+        if (span == n) break;
+    }
+    if (inverse) {
+        for (size_t i = 0; i < n; ++i) { a[i].re /= (double)n; a[i].im /= (double)n; }
+    }
+    return NIYAH_OK;
+}
+
+static void fft_release(BluesteinPlan *plan)
+{
+    if (!plan) return;
+    free(plan->work);
+    free(plan->kernel);
+    free(plan->chirp);
+    memset(plan, 0, sizeof(*plan));
+}
+
+static NiyahStatus fft_prepare(BluesteinPlan *plan, size_t n)
+{
+    size_t m = 1, phase = 0;
+    NiyahStatus status = NIYAH_ERR_OUT_OF_MEMORY;
+    if (!plan || !n) return NIYAH_ERR_INVALID_ARGUMENT;
+    if (n > SIZE_MAX / sizeof(Complex64) || n > SIZE_MAX / 2U) return NIYAH_ERR_OVERFLOW;
+    const size_t period = 2*n;
+    while (m < period-1) {
+        if (m > SIZE_MAX/2) return NIYAH_ERR_OVERFLOW;
+        m *= 2;
+    }
+    if (m > SIZE_MAX / sizeof(Complex64)) return NIYAH_ERR_OVERFLOW;
+    plan->length = n;
+    plan->convolution = m;
+    plan->chirp = malloc(n * sizeof(*plan->chirp));
+    plan->kernel = calloc(m, sizeof(*plan->kernel));
+    plan->work = malloc(m * sizeof(*plan->work));
+    if (!plan->chirp || !plan->kernel || !plan->work) goto fail;
+    for (size_t i = 0; i < n; ++i) {
+        /* Reduce i² modulo 2N by adding successive odd integers without overflow. */
+        double angle = acos(-1.0) * ((double)phase / (double)n);
+        Complex64 c = {cos(angle), -sin(angle)}, conjugate = {c.re, -c.im};
+        plan->chirp[i] = c;
+        plan->kernel[i] = conjugate;
+        if (i) plan->kernel[m-i] = conjugate;
+        size_t step = 2*i+1;
+        phase = phase >= period-step ? phase-(period-step) : phase+step;
+    }
+    status = radix2(plan->kernel, m, 0);
+    if (status == NIYAH_OK) return status;
+fail:
+    fft_release(plan);
+    return status;
+}
+
+static NiyahStatus fft_apply(BluesteinPlan *plan, const float *input, complex_float *out)
+{
+    if (!plan || !input || !out || !plan->work || !plan->kernel || !plan->chirp)
+        return NIYAH_ERR_INVALID_ARGUMENT;
+    size_t n = plan->length, m = plan->convolution;
+    memset(plan->work, 0, m * sizeof(*plan->work));
+    for (size_t i = 0; i < n; ++i) {
+        if (!isfinite(input[i])) return NIYAH_ERR_INVALID_ARGUMENT;
+        plan->work[i].re = input[i] * plan->chirp[i].re;
+        plan->work[i].im = input[i] * plan->chirp[i].im;
+    }
+    NiyahStatus status = radix2(plan->work, m, 0);
+    if (status != NIYAH_OK) return status;
+    for (size_t i = 0; i < m; ++i) plan->work[i] = product(plan->work[i], plan->kernel[i]);
+    status = radix2(plan->work, m, 1);
+    if (status != NIYAH_OK) return status;
+    for (size_t i = 0; i < n; ++i) {
+        Complex64 bin = product(plan->work[i], plan->chirp[i]);
+        if (!isfinite(bin.re) || !isfinite(bin.im) || fabs(bin.re) > FLT_MAX || fabs(bin.im) > FLT_MAX)
+            return NIYAH_ERR_OVERFLOW;
+        out[i].real = (float)bin.re;
+        out[i].imag = (float)bin.im;
+    }
+    return NIYAH_OK;
+}
+
+complex_float *niyah_fft_bluestein(const float *input, size_t nfft)
+{
+    BluesteinPlan plan = {0};
+    complex_float *out = NULL;
+    if (!input || !nfft || nfft > SIZE_MAX / sizeof(*out)) return NULL;
+    if (fft_prepare(&plan, nfft) != NIYAH_OK) return NULL;
+    out = malloc(nfft * sizeof(*out));
+    if (!out || fft_apply(&plan, input, out) != NIYAH_OK) goto fail;
+    fft_release(&plan);
+    return out;
+fail:
+    free(out);
+    fft_release(&plan);
+    return NULL;
+}

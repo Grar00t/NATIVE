@@ -51,6 +51,12 @@ float *niyah_resample_linear(const float *src, uint32_t src_rate,
  * A WAVE handle already owns the 400-sample window for the training grid. */
 float *niyah_hann_window(size_t size);
 
+typedef struct niyah_complex_float { float real, imag; } complex_float;
+
+/* Unnormalized forward DFT in frequency order. Returns nfft complex bins
+ * for nfft finite real samples. Caller frees the result. */
+complex_float *niyah_fft_bluestein(const float *input, size_t nfft);
+
 #ifdef __cplusplus
 }
 #endif
