@@ -175,3 +175,50 @@ void niyah_wave_close(niyah_wave_t *wave)
     if (wave->stream) fclose(wave->stream);
     free(wave);
 }
+
+NiyahStatus niyah_resample_count(size_t n_samples, uint32_t src_rate,
+                                 uint32_t dst_rate, size_t *out_count)
+{
+    if (!out_count) return NIYAH_ERR_INVALID_ARGUMENT;
+    *out_count = 0;
+    if (!n_samples || !src_rate || !dst_rate) return NIYAH_ERR_INVALID_ARGUMENT;
+    if (n_samples > SIZE_MAX / sizeof(float) || n_samples / src_rate > SIZE_MAX / dst_rate)
+        return NIYAH_ERR_OVERFLOW;
+    size_t whole = (n_samples / src_rate) * dst_rate;
+    uint64_t tail = (uint64_t)(n_samples % src_rate) * dst_rate;
+    uint64_t extra = tail / src_rate;
+    uint64_t twice = 2 * (tail % src_rate);
+    if (twice > src_rate || (twice == src_rate && ((whole ^ extra) & 1U))) ++extra;
+    if (extra > SIZE_MAX - whole || whole + (size_t)extra > SIZE_MAX / sizeof(float))
+        return NIYAH_ERR_OVERFLOW;
+    *out_count = whole + (size_t)extra;
+    return *out_count ? NIYAH_OK : NIYAH_ERR_INVALID_CONFIG;
+}
+
+float *niyah_resample_linear(const float *src, uint32_t src_rate,
+                             uint32_t dst_rate, size_t n_samples)
+{
+    float *dst = NULL;
+    size_t count;
+    if (!src || niyah_resample_count(n_samples, src_rate, dst_rate, &count) != NIYAH_OK)
+        return NULL;
+    for (size_t i = 0; i < n_samples; ++i) if (!isfinite(src[i])) return NULL;
+    dst = malloc(count * sizeof(*dst));
+    if (!dst) return NULL;
+    if (count == n_samples) {
+        memcpy(dst, src, count * sizeof(*dst));
+        return dst;
+    }
+    const double scale = (double)n_samples / (double)count;
+    for (size_t i = 0; i < count; ++i) {
+        double position = ((double)i + 0.5) * scale - 0.5;
+        if (position <= 0) dst[i] = src[0];
+        else if (position >= (double)(n_samples - 1)) dst[i] = src[n_samples - 1];
+        else {
+            size_t left = (size_t)position;
+            double fraction = position - (double)left;
+            dst[i] = (float)((1.0 - fraction) * src[left] + fraction * src[left+1]);
+        }
+    }
+    return dst;
+}
