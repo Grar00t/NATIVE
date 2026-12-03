@@ -8,6 +8,7 @@ set(CMAKE_C_EXTENSIONS OFF)
 option(NIYAH_BUILD_TESTS "Build Niyah.Engine tests" ON)
 option(NIYAH_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 option(NIYAH_ENABLE_CUDA "Build the optional CUDA backend" OFF)
+option(NIYAH_AUDIO_ENABLED "Build the offline C11 audio front end" ON)
 option(NIYAH_ENABLE_OPENMP "Enable OpenMP CPU kernels" OFF)
 
 if(NIYAH_ENABLE_SANITIZERS)
@@ -105,6 +106,10 @@ add_library(niyah STATIC
     src/niyah_receipt.c
     src/niyah_receipt_chain.c
 )
+
+if(NIYAH_AUDIO_ENABLED)
+    target_sources(niyah PRIVATE src/niyah_audio.c)
+endif()
 
 target_include_directories(niyah
     PUBLIC
@@ -217,6 +222,21 @@ endif()
 
 if(NIYAH_BUILD_TESTS)
     enable_testing()
+
+    if(NIYAH_AUDIO_ENABLED)
+        add_executable(niyah_audio_test tests/test_audio.c)
+        target_link_libraries(niyah_audio_test PRIVATE niyah)
+        target_compile_definitions(niyah_audio_test PRIVATE
+            NIYAH_AUDIO_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/audio")
+        if(MSVC)
+            target_compile_options(niyah_audio_test PRIVATE /W4 /WX)
+        else()
+            target_compile_options(niyah_audio_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+        endif()
+        foreach(audio_case IN ITEMS wave_open)
+            add_test(NAME niyah_audio_${audio_case} COMMAND niyah_audio_test ${audio_case})
+        endforeach()
+    endif()
     add_executable(niyah_arithmetic_test tests/test_arithmetic_gate.c)
     target_link_libraries(niyah_arithmetic_test PRIVATE niyah)
     add_test(NAME niyah_arithmetic_test COMMAND niyah_arithmetic_test)

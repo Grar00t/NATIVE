@@ -1,0 +1,146 @@
+/* SPDX-License-Identifier: MIT */
+#include "niyah/audio.h"
+#include "niyah_publish_internal.h"
+
+#include <float.h>
+#include <limits.h>
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+_Static_assert(CHAR_BIT == 8, "RIFF requires octets");
+_Static_assert(NIYAH_AUDIO_NFFT == NIYAH_AUDIO_WINDOW_SAMPLES, "training window and DFT must match");
+
+static NiyahStatus read_bytes(FILE *stream, void *out, size_t bytes)
+{
+    if (!stream || !out) return NIYAH_ERR_INVALID_ARGUMENT;
+    if (fread(out, 1, bytes, stream) == bytes) return NIYAH_OK;
+    return ferror(stream) ? NIYAH_ERR_IO : NIYAH_ERR_CORRUPT_DATA;
+}
+
+static NiyahStatus read_uint(FILE *stream, unsigned width, uint32_t *out)
+{
+    unsigned char b[4];
+    uint32_t value = 0;
+    if (!stream || !out || width == 0 || width > sizeof(b)) return NIYAH_ERR_INVALID_ARGUMENT;
+    NiyahStatus status = read_bytes(stream, b, width);
+    if (status != NIYAH_OK) return status;
+    for (unsigned i = 0; i < width; ++i) value |= (uint32_t)b[i] << (8U * i);
+    *out = value;
+    return NIYAH_OK;
+}
+
+static NiyahStatus skip_bytes(FILE *stream, uint64_t bytes)
+{
+    if (!stream) return NIYAH_ERR_INVALID_ARGUMENT;
+    if (!bytes) return NIYAH_OK;
+    /* A successful seek can pass EOF. Reading the final byte detects truncation. */
+    --bytes;
+    while (bytes > (uint64_t)LONG_MAX) {
+        if (fseek(stream, LONG_MAX, SEEK_CUR)) return NIYAH_ERR_IO;
+        bytes -= (uint64_t)LONG_MAX;
+    }
+    if (bytes && fseek(stream, (long)bytes, SEEK_CUR)) return NIYAH_ERR_IO;
+    if (fgetc(stream) == EOF) return ferror(stream) ? NIYAH_ERR_IO : NIYAH_ERR_CORRUPT_DATA;
+    return NIYAH_OK;
+}
+
+static NiyahStatus read_format(niyah_wave_t *wave, uint32_t length)
+{
+    const unsigned widths[] = {2, 2, 4, 4, 2, 2};
+    uint32_t fields[6], extra;
+    NiyahStatus status;
+    if (!wave || !wave->stream) return NIYAH_ERR_INVALID_ARGUMENT;
+    if (length < 16 || length == 17) return NIYAH_ERR_CORRUPT_DATA;
+    for (size_t i = 0; i < 6; ++i) {
+        status = read_uint(wave->stream, widths[i], &fields[i]);
+        if (status != NIYAH_OK) return status;
+    }
+    if (fields[0] != 1 || fields[1] != NIYAH_AUDIO_CHANNELS || fields[5] != 16)
+        return NIYAH_ERR_INVALID_CONFIG;
+    if (!fields[2] || fields[2] > UINT32_MAX / 2 || fields[3] != 2U * fields[2] || fields[4] != 2)
+        return NIYAH_ERR_CORRUPT_DATA;
+    wave->sample_rate = fields[2];
+    wave->channels = (uint16_t)fields[1];
+    wave->bits_per_sample = (uint16_t)fields[5];
+    if (length == 16) return NIYAH_OK;
+    status = read_uint(wave->stream, 2, &extra);
+    if (status != NIYAH_OK) return status;
+    if (extra > length - 18U) return NIYAH_ERR_CORRUPT_DATA;
+    return skip_bytes(wave->stream, length - 18U);
+}
+
+static NiyahStatus read_chunks(niyah_wave_t *wave, uint32_t remaining)
+{
+    unsigned char id[4];
+    fpos_t data_pos;
+    int have_fmt = 0, have_data = 0;
+    if (!wave || !wave->stream) return NIYAH_ERR_INVALID_ARGUMENT;
+    while (remaining != 0) {
+        uint32_t length;
+        if (remaining < 8) return NIYAH_ERR_CORRUPT_DATA;
+        NiyahStatus status = read_bytes(wave->stream, id, sizeof(id));
+        if (status == NIYAH_OK) status = read_uint(wave->stream, 4, &length);
+        if (status != NIYAH_OK) return status;
+        uint64_t padded = (uint64_t)length + (length & 1U);
+        if (padded > remaining - 8U) return NIYAH_ERR_CORRUPT_DATA;
+        if (!memcmp(id, "fmt ", 4)) {
+            if (have_fmt) return NIYAH_ERR_CORRUPT_DATA;
+            have_fmt = 1;
+            status = read_format(wave, length);
+            if (status == NIYAH_OK) status = skip_bytes(wave->stream, length & 1U);
+        } else {
+            if (!memcmp(id, "data", 4)) {
+                if (have_data || (length & 1U)) return NIYAH_ERR_CORRUPT_DATA;
+                if (fgetpos(wave->stream, &data_pos)) return NIYAH_ERR_IO;
+                have_data = 1;
+                wave->sample_count = length / 2U;
+            }
+            status = skip_bytes(wave->stream, padded);
+        }
+        if (status != NIYAH_OK) return status;
+        remaining -= 8U + (uint32_t)padded;
+    }
+    if (!have_fmt || !have_data) return NIYAH_ERR_CORRUPT_DATA;
+    if (fsetpos(wave->stream, &data_pos)) return NIYAH_ERR_IO;
+    wave->remaining = wave->sample_count;
+    wave->duration_seconds = (double)wave->sample_count / wave->sample_rate;
+    return NIYAH_OK;
+}
+
+NiyahStatus niyah_wave_open_ex(const char *path, niyah_wave_t **out)
+{
+    char id[4];
+    uint32_t length;
+    niyah_wave_t *wave = NULL;
+    NiyahStatus status = NIYAH_ERR_INVALID_ARGUMENT;
+    if (!out) return status;
+    *out = NULL;
+    if (!path || !*path) return status;
+    wave = calloc(1, sizeof(*wave));
+    if (!wave) return NIYAH_ERR_OUT_OF_MEMORY;
+    wave->stream = niyah_file_open(path, "rb");
+    if (!wave->stream) { status = NIYAH_ERR_IO; goto fail; }
+    status = read_bytes(wave->stream, id, sizeof(id));
+    if (status != NIYAH_OK) goto fail;
+    if (memcmp(id, "RIFF", 4)) { status = NIYAH_ERR_CORRUPT_DATA; goto fail; }
+    status = read_uint(wave->stream, 4, &length);
+    if (status == NIYAH_OK) status = read_bytes(wave->stream, id, sizeof(id));
+    if (status != NIYAH_OK) goto fail;
+    if (length < 4 || memcmp(id, "WAVE", 4)) { status = NIYAH_ERR_CORRUPT_DATA; goto fail; }
+    status = read_chunks(wave, length - 4U);
+    if (status != NIYAH_OK) goto fail;
+    *out = wave;
+    return NIYAH_OK;
+fail:
+    if (wave->stream) fclose(wave->stream);
+    free(wave);
+    return status;
+}
+
+niyah_wave_t *niyah_wave_open(const char *path)
+{
+    niyah_wave_t *wave = NULL;
+    if (path) (void)niyah_wave_open_ex(path, &wave);
+    return wave;
+}
