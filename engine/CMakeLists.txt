@@ -108,7 +108,7 @@ add_library(niyah STATIC
 )
 
 if(NIYAH_AUDIO_ENABLED)
-    target_sources(niyah PRIVATE src/niyah_audio.c)
+    target_sources(niyah PRIVATE src/niyah_audio.c src/niyah_encoder_stub.c)
 endif()
 
 target_include_directories(niyah
@@ -224,6 +224,11 @@ if(NIYAH_BUILD_TESTS)
     enable_testing()
 
     if(NIYAH_AUDIO_ENABLED)
+        add_executable(niyah_encoder_test tests/test_encoder_stub.c)
+        target_link_libraries(niyah_encoder_test PRIVATE niyah)
+        foreach(encoder_case IN ITEMS shapes bounds lifecycle)
+            add_test(NAME niyah_encoder_${encoder_case} COMMAND niyah_encoder_test ${encoder_case})
+        endforeach()
         add_executable(niyah_audio_test tests/test_audio.c)
         target_link_libraries(niyah_audio_test PRIVATE niyah)
         target_compile_definitions(niyah_audio_test PRIVATE
