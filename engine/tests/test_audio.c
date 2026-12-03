@@ -150,6 +150,59 @@ fail:
     return status;
 }
 
+static int dft_agrees(const float *input, size_t n)
+{
+    complex_float *out = NULL;
+    int status = EXIT_FAILURE;
+    REQUIRE(input && n > 0);
+    out = niyah_fft_bluestein(input, n);
+    REQUIRE(out);
+    for (size_t k = 0; k < n; ++k) {
+        double re = 0, im = 0;
+        for (size_t j = 0; j < n; ++j) {
+            double angle = -2.0 * acos(-1.0) * (double)k * (double)j / (double)n;
+            re += input[j] * cos(angle);
+            im += input[j] * sin(angle);
+        }
+        REQUIRE(fabs(re - out[k].real) < 2e-6 + 1e-6*fabs(re));
+        REQUIRE(fabs(im - out[k].imag) < 2e-6 + 1e-6*fabs(im));
+    }
+    status = EXIT_SUCCESS;
+fail:
+    free(out);
+    return status;
+}
+
+static int test_fft(void)
+{
+    const size_t sizes[] = {1, 2, 3, 7, 16, 31, 399, 400, 401};
+    float samples[401];
+    niyah_wave_t *wave = NULL;
+    complex_float *bins = NULL;
+    int status = EXIT_FAILURE;
+    for (size_t i = 0; i < 401; ++i)
+        samples[i] = (float)((int)((i*73U+17U) % 211U) - 105) / 105.0f;
+    REQUIRE(!niyah_fft_bluestein(NULL, 400) && !niyah_fft_bluestein(samples, 0));
+    REQUIRE(!niyah_fft_bluestein(samples, SIZE_MAX));
+    for (size_t i = 0; i < sizeof(sizes)/sizeof(sizes[0]); ++i)
+        REQUIRE(dft_agrees(samples, sizes[i]) == EXIT_SUCCESS);
+    wave = niyah_wave_open(FIXTURE("sine_440hz.wav"));
+    REQUIRE(wave && niyah_wave_read(wave, samples, 400) == 400);
+    bins = niyah_fft_bluestein(samples, 400);
+    REQUIRE(bins && dft_agrees(samples, 400) == EXIT_SUCCESS);
+    size_t peak = 0;
+    for (size_t i = 1; i < 201; ++i)
+        if (hypot(bins[i].real, bins[i].imag) > hypot(bins[peak].real, bins[peak].imag)) peak = i;
+    REQUIRE(peak == 11 && fabs(bins[11].imag + 200.0*16000.0/32768.0) < 0.002);
+    samples[3] = NAN;
+    REQUIRE(!niyah_fft_bluestein(samples, 400));
+    status = EXIT_SUCCESS;
+fail:
+    niyah_wave_close(wave);
+    free(bins);
+    return status;
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2 || !argv || !argv[1]) return EXIT_FAILURE;
@@ -157,6 +210,7 @@ int main(int argc, char **argv)
     if (!strcmp(argv[1], "wave_close")) return test_wave_close();
     if (!strcmp(argv[1], "resample")) return test_resample();
     if (!strcmp(argv[1], "hann")) return test_hann();
+    if (!strcmp(argv[1], "fft")) return test_fft();
     if (!strcmp(argv[1], "wave_open")) return test_wave_open();
     return EXIT_FAILURE;
 }
