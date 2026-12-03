@@ -272,6 +272,33 @@ fail:
     return status;
 }
 
+static int test_log_normalize(void)
+{
+    float input[] = {100.0f,1.0f,1e-20f,0.0f,1e-2f,1e-5f};
+    const float expected[] = {1.5f,1.0f,-0.5f,-0.5f,0.5f,-0.25f};
+    float *features = NULL;
+    int status = EXIT_FAILURE;
+    features = niyah_log_normalize(input, 2, 3);
+    REQUIRE(features && features != input);
+    for (size_t i = 0; i < 6; ++i) REQUIRE(fabs(features[i]-expected[i]) < 1e-7);
+    REQUIRE(input[0] == 100.0f && input[3] == 0.0f);
+    free(features);
+    memset(input, 0, sizeof(input));
+    features = niyah_log_normalize(input, 3, 2);
+    REQUIRE(features);
+    for (size_t i = 0; i < 6; ++i) REQUIRE(features[i] == -1.5f);
+    input[5] = INFINITY;
+    REQUIRE(!niyah_log_normalize(input, 3, 2));
+    input[5] = -1.0f;
+    REQUIRE(!niyah_log_normalize(input, 3, 2));
+    REQUIRE(!niyah_log_normalize(NULL, 1, 1) && !niyah_log_normalize(input, 1, 0));
+    REQUIRE(!niyah_log_normalize(input, SIZE_MAX, 2));
+    status = EXIT_SUCCESS;
+fail:
+    free(features);
+    return status;
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2 || !argv || !argv[1]) return EXIT_FAILURE;
@@ -282,6 +309,7 @@ int main(int argc, char **argv)
     if (!strcmp(argv[1], "fft")) return test_fft();
     if (!strcmp(argv[1], "power")) return test_power();
     if (!strcmp(argv[1], "mel")) return test_mel();
+    if (!strcmp(argv[1], "log_normalize")) return test_log_normalize();
     if (!strcmp(argv[1], "wave_open")) return test_wave_open();
     return EXIT_FAILURE;
 }

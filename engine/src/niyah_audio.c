@@ -501,3 +501,33 @@ fail:
     mel_release(&bank);
     return NULL;
 }
+
+static NiyahStatus normalize_powers(const float *power, float *out, size_t count)
+{
+    double peak = -INFINITY;
+    if (!power || !out || !count) return NIYAH_ERR_INVALID_ARGUMENT;
+    if (count > SIZE_MAX/sizeof(*out)) return NIYAH_ERR_OVERFLOW;
+    for (size_t i = 0; i < count; ++i) {
+        if (!isfinite(power[i]) || power[i] < 0.0f) return NIYAH_ERR_INVALID_ARGUMENT;
+        if ((double)power[i] > peak) peak = power[i];
+    }
+    /* The largest power gives the same log peak without rounding each bin twice. */
+    double cut = log10(fmax(peak, NIYAH_AUDIO_LOG_FLOOR)) - 8.0;
+    for (size_t i = 0; i < count; ++i) {
+        double value = log10(fmax((double)power[i], NIYAH_AUDIO_LOG_FLOOR));
+        out[i] = (float)((fmax(value, cut)+4.0)/4.0);
+    }
+    return NIYAH_OK;
+}
+
+float *niyah_log_normalize(const float *mel_spec, size_t n_frames, size_t n_bins)
+{
+    float *out;
+    if (!mel_spec || !n_frames || !n_bins || n_frames > SIZE_MAX/sizeof(*out)/n_bins) return NULL;
+    const size_t count = n_frames*n_bins;
+    out = malloc(count*sizeof(*out));
+    if (!out) return NULL;
+    if (normalize_powers(mel_spec, out, count) == NIYAH_OK) return out;
+    free(out);
+    return NULL;
+}

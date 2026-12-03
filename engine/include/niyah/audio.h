@@ -69,6 +69,11 @@ void niyah_power_spectrum(const complex_float *fft_out, size_t nfft, float *mag_
 float *niyah_mel_filterbank(const float *mag_sq, size_t nfft, uint32_t sample_rate,
                            double fmin, double fmax, size_t n_mels);
 
+/* Applies the training floor, base-10 log, utterance-wide eight-decade clip
+ * and affine scaling to n_frames*n_bins elements, preserving their layout.
+ * The caller owns the result. Power must be nonnegative and finite. */
+float *niyah_log_normalize(const float *mel_spec, size_t n_frames, size_t n_bins);
+
 #ifdef __cplusplus
 }
 #endif
