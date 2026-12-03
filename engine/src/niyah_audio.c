@@ -130,6 +130,8 @@ NiyahStatus niyah_wave_open_ex(const char *path, niyah_wave_t **out)
     if (length < 4 || memcmp(id, "WAVE", 4)) { status = NIYAH_ERR_CORRUPT_DATA; goto fail; }
     status = read_chunks(wave, length - 4U);
     if (status != NIYAH_OK) goto fail;
+    wave->hann_window = niyah_hann_window(NIYAH_AUDIO_WINDOW_SAMPLES);
+    if (!wave->hann_window) { status = NIYAH_ERR_OUT_OF_MEMORY; goto fail; }
     *out = wave;
     return NIYAH_OK;
 fail:
@@ -173,6 +175,7 @@ void niyah_wave_close(niyah_wave_t *wave)
 {
     if (!wave) return;
     if (wave->stream) fclose(wave->stream);
+    free(wave->hann_window);
     free(wave);
 }
 
@@ -221,4 +224,14 @@ float *niyah_resample_linear(const float *src, uint32_t src_rate,
         }
     }
     return dst;
+}
+
+float *niyah_hann_window(size_t size)
+{
+    if (!size || size > SIZE_MAX / sizeof(float)) return NULL;
+    float *window = malloc(size * sizeof(*window));
+    if (!window) return NULL;
+    const double step = 2.0 * acos(-1.0) / (double)size;
+    for (size_t i = 0; i < size; ++i) window[i] = (float)(0.5 * (1.0 - cos(step * (double)i)));
+    return window;
 }

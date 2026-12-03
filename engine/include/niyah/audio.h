@@ -22,6 +22,7 @@ typedef struct niyah_wave {
     FILE *stream;
     uint32_t remaining;
     int read_failed;
+    float *hann_window; /* Borrowed by callers, owned by this handle. */
 } niyah_wave_t;
 
 /* PCM16 little-endian mono. The extended form distinguishes corrupt input,
@@ -45,6 +46,10 @@ NiyahStatus niyah_resample_count(size_t n_samples, uint32_t src_rate,
                                  uint32_t dst_rate, size_t *out_count);
 float *niyah_resample_linear(const float *src, uint32_t src_rate,
                              uint32_t dst_rate, size_t n_samples);
+
+/* Periodic Hann for an N-point DFT. Caller frees the returned array.
+ * A WAVE handle already owns the 400-sample window for the training grid. */
+float *niyah_hann_window(size_t size);
 
 #ifdef __cplusplus
 }

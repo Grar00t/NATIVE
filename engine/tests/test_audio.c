@@ -126,12 +126,37 @@ fail:
     return status;
 }
 
+static int test_hann(void)
+{
+    float *w = NULL, *unit = NULL;
+    niyah_wave_t *wave = NULL;
+    int status = EXIT_FAILURE;
+    REQUIRE(!niyah_hann_window(0) && !niyah_hann_window(SIZE_MAX));
+    w = niyah_hann_window(400);
+    unit = niyah_hann_window(1);
+    REQUIRE(w && unit && unit[0] == 0 && w[0] == 0 && w[200] == 1);
+    REQUIRE(w[399] > 0 && fabs(w[399] - w[1]) < 1e-9);
+    REQUIRE(fabs(w[100] - 0.5f) < 1e-7);
+    wave = niyah_wave_open(FIXTURE("silence.wav"));
+    REQUIRE(wave && wave->hann_window && !memcmp(w, wave->hann_window, 400 * sizeof(*w)));
+    const float *cached = wave->hann_window;
+    float sample;
+    REQUIRE(niyah_wave_read(wave, &sample, 1) == 1 && wave->hann_window == cached);
+    status = EXIT_SUCCESS;
+fail:
+    niyah_wave_close(wave);
+    free(unit);
+    free(w);
+    return status;
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2 || !argv || !argv[1]) return EXIT_FAILURE;
     if (!strcmp(argv[1], "wave_read")) return test_wave_read();
     if (!strcmp(argv[1], "wave_close")) return test_wave_close();
     if (!strcmp(argv[1], "resample")) return test_resample();
+    if (!strcmp(argv[1], "hann")) return test_hann();
     if (!strcmp(argv[1], "wave_open")) return test_wave_open();
     return EXIT_FAILURE;
 }
