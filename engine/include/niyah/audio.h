@@ -74,6 +74,13 @@ float *niyah_mel_filterbank(const float *mag_sq, size_t nfft, uint32_t sample_ra
  * The caller owns the result. Power must be nonnegative and finite. */
 float *niyah_log_normalize(const float *mel_spec, size_t n_frames, size_t n_bins);
 
+/* Writes one windowed 400-sample analysis frame. mono contains count samples
+ * at 16 kHz (NULL is allowed for an empty clip). The 30-second waveform is
+ * right-padded or truncated before reflection. Index ranges from 0 to 2999.
+ * Supply 400 window coefficients, e.g. wave->hann_window. */
+NiyahStatus niyah_frame(const float *mono, size_t count, size_t index,
+                        const float *window, float *frame, size_t capacity);
+
 #ifdef __cplusplus
 }
 #endif

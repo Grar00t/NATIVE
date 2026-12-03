@@ -531,3 +531,25 @@ float *niyah_log_normalize(const float *mel_spec, size_t n_frames, size_t n_bins
     free(out);
     return NULL;
 }
+
+NiyahStatus niyah_frame(const float *mono, size_t count, size_t index,
+                        const float *window, float *frame, size_t capacity)
+{
+    if ((!mono && count) || !window || !frame || index >= NIYAH_AUDIO_MAX_FRAMES)
+        return NIYAH_ERR_INVALID_ARGUMENT;
+    if (count > SIZE_MAX/sizeof(*mono)) return NIYAH_ERR_OVERFLOW;
+    if (capacity < NIYAH_AUDIO_WINDOW_SAMPLES) return NIYAH_ERR_BUFFER_TOO_SMALL;
+    const long center = (long)index * NIYAH_AUDIO_HOP_SAMPLES;
+    for (int i = 0; i < NIYAH_AUDIO_WINDOW_SAMPLES; ++i) {
+        long pos = center + i - NIYAH_AUDIO_WINDOW_SAMPLES/2;
+        /* Reflect at the limits of the padded training clip, excluding the edge. */
+        if (pos < 0) pos = -pos;
+        if (pos >= NIYAH_AUDIO_MAX_SAMPLES) pos = 2L*(NIYAH_AUDIO_MAX_SAMPLES-1)-pos;
+        float sample = (size_t)pos < count ? mono[pos] : 0.0f;
+        if (!isfinite(window[i]) || !isfinite(sample)) return NIYAH_ERR_INVALID_ARGUMENT;
+        double value = (double)sample*window[i];
+        if (fabs(value) > FLT_MAX) return NIYAH_ERR_OVERFLOW;
+        frame[i] = (float)value;
+    }
+    return NIYAH_OK;
+}
