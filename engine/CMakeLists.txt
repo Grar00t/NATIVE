@@ -379,6 +379,7 @@ if(NIYAH_BUILD_TESTS)
             NAME niyah_cuda_generation_test
             COMMAND niyah_cuda_generation_test
         )
+        add_test(NAME niyah_cuda_generation_benchmark COMMAND niyah_cuda_generation_bench)
 
         add_executable(niyah_cuda_train_linear_test
             tests/test_cuda_train_linear.c
