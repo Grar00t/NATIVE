@@ -228,6 +228,50 @@ fail:
     return status;
 }
 
+static int test_mel(void)
+{
+    float power[201] = {0}, *bands = NULL;
+    int status = EXIT_FAILURE;
+    const size_t frequencies[] = {1,11,50,199};
+    const size_t first[] = {0,17,70,127};
+    /* Independent columns from the released Whisper mel_128 matrix. */
+    const double left[] = {0.012373986654,0.007814195938,0.010326550342,0.001114280196};
+    const double right[] = {0.030392564833,0.034952357411,0.010409214534,0.0};
+    for (size_t i = 0; i < 4; ++i) {
+        power[frequencies[i]] = 1.0f;
+        bands = niyah_mel_filterbank(power, 400, 16000, 0, 8000, 128);
+        REQUIRE(bands);
+        for (size_t b = 0; b < 128; ++b) {
+            double expected = b == first[i] ? left[i] : (b == first[i]+1 ? right[i] : 0.0);
+            REQUIRE(fabs(bands[b]-expected) < 5e-9);
+        }
+        free(bands);
+        bands = NULL;
+        power[frequencies[i]] = 0.0f;
+    }
+    power[0] = power[200] = 1.0f;
+    bands = niyah_mel_filterbank(power, 400, 16000, 0, 8000, 128);
+    REQUIRE(bands);
+    for (size_t i = 0; i < 128; ++i) REQUIRE(bands[i] == 0.0f);
+    free(bands);
+    bands = NULL;
+    power[3] = 1.0f;
+    bands = niyah_mel_filterbank(power, 16, 2000, 0, 1000, 3);
+    REQUIRE(bands && fabs(bands[0]-0.002) < 1e-9 && fabs(bands[1]-0.002) < 1e-9);
+    REQUIRE(fabs((bands[0]+bands[1])*250.0-1.0) < 1e-7 && bands[2] == 0);
+    power[3] = -1.0f;
+    REQUIRE(!niyah_mel_filterbank(power, 16, 2000, 0, 1000, 3));
+    REQUIRE(!niyah_mel_filterbank(NULL, 400, 16000, 0, 8000, 128));
+    REQUIRE(!niyah_mel_filterbank(power, 400, 16000, 0, 8001, 128));
+    REQUIRE(!niyah_mel_filterbank(power, 400, 16000, NAN, 8000, 128));
+    REQUIRE(!niyah_mel_filterbank(power, SIZE_MAX, 16000, 0, 8000, 128));
+    REQUIRE(!niyah_mel_filterbank(power, 400, 16000, 0, 8000, SIZE_MAX));
+    status = EXIT_SUCCESS;
+fail:
+    free(bands);
+    return status;
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2 || !argv || !argv[1]) return EXIT_FAILURE;
@@ -237,6 +281,7 @@ int main(int argc, char **argv)
     if (!strcmp(argv[1], "hann")) return test_hann();
     if (!strcmp(argv[1], "fft")) return test_fft();
     if (!strcmp(argv[1], "power")) return test_power();
+    if (!strcmp(argv[1], "mel")) return test_mel();
     if (!strcmp(argv[1], "wave_open")) return test_wave_open();
     return EXIT_FAILURE;
 }

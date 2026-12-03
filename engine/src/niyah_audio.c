@@ -390,3 +390,114 @@ void niyah_power_spectrum(const complex_float *fft_out, size_t nfft, float *mag_
     NiyahStatus status = niyah_power_spectrum_checked(fft_out, nfft, mag_sq, nfft/2 + 1);
     if (status != NIYAH_OK) errno = status == NIYAH_ERR_OVERFLOW ? ERANGE : EDOM;
 }
+
+typedef struct { size_t begin, end; } MelSpan;
+typedef struct { size_t bins, bands; float *weights; MelSpan *span; } MelBank;
+
+static double hz_to_slaney(double hz)
+{
+    return hz < 1000.0 ? 3.0*hz/200.0 : 15.0 + 27.0*log(hz/1000.0)/log(6.4);
+}
+
+static double slaney_to_hz(double mel)
+{
+    return mel < 15.0 ? 200.0*mel/3.0 : 1000.0*exp((mel-15.0)*log(6.4)/27.0);
+}
+
+static void mel_release(MelBank *bank)
+{
+    if (!bank) return;
+    free(bank->span);
+    free(bank->weights);
+    *bank = (MelBank){0};
+}
+
+static NiyahStatus mel_row(MelBank *bank, size_t band, const double *edge,
+                           size_t nfft, uint32_t rate)
+{
+    if (!bank || !bank->span || !bank->weights || !edge || !nfft || !rate || band >= bank->bands)
+        return NIYAH_ERR_INVALID_ARGUMENT;
+    double lo = edge[0], mid = edge[1], hi = edge[2];
+    if (!(lo < mid && mid < hi)) return NIYAH_ERR_INVALID_CONFIG;
+    MelSpan span = {bank->bins, bank->bins};
+    float *row = bank->weights + band*bank->bins;
+    for (size_t k = 0; k < bank->bins; ++k) {
+        double hz = (double)k * (double)rate / (double)nfft;
+        if (hz <= lo || hz >= hi) continue;
+        double triangle = fmin((hz-lo)/(mid-lo), (hi-hz)/(hi-mid));
+        double value = 2.0*triangle/(hi-lo);
+        if (!isfinite(value) || value > FLT_MAX) return NIYAH_ERR_OVERFLOW;
+        row[k] = (float)value;
+        if (span.begin == bank->bins) span.begin = k;
+        span.end = k+1;
+    }
+    bank->span[band] = span;
+    return NIYAH_OK;
+}
+
+static NiyahStatus mel_prepare(MelBank *bank, size_t nfft, uint32_t rate,
+                               double low, double high, size_t bands)
+{
+    double *edge = NULL;
+    NiyahStatus status = NIYAH_ERR_OUT_OF_MEMORY;
+    if (!bank || nfft < 2 || !rate || !bands || !isfinite(low) || !isfinite(high) ||
+        low < 0.0 || !(low < high) || high > 0.5*rate) return NIYAH_ERR_INVALID_ARGUMENT;
+    const size_t bins = nfft/2+1;
+    if (bands > (SIZE_MAX / sizeof(*edge)) - 2 || bands > SIZE_MAX / sizeof(*bank->span) ||
+        bins > SIZE_MAX / sizeof(*bank->weights) / bands) return NIYAH_ERR_OVERFLOW;
+    edge = malloc((bands+2) * sizeof(*edge));
+    bank->span = malloc(bands * sizeof(*bank->span));
+    bank->weights = calloc(bands*bins, sizeof(*bank->weights));
+    if (!edge || !bank->span || !bank->weights) goto fail;
+    bank->bands = bands;
+    bank->bins = bins;
+    double start = hz_to_slaney(low), step = (hz_to_slaney(high)-start)/(double)(bands+1);
+    edge[0] = low;
+    edge[bands+1] = high;
+    for (size_t i = 1; i <= bands; ++i) edge[i] = slaney_to_hz(start+(double)i*step);
+    for (size_t b = 0; b < bands; ++b) {
+        status = mel_row(bank, b, edge+b, nfft, rate);
+        if (status != NIYAH_OK) goto fail;
+    }
+    free(edge);
+    return NIYAH_OK;
+fail:
+    free(edge);
+    mel_release(bank);
+    return status;
+}
+
+static NiyahStatus mel_apply(const MelBank *bank, const float *power, float *out, size_t stride)
+{
+    if (!bank || !power || !out || !stride || !bank->span || !bank->weights || !bank->bands)
+        return NIYAH_ERR_INVALID_ARGUMENT;
+    if (bank->bands-1 > (SIZE_MAX/sizeof(*out)-1)/stride) return NIYAH_ERR_OVERFLOW;
+    for (size_t k = 0; k < bank->bins; ++k)
+        if (!isfinite(power[k]) || power[k] < 0.0f) return NIYAH_ERR_INVALID_ARGUMENT;
+    for (size_t b = 0; b < bank->bands; ++b) {
+        const float *row = bank->weights + b*bank->bins;
+        MelSpan span = bank->span[b];
+        double sum = 0.0;
+        for (size_t k = span.begin; k < span.end; ++k) sum += (double)power[k]*row[k];
+        if (sum > FLT_MAX) return NIYAH_ERR_OVERFLOW;
+        out[b*stride] = (float)sum;
+    }
+    return NIYAH_OK;
+}
+
+float *niyah_mel_filterbank(const float *mag_sq, size_t nfft, uint32_t sample_rate,
+                           double fmin, double fmax, size_t n_mels)
+{
+    MelBank bank = {0};
+    float *out = NULL;
+    if (!mag_sq || !n_mels || n_mels > SIZE_MAX/sizeof(*out)) return NULL;
+    if (mel_prepare(&bank, nfft, sample_rate, fmin, fmax, n_mels) != NIYAH_OK) return NULL;
+    out = malloc(n_mels*sizeof(*out));
+    if (!out || mel_apply(&bank, mag_sq, out, 1) != NIYAH_OK) goto fail;
+    mel_release(&bank);
+    return out;
+fail:
+    free(out);
+    mel_release(&bank);
+    return NULL;
+}

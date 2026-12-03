@@ -63,6 +63,12 @@ NiyahStatus niyah_power_spectrum_checked(const complex_float *fft_out, size_t nf
                                          float *mag_sq, size_t capacity);
 void niyah_power_spectrum(const complex_float *fft_out, size_t nfft, float *mag_sq);
 
+/* Returns n_mels caller-owned band powers for floor(nfft/2)+1 power bins.
+ * The checkpoint uses Slaney's piecewise frequency scale and unit-area filters.
+ * fmin and fmax are in Hz and must lie inside [0, sample_rate/2]. */
+float *niyah_mel_filterbank(const float *mag_sq, size_t nfft, uint32_t sample_rate,
+                           double fmin, double fmax, size_t n_mels);
+
 #ifdef __cplusplus
 }
 #endif
