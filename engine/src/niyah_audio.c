@@ -133,8 +133,7 @@ NiyahStatus niyah_wave_open_ex(const char *path, niyah_wave_t **out)
     *out = wave;
     return NIYAH_OK;
 fail:
-    if (wave->stream) fclose(wave->stream);
-    free(wave);
+    niyah_wave_close(wave);
     return status;
 }
 
@@ -168,4 +167,11 @@ int niyah_wave_read(niyah_wave_t *wave, float *buf, size_t count)
     }
     wave->remaining -= (uint32_t)done;
     return (int)done;
+}
+
+void niyah_wave_close(niyah_wave_t *wave)
+{
+    if (!wave) return;
+    if (wave->stream) fclose(wave->stream);
+    free(wave);
 }

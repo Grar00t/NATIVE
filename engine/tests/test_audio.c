@@ -32,7 +32,7 @@ static int test_wave_open(void)
     REQUIRE(fabs(wave->duration_seconds - 1.0) < 1e-12);
     status = EXIT_SUCCESS;
 fail:
-    if (wave) { fclose(wave->stream); free(wave); }
+    niyah_wave_close(wave);
     return status;
 }
 
@@ -57,7 +57,30 @@ static int test_wave_read(void)
     REQUIRE(got == 0 && total == 16000 && niyah_wave_read(wave, buf, 1) == 0);
     status = EXIT_SUCCESS;
 fail:
-    if (wave) { fclose(wave->stream); free(wave); }
+    niyah_wave_close(wave);
+    return status;
+}
+
+static int test_wave_close(void)
+{
+    niyah_wave_t *a = NULL, *b = NULL;
+    float x[2], y[2];
+    int status = EXIT_FAILURE;
+    niyah_wave_close(NULL);
+    b = niyah_wave_open(FIXTURE("sine_440hz.wav"));
+    REQUIRE(b && niyah_wave_read(b, x, 1) == 1);
+    for (unsigned i = 0; i < 64; ++i) {
+        a = niyah_wave_open(FIXTURE("sine_440hz.wav"));
+        REQUIRE(a && niyah_wave_read(a, y, 2) == 2 && x[0] == y[0]);
+        niyah_wave_close(a);
+        a = NULL;
+        REQUIRE(niyah_wave_open_ex(FIXTURE("truncated.wav"), &a) == NIYAH_ERR_CORRUPT_DATA && !a);
+    }
+    REQUIRE(niyah_wave_read(b, x, 1) == 1 && x[0] == y[1]);
+    status = EXIT_SUCCESS;
+fail:
+    niyah_wave_close(a);
+    niyah_wave_close(b);
     return status;
 }
 
@@ -65,6 +88,7 @@ int main(int argc, char **argv)
 {
     if (argc != 2 || !argv || !argv[1]) return EXIT_FAILURE;
     if (!strcmp(argv[1], "wave_read")) return test_wave_read();
+    if (!strcmp(argv[1], "wave_close")) return test_wave_close();
     if (!strcmp(argv[1], "wave_open")) return test_wave_open();
     return EXIT_FAILURE;
 }

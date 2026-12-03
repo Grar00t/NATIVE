@@ -35,6 +35,9 @@ enum { NIYAH_AUDIO_READ_ERROR = -1 };
  * error. At most INT_MAX samples may be requested by one call. */
 int niyah_wave_read(niyah_wave_t *wave, float *buf, size_t count);
 
+/* Accepts NULL. Owning handles must be released exactly once. */
+void niyah_wave_close(niyah_wave_t *wave);
+
 #ifdef __cplusplus
 }
 #endif
