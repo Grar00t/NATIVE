@@ -112,7 +112,7 @@ add_library(niyah STATIC
 )
 
 if(NIYAH_AUDIO_ENABLED)
-    target_sources(niyah PRIVATE src/niyah_audio.c src/niyah_encoder_stub.c)
+    target_sources(niyah PRIVATE src/niyah_audio.c src/niyah_audio_transforms.c src/niyah_encoder_stub.c)
 endif()
 
 target_include_directories(niyah
@@ -257,6 +257,11 @@ if(NIYAH_BUILD_TESTS)
         add_executable(niyah_asr_features_test tests/test_asr_features.c)
         target_link_libraries(niyah_asr_features_test PRIVATE niyah)
         add_test(NAME niyah_asr_full_wave COMMAND niyah_asr_features_test)
+        add_executable(niyah_audio_transforms_test tests/test_audio_transforms.c)
+        target_link_libraries(niyah_audio_transforms_test PRIVATE niyah)
+        foreach(transform IN ITEMS framing_modes cmvn)
+            add_test(NAME niyah_audio_${transform} COMMAND niyah_audio_transforms_test ${transform})
+        endforeach()
         if(NIYAH_ENABLE_WHISPER)
             set(NIYAH_ASR_TEST_MODEL "" CACHE FILEPATH "Local GGML Whisper weights for the JFK recognition test")
             set(NIYAH_ASR_TEST_WAV "" CACHE FILEPATH "whisper.cpp samples/jfk.wav for the recognition test")

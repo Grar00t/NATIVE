@@ -75,6 +75,40 @@ float *niyah_mel_filterbank(const float *mag_sq, size_t nfft, uint32_t sample_ra
  * The caller owns the result. Power must be nonnegative and finite. */
 float *niyah_log_normalize(const float *mel_spec, size_t n_frames, size_t n_bins);
 
+typedef enum {
+    NIYAH_FRAME_DROP,
+    NIYAH_FRAME_ZERO,
+    NIYAH_FRAME_REFLECT
+} niyah_frame_padding_t;
+
+typedef struct {
+    size_t window_samples, hop_samples;
+    niyah_frame_padding_t padding;
+} niyah_frame_config_t;
+
+/* Left-aligned analysis frames begin at index * hop_samples. DROP keeps
+ * complete frames. ZERO and REFLECT include every start before EOF. REFLECT
+ * excludes the edge sample when folding and repeats a singleton. A typical
+ * 16 kHz configuration uses a 400-sample window and a 160-sample hop. */
+NiyahStatus niyah_audio_frame_count(size_t samples, const niyah_frame_config_t *config,
+                                   size_t *frames);
+/* NULL weights select a rectangular window. Otherwise supply window_samples
+ * coefficients. The output must be separate from the input and weights.
+ * Discard its contents on error. Capacity is measured in floats. */
+NiyahStatus niyah_audio_frame_extract(const float *mono, size_t samples,
+                                     const niyah_frame_config_t *config, size_t index,
+                                     const float *weights, float *frame, size_t capacity);
+
+/* Per-band mean and population-variance normalization of a mel-major array.
+ * Only the first valid_frames of each row enter the statistics. Any remaining
+ * frames become zero. For a short or low-variance band, use the supplied pair
+ * of global mean/variance arrays (one value per band), or center locally at
+ * unit scale when both are NULL. Input may be NULL if valid_frames is zero.
+ * A typical positive variance_floor is 1e-8. Caller frees *out on success. */
+NiyahStatus niyah_audio_cmvn(const float *features, size_t bands, size_t frames,
+                            size_t valid_frames, const float *global_mean,
+                            const float *global_variance, double variance_floor, float **out);
+
 /* Writes one windowed 400-sample analysis frame. mono contains count samples
  * at 16 kHz (NULL is allowed for an empty clip). The 30-second waveform is
  * right-padded or truncated before reflection. Index ranges from 0 to 2999.
