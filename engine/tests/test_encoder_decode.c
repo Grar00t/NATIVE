@@ -1,5 +1,8 @@
 /* SPDX-License-Identifier: MIT */
 #include "niyah/generate.h"
+#ifdef NIYAH_TEST_ENCODER_CUDA
+#include "niyah_cuda_matvec.h"
+#endif
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -103,9 +106,49 @@ fail:
     return rc;
 }
 
+#ifdef NIYAH_TEST_ENCODER_CUDA
+static int cuda_vectors(void)
+{
+    Fixture f = {0};
+    NiyahCudaModelState gpu = {0};
+    NiyahCudaDecodeState tokens = {0}, vectors = {0};
+    float a[VOCAB], b[VOCAB], modified[DIM] = {0};
+    int rc = EXIT_FAILURE;
+    CHECK(init(&f) && !niyah_cuda_model_state_create(&gpu,&f.model));
+    CHECK(!niyah_cuda_decode_state_create(&tokens,&gpu) && !niyah_cuda_decode_state_create(&vectors,&gpu));
+    const float *table = f.model.weights + f.model.layout.token_embedding;
+    for (unsigned token = 2; token < 5; ++token) {
+        CHECK(!niyah_cuda_decode_token(&gpu,&tokens,token,a,VOCAB));
+        CHECK(!niyah_cuda_decode_embedding(&gpu,&vectors,table+token*DIM,DIM,b,VOCAB));
+        CHECK(step(&f,token,f.b,VOCAB)==NIYAH_OK);
+        CHECK(tokens.next_position==vectors.next_position && !memcmp(a,b,sizeof(a)));
+        for (size_t k = 0; k < VOCAB; ++k) CHECK(fabsf(f.b[k]-b[k]) < 3e-5f);
+    }
+    modified[0] = NAN;
+    CHECK(niyah_cuda_decode_embedding(&gpu,&vectors,modified,DIM,b,VOCAB));
+    CHECK(niyah_cuda_decode_embedding(&gpu,&vectors,table,DIM-1,b,VOCAB));
+    CHECK(vectors.next_position==3);
+    modified[0] = 11;
+    CHECK(!niyah_cuda_decode_embedding(&gpu,&vectors,modified,DIM,b,VOCAB));
+    CHECK(!niyah_cuda_decode_token(&gpu,&tokens,7,a,VOCAB));
+    CHECK(!niyah_cuda_decode_token(&gpu,&vectors,9,b,VOCAB));
+    CHECK(!niyah_cuda_decode_token(&gpu,&tokens,9,a,VOCAB) && memcmp(a,b,sizeof(a)));
+    rc = EXIT_SUCCESS;
+fail:
+    niyah_cuda_decode_state_destroy(&tokens);
+    niyah_cuda_decode_state_destroy(&vectors);
+    niyah_cuda_model_state_destroy(&gpu);
+    destroy(&f);
+    return rc;
+}
+#endif
+
 int main(int argc, char **argv)
 {
     if (argc != 2 || !argv || !argv[1]) return EXIT_FAILURE;
+#ifdef NIYAH_TEST_ENCODER_CUDA
+    if (!strcmp(argv[1],"cuda_vectors")) return cuda_vectors();
+#endif
     if (!strcmp(argv[1],"vectors")) return vectors();
     if (!strcmp(argv[1],"continuation")) return continuation();
     return EXIT_FAILURE;
