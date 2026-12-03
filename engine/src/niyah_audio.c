@@ -2,6 +2,7 @@
 #include "niyah/audio.h"
 #include "niyah_publish_internal.h"
 
+#include <errno.h>
 #include <float.h>
 #include <limits.h>
 #include <math.h>
@@ -363,4 +364,29 @@ fail:
     free(out);
     fft_release(&plan);
     return NULL;
+}
+
+NiyahStatus niyah_power_spectrum_checked(const complex_float *fft_out, size_t nfft,
+                                         float *mag_sq, size_t capacity)
+{
+    if (!fft_out || !mag_sq || !nfft) return NIYAH_ERR_INVALID_ARGUMENT;
+    if (nfft > SIZE_MAX / sizeof(*fft_out)) return NIYAH_ERR_OVERFLOW;
+    const size_t count = nfft/2 + 1;
+    if (capacity < count) return NIYAH_ERR_BUFFER_TOO_SMALL;
+    for (size_t i = 0; i < count; ++i) {
+        double re = fft_out[i].real, im = fft_out[i].imag;
+        if (!isfinite(re) || !isfinite(im)) return NIYAH_ERR_INVALID_ARGUMENT;
+        if (re*re + im*im > FLT_MAX) return NIYAH_ERR_OVERFLOW;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        double re = fft_out[i].real, im = fft_out[i].imag;
+        mag_sq[i] = (float)(re*re + im*im);
+    }
+    return NIYAH_OK;
+}
+
+void niyah_power_spectrum(const complex_float *fft_out, size_t nfft, float *mag_sq)
+{
+    NiyahStatus status = niyah_power_spectrum_checked(fft_out, nfft, mag_sq, nfft/2 + 1);
+    if (status != NIYAH_OK) errno = status == NIYAH_ERR_OVERFLOW ? ERANGE : EDOM;
 }

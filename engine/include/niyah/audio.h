@@ -57,6 +57,12 @@ typedef struct niyah_complex_float { float real, imag; } complex_float;
  * for nfft finite real samples. Caller frees the result. */
 complex_float *niyah_fft_bluestein(const float *input, size_t nfft);
 
+/* Input has nfft complex bins, output has floor(nfft/2)+1 floats. On failure
+ * the checked form leaves the output intact. The void form reports errno. */
+NiyahStatus niyah_power_spectrum_checked(const complex_float *fft_out, size_t nfft,
+                                         float *mag_sq, size_t capacity);
+void niyah_power_spectrum(const complex_float *fft_out, size_t nfft, float *mag_sq);
+
 #ifdef __cplusplus
 }
 #endif
