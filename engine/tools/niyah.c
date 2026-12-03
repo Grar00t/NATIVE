@@ -1879,423 +1879,202 @@ static int audio_run_command(int argc, char **argv)
 }
 #endif
 
+typedef struct {
+    NiyahRunOptions options;
+    NiyahTokenizer *tokenizer;
+    NiyahModel model;
+    NiyahGenerationConfig config;
+    NiyahGenerationResult result;
+    NiyahGenerationStopReport stop;
+    uint32_t *prompt_tokens, *generated;
+    size_t prompt_count;
+    char *prompt, *prefix, *suffix, *contract_sha;
+} NiyahTextRun;
+
+static void text_run_free(NiyahTextRun *r)
+{
+    if (!r) return;
+    free(r->contract_sha);
+    free(r->prefix);
+    free(r->suffix);
+    free(r->prompt);
+    free(r->prompt_tokens);
+    free(r->generated);
+    niyah_model_destroy(&r->model);
+    niyah_tokenizer_destroy(r->tokenizer);
+}
+
+static int text_load_model(NiyahTextRun *r)
+{
+    if (!r) return fail_status("run_options",NIYAH_ERR_INVALID_ARGUMENT);
+    NiyahStatus status = niyah_tokenizer_load(r->options.tokenizer_path,&r->tokenizer);
+    if (status != NIYAH_OK) return fail_status("tokenizer_load",status);
+    status = niyah_checkpoint_load_model_with_tokenizer(r->options.checkpoint_path,r->tokenizer,&r->model);
+    if (status != NIYAH_OK) return fail_status("checkpoint_load",status);
+    if (r->model.config.n_segments)
+        return fail_status("segment_conditioning_unsupported",NIYAH_ERR_INVALID_CONFIG);
+    return 0;
+}
+
+static int text_prompt_contract(NiyahTextRun *r)
+{
+    int have_prefix = 0, have_suffix = 0, have_sha = 0, legacy = 0;
+    uint8_t identity[NIYAH_CHECKPOINT_IDENTITY_SHA256_SIZE];
+    if (!r) return fail_status("prompt_contract",NIYAH_ERR_INVALID_ARGUMENT);
+    const NiyahRunOptions *o = &r->options;
+    if ((!o->prompt_prefix && !read_prompt_sidecar(o->checkpoint_path,".prompt-prefix",&r->prefix,&have_prefix)) ||
+        (!o->prompt_suffix && !read_prompt_sidecar(o->checkpoint_path,".prompt-suffix",&r->suffix,&have_suffix)))
+        return fail_status("prompt_contract",NIYAH_ERR_IO);
+    if (!have_prefix && !have_suffix) return 0;
+    if (!read_prompt_sidecar(o->checkpoint_path,".prompt-sha256",&r->contract_sha,&have_sha) || !have_sha)
+        return fail_status("prompt_contract",NIYAH_ERR_IO);
+    NiyahStatus status = niyah_checkpoint_identity_sha256(o->checkpoint_path,identity);
+    if (status != NIYAH_OK) return fail_status("prompt_contract",status);
+    const char *prefix = o->prompt_prefix ? NULL : (r->prefix ? r->prefix : "");
+    const char *suffix = o->prompt_suffix ? NULL : (r->suffix ? r->suffix : "");
+    if (!niyah_prompt_contract_validate(r->contract_sha,identity,prefix,suffix,&legacy))
+        return fail_status("prompt_contract",NIYAH_ERR_INVALID_CONFIG);
+    if (legacy) fputs("prompt_contract=legacy_checkpoint_only template_content_integrity=unverified\n",stderr);
+    return 0;
+}
+
+static int text_format_prompt(NiyahTextRun *r)
+{
+    if (!r || !r->options.prompt) return fail_status("prompt_format",NIYAH_ERR_INVALID_ARGUMENT);
+    size_t vocab = niyah_tokenizer_vocab_size(r->tokenizer);
+    if (!vocab || vocab != r->model.config.vocab_size) return fail_status("runtime_compatibility",NIYAH_ERR_INVALID_CONFIG);
+    const char *prefix = r->options.prompt_prefix ? r->options.prompt_prefix : (r->prefix ? r->prefix : "");
+    const char *suffix = r->options.prompt_suffix ? r->options.prompt_suffix : (r->suffix ? r->suffix : "");
+    const char *prompt = r->options.prompt;
+    size_t a = strlen(prefix), b = strlen(prompt), c = strlen(suffix);
+    if (a > SIZE_MAX-b || a+b > SIZE_MAX-c || a+b+c == SIZE_MAX)
+        return fail_status("prompt_format",NIYAH_ERR_OVERFLOW);
+    size_t length = a+b+c;
+    if (!length) return fail_status("prompt_format",NIYAH_ERR_INVALID_ARGUMENT);
+    r->prompt = malloc(length+1);
+    if (!r->prompt) return fail_status("prompt_format",NIYAH_ERR_OUT_OF_MEMORY);
+    memcpy(r->prompt,prefix,a);
+    memcpy(r->prompt+a,prompt,b);
+    memcpy(r->prompt+a+b,suffix,c+1);
+    return 0;
+}
+
+static int text_encode_prompt(NiyahTextRun *r)
+{
+    size_t encoded = 0;
+    if (!r || !r->prompt) return fail_status("prompt_encode_query",NIYAH_ERR_INVALID_ARGUMENT);
+    size_t bytes = strlen(r->prompt), context = r->model.config.context_length;
+    const uint8_t *prompt = (const uint8_t *)r->prompt;
+    NiyahStatus status = niyah_tokenizer_encode(r->tokenizer,prompt,bytes,NULL,0,&encoded);
+    if (status != NIYAH_OK) return fail_status("prompt_encode_query",status);
+    if (!encoded || encoded == SIZE_MAX) return fail_status("context_capacity",NIYAH_ERR_INVALID_ARGUMENT);
+    r->prompt_count = encoded+1;
+    if (r->prompt_count > context || r->options.max_new_tokens > context-r->prompt_count ||
+        r->prompt_count > SIZE_MAX/sizeof(*r->prompt_tokens))
+        return fail_status("context_capacity",NIYAH_ERR_INVALID_ARGUMENT);
+    r->prompt_tokens = malloc(r->prompt_count*sizeof(*r->prompt_tokens));
+    if (!r->prompt_tokens) return fail_status("prompt_allocation",NIYAH_ERR_OUT_OF_MEMORY);
+    r->prompt_tokens[0] = NIYAH_TOKEN_BOS;
+    status = niyah_tokenizer_encode(r->tokenizer,prompt,bytes,r->prompt_tokens+1,encoded,&encoded);
+    if (status != NIYAH_OK) return fail_status("prompt_encode",status);
+    if (encoded+1 != r->prompt_count) return fail_status("prompt_encode_contract",NIYAH_ERR_INVALID_CONFIG);
+    if (r->options.max_new_tokens > SIZE_MAX/sizeof(*r->generated))
+        return fail_status("output_allocation",NIYAH_ERR_OVERFLOW);
+    r->generated = calloc(r->options.max_new_tokens,sizeof(*r->generated));
+    if (!r->generated) return fail_status("output_allocation",NIYAH_ERR_OUT_OF_MEMORY);
+    r->config = (NiyahGenerationConfig){r->options.max_new_tokens,NIYAH_TOKEN_EOS,1,
+                                        {r->options.temperature,r->options.seed}};
+    return 0;
+}
+
+static NiyahStatus text_workspace(size_t count, float **workspace)
+{
+    if (!workspace) return NIYAH_ERR_INVALID_ARGUMENT;
+    if (count > SIZE_MAX/sizeof(float)) return NIYAH_ERR_OVERFLOW;
+    *workspace = calloc(count,sizeof(float));
+    return *workspace ? NIYAH_OK : NIYAH_ERR_OUT_OF_MEMORY;
+}
+
+static int text_generate_cpu(NiyahTextRun *r)
+{
+    NiyahKVCache cache = {0};
+    float *workspace = NULL;
+    size_t count = 0;
+    if (!r) return fail_status("generation",NIYAH_ERR_INVALID_ARGUMENT);
+    const char *stage = "kv_cache_create";
+    NiyahStatus status = niyah_kv_cache_create(&cache,&r->model.config);
+    if (status != NIYAH_OK) goto done;
+    stage = "workspace_query";
+    status = niyah_generation_workspace_floats_with_repetition(&r->model.config,&r->options.repetition,&count);
+    if (status != NIYAH_OK) goto done;
+    stage = "workspace_allocation";
+    status = text_workspace(count,&workspace);
+    if (status != NIYAH_OK) goto done;
+    stage = "generation";
+    status = niyah_generate_with_repetition_ex(&r->model,&cache,r->prompt_tokens,r->prompt_count,
+        &r->config,&r->options.repetition,r->generated,r->config.max_new_tokens,&r->result,workspace,count,&r->stop);
+done:
+    free(workspace);
+    niyah_kv_cache_destroy(&cache);
+    return status == NIYAH_OK ? 0 : fail_status(stage,status);
+}
+
+#ifdef NIYAH_CLI_ENABLE_CUDA
+static int text_generate_cuda(NiyahTextRun *r)
+{
+    NiyahCudaModelState model = {0};
+    NiyahCudaDecodeState decode = {0};
+    float *workspace = NULL;
+    size_t count = 0;
+    int rc = 1;
+    if (!r) return fail_status("cuda_generation",NIYAH_ERR_INVALID_ARGUMENT);
+    if (niyah_cuda_model_state_create(&model,&r->model)) {
+        fputs("error_stage=cuda_model_create status=CUDA_ERROR\n",stderr);
+        goto done;
+    }
+    if (niyah_cuda_decode_state_create(&decode,&model)) {
+        fputs("error_stage=cuda_decode_create status=CUDA_ERROR\n",stderr);
+        goto done;
+    }
+    NiyahStatus status = niyah_cuda_generation_workspace_floats_with_repetition(
+        &r->model.config,&r->options.repetition,&count);
+    if (status != NIYAH_OK) { rc = fail_status("cuda_workspace_query",status); goto done; }
+    status = text_workspace(count,&workspace);
+    if (status != NIYAH_OK) { rc = fail_status("cuda_workspace_allocation",status); goto done; }
+    status = niyah_cuda_generate_with_repetition_ex(&model,&decode,r->prompt_tokens,r->prompt_count,
+        &r->config,&r->options.repetition,r->generated,r->config.max_new_tokens,&r->result,workspace,count,&r->stop);
+    rc = status == NIYAH_OK ? 0 : fail_status("cuda_generation",status);
+done:
+    free(workspace);
+    niyah_cuda_decode_state_destroy(&decode);
+    niyah_cuda_model_state_destroy(&model);
+    return rc;
+}
+#endif
+
 static int run_command(int argc, char **argv)
 {
-    NiyahRunOptions options;
-    NiyahTokenizer *tokenizer = NULL;
-    NiyahModel model;
-    NiyahKVCache cache;
-    NiyahGenerationConfig generation_config;
-    NiyahGenerationResult generation_result;
-    NiyahGenerationStopReport generation_stop;
-#ifdef NIYAH_CLI_ENABLE_CUDA
-    NiyahCudaModelState cuda_model;
-    NiyahCudaDecodeState cuda_decode;
-#endif
-    uint32_t *prompt_tokens = NULL;
-    uint32_t *generated_tokens = NULL;
-    float *workspace = NULL;
-#ifdef NIYAH_CLI_ENABLE_CUDA
-    float *cuda_workspace = NULL;
-#endif
-    char *runtime_prompt = NULL;
-    char *sidecar_prompt_prefix = NULL;
-    char *sidecar_prompt_suffix = NULL;
-    char *sidecar_prompt_sha = NULL;
-    int sidecar_prefix_present = 0;
-    int sidecar_suffix_present = 0;
-    int sidecar_sha_present = 0;
-    size_t prompt_count = 0U;
-    size_t encoded_prompt_count = 0U;
-    size_t workspace_count = 0U;
-    size_t vocab_size;
-    size_t generated_bytes;
-    NiyahStatus status;
-    int exit_code = 1;
-
-    memset(&model, 0, sizeof(model));
-    memset(&cache, 0, sizeof(cache));
-    memset(&generation_config, 0, sizeof(generation_config));
-    memset(&generation_result, 0, sizeof(generation_result));
-    memset(&generation_stop, 0, sizeof(generation_stop));
-#ifdef NIYAH_CLI_ENABLE_CUDA
-    memset(&cuda_model, 0, sizeof(cuda_model));
-    memset(&cuda_decode, 0, sizeof(cuda_decode));
-#endif
-
-    if (!parse_run_options(argc, argv, &options)) {
-        usage(stderr);
-        return 2;
-    }
-
+    NiyahTextRun run = {0};
+    int rc = 1;
+    if (!argv || !parse_run_options(argc,argv,&run.options)) { usage(stderr); return 2; }
 #ifndef NIYAH_CLI_ENABLE_CUDA
-    if (options.use_cuda) {
-        fprintf(stderr, "backend_unavailable=cuda\n");
-        return 2;
-    }
+    if (run.options.use_cuda) { fputs("backend_unavailable=cuda\n",stderr); return 2; }
 #endif
-
-    status = niyah_tokenizer_load(
-        options.tokenizer_path,
-        &tokenizer);
-    if (status != NIYAH_OK) {
-        return fail_status("tokenizer_load", status);
-    }
-
-    status = niyah_checkpoint_load_model_with_tokenizer(
-        options.checkpoint_path,
-        tokenizer,
-        &model);
-    if (status != NIYAH_OK) {
-        exit_code = fail_status("checkpoint_load", status);
-        goto cleanup;
-    }
-
-    if (model.config.n_segments != 0U) {
-        exit_code = fail_status("segment_conditioning_unsupported", NIYAH_ERR_INVALID_CONFIG);
-        goto cleanup;
-    }
-
-    if (options.prompt_prefix == NULL &&
-        !read_prompt_sidecar(
-            options.checkpoint_path,
-            ".prompt-prefix",
-            &sidecar_prompt_prefix,
-            &sidecar_prefix_present)) {
-        exit_code = fail_status("prompt_contract", NIYAH_ERR_IO);
-        goto cleanup;
-    }
-
-    if (options.prompt_suffix == NULL &&
-        !read_prompt_sidecar(
-            options.checkpoint_path,
-            ".prompt-suffix",
-            &sidecar_prompt_suffix,
-            &sidecar_suffix_present)) {
-        exit_code = fail_status("prompt_contract", NIYAH_ERR_IO);
-        goto cleanup;
-    }
-
-    if (sidecar_prefix_present || sidecar_suffix_present) {
-        uint8_t checkpoint_identity[NIYAH_CHECKPOINT_IDENTITY_SHA256_SIZE];
-        int legacy = 0;
-
-        if (!read_prompt_sidecar(
-                options.checkpoint_path,
-                ".prompt-sha256",
-                &sidecar_prompt_sha,
-                &sidecar_sha_present) ||
-            !sidecar_sha_present) {
-            exit_code = fail_status("prompt_contract", NIYAH_ERR_IO);
-            goto cleanup;
-        }
-
-        status = niyah_checkpoint_identity_sha256(
-            options.checkpoint_path,
-            checkpoint_identity);
-        if (status != NIYAH_OK) {
-            exit_code = fail_status("prompt_contract", status);
-            goto cleanup;
-        }
-        if (!niyah_prompt_contract_validate(sidecar_prompt_sha, checkpoint_identity,
-                options.prompt_prefix != NULL ? NULL : (sidecar_prompt_prefix != NULL ? sidecar_prompt_prefix : ""),
-                options.prompt_suffix != NULL ? NULL : (sidecar_prompt_suffix != NULL ? sidecar_prompt_suffix : ""), &legacy)) {
-            exit_code = fail_status("prompt_contract", NIYAH_ERR_INVALID_CONFIG);
-            goto cleanup;
-        }
-        if (legacy) fprintf(stderr, "prompt_contract=legacy_checkpoint_only template_content_integrity=unverified\n");
-    }
-
-    vocab_size = niyah_tokenizer_vocab_size(tokenizer);
-    if (vocab_size == 0U ||
-        vocab_size != (size_t)model.config.vocab_size) {
-        exit_code = fail_status(
-            "runtime_compatibility",
-            NIYAH_ERR_INVALID_CONFIG);
-        goto cleanup;
-    }
-
-    {
-        const char *prefix =
-            options.prompt_prefix != NULL
-                ? options.prompt_prefix
-                : (sidecar_prompt_prefix != NULL
-                    ? sidecar_prompt_prefix
-                    : "");
-        const char *suffix =
-            options.prompt_suffix != NULL
-                ? options.prompt_suffix
-                : (sidecar_prompt_suffix != NULL
-                    ? sidecar_prompt_suffix
-                    : "");
-        const size_t prefix_size = strlen(prefix);
-        const size_t prompt_size = strlen(options.prompt);
-        const size_t suffix_size = strlen(suffix);
-        size_t runtime_prompt_size;
-
-        if (prefix_size > SIZE_MAX - prompt_size ||
-            prefix_size + prompt_size > SIZE_MAX - suffix_size ||
-            prefix_size + prompt_size + suffix_size == SIZE_MAX) {
-            exit_code = fail_status(
-                "prompt_format",
-                NIYAH_ERR_OVERFLOW);
-            goto cleanup;
-        }
-
-        runtime_prompt_size =
-            prefix_size + prompt_size + suffix_size;
-        if (runtime_prompt_size == 0U) {
-            exit_code = fail_status(
-                "prompt_format",
-                NIYAH_ERR_INVALID_ARGUMENT);
-            goto cleanup;
-        }
-
-        runtime_prompt = (char *)malloc(runtime_prompt_size + 1U);
-        if (runtime_prompt == NULL) {
-            exit_code = fail_status(
-                "prompt_format",
-                NIYAH_ERR_OUT_OF_MEMORY);
-            goto cleanup;
-        }
-
-        memcpy(runtime_prompt, prefix, prefix_size);
-        memcpy(runtime_prompt + prefix_size,
-               options.prompt, prompt_size);
-        memcpy(runtime_prompt + prefix_size + prompt_size,
-               suffix, suffix_size);
-        runtime_prompt[runtime_prompt_size] = '\0';
-    }
-
-    status = niyah_tokenizer_encode(
-        tokenizer,
-        (const uint8_t *)runtime_prompt,
-        strlen(runtime_prompt),
-        NULL,
-        0U,
-        &encoded_prompt_count);
-    if (status != NIYAH_OK) {
-        exit_code = fail_status("prompt_encode_query", status);
-        goto cleanup;
-    }
-
-    if (encoded_prompt_count == 0U ||
-        encoded_prompt_count == SIZE_MAX) {
-        exit_code = fail_status(
-            "context_capacity",
-            NIYAH_ERR_INVALID_ARGUMENT);
-        goto cleanup;
-    }
-
-    prompt_count = encoded_prompt_count + 1U;
-
-    if (prompt_count > (size_t)model.config.context_length ||
-        options.max_new_tokens >
-            (size_t)model.config.context_length - prompt_count ||
-        prompt_count > SIZE_MAX / sizeof(*prompt_tokens)) {
-        exit_code = fail_status(
-            "context_capacity",
-            NIYAH_ERR_INVALID_ARGUMENT);
-        goto cleanup;
-    }
-
-    prompt_tokens = (uint32_t *)malloc(
-        prompt_count * sizeof(*prompt_tokens));
-    if (prompt_tokens == NULL) {
-        exit_code = fail_status(
-            "prompt_allocation",
-            NIYAH_ERR_OUT_OF_MEMORY);
-        goto cleanup;
-    }
-
-    prompt_tokens[0] = NIYAH_TOKEN_BOS;
-
-    status = niyah_tokenizer_encode(
-        tokenizer,
-        (const uint8_t *)runtime_prompt,
-        strlen(runtime_prompt),
-        prompt_tokens + 1U,
-        encoded_prompt_count,
-        &encoded_prompt_count);
-    if (status != NIYAH_OK) {
-        exit_code = fail_status("prompt_encode", status);
-        goto cleanup;
-    }
-
-    if (encoded_prompt_count + 1U != prompt_count) {
-        exit_code = fail_status(
-            "prompt_encode_contract",
-            NIYAH_ERR_INVALID_CONFIG);
-        goto cleanup;
-    }
-
-    if (options.max_new_tokens >
-        SIZE_MAX / sizeof(*generated_tokens)) {
-        exit_code = fail_status(
-            "output_allocation",
-            NIYAH_ERR_OVERFLOW);
-        goto cleanup;
-    }
-
-    generated_bytes =
-        options.max_new_tokens * sizeof(*generated_tokens);
-    generated_tokens = (uint32_t *)calloc(
-        1U,
-        generated_bytes);
-    if (generated_tokens == NULL) {
-        exit_code = fail_status(
-            "output_allocation",
-            NIYAH_ERR_OUT_OF_MEMORY);
-        goto cleanup;
-    }
-
-    generation_config.max_new_tokens =
-        options.max_new_tokens;
-    generation_config.eos_token = NIYAH_TOKEN_EOS;
-    generation_config.stop_on_eos = 1;
-    generation_config.sampler.temperature =
-        options.temperature;
-    generation_config.sampler.seed =
-        options.seed;
-
-    if (options.use_cuda) {
+    if (text_load_model(&run) || text_prompt_contract(&run) || text_format_prompt(&run) ||
+        text_encode_prompt(&run)) goto done;
 #ifdef NIYAH_CLI_ENABLE_CUDA
-        if (niyah_cuda_model_state_create(
-                &cuda_model,
-                &model) != 0) {
-            fprintf(stderr, "error_stage=cuda_model_create status=CUDA_ERROR\n");
-            goto cleanup;
-        }
-
-        if (niyah_cuda_decode_state_create(
-                &cuda_decode,
-                &cuda_model) != 0) {
-            fprintf(stderr, "error_stage=cuda_decode_create status=CUDA_ERROR\n");
-            goto cleanup;
-        }
-
-        status = niyah_cuda_generation_workspace_floats_with_repetition(
-            &model.config, &options.repetition, &workspace_count);
-        if (status != NIYAH_OK) {
-            exit_code = fail_status("cuda_workspace_query", status);
-            goto cleanup;
-        }
-        if (workspace_count > SIZE_MAX / sizeof(*cuda_workspace)) {
-            exit_code = fail_status(
-                "cuda_workspace_allocation",
-                NIYAH_ERR_OVERFLOW);
-            goto cleanup;
-        }
-
-        cuda_workspace = (float *)calloc(
-            workspace_count,
-            sizeof(*cuda_workspace));
-        if (cuda_workspace == NULL) {
-            exit_code = fail_status(
-                "cuda_workspace_allocation",
-                NIYAH_ERR_OUT_OF_MEMORY);
-            goto cleanup;
-        }
-
-        status = niyah_cuda_generate_with_repetition_ex(
-            &cuda_model,
-            &cuda_decode,
-            prompt_tokens,
-            prompt_count,
-            &generation_config,
-            &options.repetition,
-            generated_tokens,
-            options.max_new_tokens,
-            &generation_result,
-            cuda_workspace,
-            workspace_count, &generation_stop);
-        if (status != NIYAH_OK) {
-            exit_code = fail_status("cuda_generation", status);
-            goto cleanup;
-        }
+    rc = run.options.use_cuda ? text_generate_cuda(&run) : text_generate_cpu(&run);
 #else
-        fprintf(stderr, "backend_unavailable=cuda\n");
-        exit_code = 2;
-        goto cleanup;
+    rc = text_generate_cpu(&run);
 #endif
-    } else {
-        status = niyah_kv_cache_create(
-            &cache,
-            &model.config);
-        if (status != NIYAH_OK) {
-            exit_code = fail_status("kv_cache_create", status);
-            goto cleanup;
-        }
-
-        status = niyah_generation_workspace_floats_with_repetition(
-            &model.config,
-            &options.repetition,
-            &workspace_count);
-        if (status != NIYAH_OK) {
-            exit_code = fail_status("workspace_query", status);
-            goto cleanup;
-        }
-
-        if (workspace_count >
-            SIZE_MAX / sizeof(*workspace)) {
-            exit_code = fail_status(
-                "workspace_allocation",
-                NIYAH_ERR_OVERFLOW);
-            goto cleanup;
-        }
-
-        workspace = (float *)calloc(
-            workspace_count,
-            sizeof(*workspace));
-        if (workspace == NULL) {
-            exit_code = fail_status(
-                "workspace_allocation",
-                NIYAH_ERR_OUT_OF_MEMORY);
-            goto cleanup;
-        }
-
-        status = niyah_generate_with_repetition_ex(
-            &model,
-            &cache,
-            prompt_tokens,
-            prompt_count,
-            &generation_config,
-            &options.repetition,
-            generated_tokens,
-            options.max_new_tokens,
-            &generation_result,
-            workspace,
-            workspace_count, &generation_stop);
-        if (status != NIYAH_OK) {
-            exit_code = fail_status("generation", status);
-            goto cleanup;
-        }
-    }
-
-    fprintf(stderr,
-        "execution_status=NIYAH_OK stop_reason=%s cycle_period=%u "
-        "context_commit_allowed=0 quality_status=not_validated\n",
-        niyah_stop_name(generation_stop.reason), generation_stop.detected_period);
-
-    exit_code = write_run_tokens(tokenizer, generated_tokens, &generation_result, &generation_stop);
-
-cleanup:
-#ifdef NIYAH_CLI_ENABLE_CUDA
-    free(cuda_workspace);
-    niyah_cuda_decode_state_destroy(&cuda_decode);
-    niyah_cuda_model_state_destroy(&cuda_model);
-#endif
-    free(workspace);
-    free(generated_tokens);
-    free(prompt_tokens);
-    free(runtime_prompt);
-    free(sidecar_prompt_sha);
-    free(sidecar_prompt_suffix);
-    free(sidecar_prompt_prefix);
-    niyah_kv_cache_destroy(&cache);
-    niyah_model_destroy(&model);
-    niyah_tokenizer_destroy(tokenizer);
-    return exit_code;
+    if (rc) goto done;
+    fprintf(stderr,"execution_status=NIYAH_OK stop_reason=%s cycle_period=%u "
+            "context_commit_allowed=0 quality_status=not_validated\n",
+            niyah_stop_name(run.stop.reason),run.stop.detected_period);
+    rc = write_run_tokens(run.tokenizer,run.generated,&run.result,&run.stop);
+done:
+    text_run_free(&run);
+    return rc;
 }
 
 static int niyah_cli_main(int argc, char **argv)
