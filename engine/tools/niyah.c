@@ -1,4 +1,7 @@
 #include "niyah_prompt_contract.h"
+#ifdef NIYAH_CLI_WHISPER
+#include "niyah_transcribe.h"
+#endif
 #ifdef NIYAH_CLI_AUDIO
 #include "niyah_audio_run.h"
 #endif
@@ -74,6 +77,7 @@ typedef struct NiyahRunOptions {
     const char *tokenizer_path;
     const char *checkpoint_path;
     const char *prompt;
+    const char *prompt_file;
     const char *prompt_prefix;
     const char *prompt_suffix;
     size_t max_new_tokens;
@@ -104,12 +108,15 @@ static void usage(FILE *stream)
         "      [--sequence-length N]\n"
         "\n"
 #ifdef NIYAH_CLI_AUDIO
-        "  niyah run --audio FILE.wav --checkpoint CKPT --adapter FILE.pt\n"
+        "  niyah transcribe --audio FILE.wav --model GGML\n"
+        "      [--language auto|CODE] [--device auto|cpu] [--format text|srt]\n"
+        "      Requires a build with NIYAH_ENABLE_WHISPER=ON.\n\n"
+        "  niyah audio-smoke --audio FILE.wav --checkpoint CKPT --adapter FILE.pt\n"
         "      [--tokenizer TOK] [--max-new-tokens N (default 4)] [--backend cpu|cuda]\n"
         "      [--temperature F] [--seed N]  (zero encoder, pipeline test)\n"
         "\n"
 #endif
-        "  niyah run --tokenizer TOK --checkpoint CKPT --prompt TEXT\n"
+        "  niyah run --tokenizer TOK --checkpoint CKPT (--prompt TEXT | --prompt-file FILE)\n"
         "      --max-new-tokens N [--temperature F] [--seed N]\n"
         "      [--prompt-prefix TEXT] [--prompt-suffix TEXT]\n"
         "      [auto: CKPT.prompt-prefix / CKPT.prompt-suffix]\n"
@@ -1735,8 +1742,12 @@ static int parse_run_options(
             options->checkpoint_path = value;
         } else if (strcmp(key, "--prompt") == 0) {
             value = next_value(argc, argv, &i);
-            if (value == NULL) return 0;
+            if (value == NULL || options->prompt_file != NULL) return 0;
             options->prompt = value;
+        } else if (strcmp(key, "--prompt-file") == 0) {
+            value = next_value(argc, argv, &i);
+            if (value == NULL || options->prompt != NULL || options->prompt_file != NULL) return 0;
+            options->prompt_file = value;
         } else if (strcmp(key, "--prompt-prefix") == 0) {
             value = next_value(argc, argv, &i);
             if (value == NULL) return 0;
@@ -1791,8 +1802,7 @@ static int parse_run_options(
 
     return options->tokenizer_path != NULL &&
            options->checkpoint_path != NULL &&
-           options->prompt != NULL &&
-           options->prompt[0] != '\0' &&
+           ((options->prompt && options->prompt[0]) || (options->prompt_file && options->prompt_file[0])) &&
            options->have_max_new_tokens &&
            options->max_new_tokens > 0U;
 }
@@ -1889,6 +1899,7 @@ typedef struct {
     uint32_t *prompt_tokens, *generated;
     size_t prompt_count;
     char *prompt, *prefix, *suffix, *contract_sha;
+    uint8_t *file_prompt;
 } NiyahTextRun;
 
 static void text_run_free(NiyahTextRun *r)
@@ -1898,6 +1909,7 @@ static void text_run_free(NiyahTextRun *r)
     free(r->prefix);
     free(r->suffix);
     free(r->prompt);
+    free(r->file_prompt);
     free(r->prompt_tokens);
     free(r->generated);
     niyah_model_destroy(&r->model);
@@ -1940,13 +1952,20 @@ static int text_prompt_contract(NiyahTextRun *r)
 
 static int text_format_prompt(NiyahTextRun *r)
 {
-    if (!r || !r->options.prompt) return fail_status("prompt_format",NIYAH_ERR_INVALID_ARGUMENT);
+    if (!r) return fail_status("prompt_format",NIYAH_ERR_INVALID_ARGUMENT);
     size_t vocab = niyah_tokenizer_vocab_size(r->tokenizer);
     if (!vocab || vocab != r->model.config.vocab_size) return fail_status("runtime_compatibility",NIYAH_ERR_INVALID_CONFIG);
     const char *prefix = r->options.prompt_prefix ? r->options.prompt_prefix : (r->prefix ? r->prefix : "");
     const char *suffix = r->options.prompt_suffix ? r->options.prompt_suffix : (r->suffix ? r->suffix : "");
     const char *prompt = r->options.prompt;
-    size_t a = strlen(prefix), b = strlen(prompt), c = strlen(suffix);
+    size_t a = strlen(prefix), b = 0, c = strlen(suffix);
+    if (r->options.prompt_file) {
+        if (!read_file_bytes(r->options.prompt_file,&r->file_prompt,&b))
+            return fail_status("prompt_file",NIYAH_ERR_IO);
+        if (memchr(r->file_prompt,'\0',b)) return fail_status("prompt_file",NIYAH_ERR_CORRUPT_DATA);
+        prompt = (const char *)r->file_prompt;
+    } else if (prompt) b = strlen(prompt);
+    else return fail_status("prompt_format",NIYAH_ERR_INVALID_ARGUMENT);
     if (a > SIZE_MAX-b || a+b > SIZE_MAX-c || a+b+c == SIZE_MAX)
         return fail_status("prompt_format",NIYAH_ERR_OVERFLOW);
     size_t length = a+b+c;
@@ -2107,11 +2126,27 @@ static int niyah_cli_main(int argc, char **argv)
         return eval_command(argc, argv);
     }
 
-    if (argc >= 2 &&
-        strcmp(argv[1], "run") == 0) {
+#ifdef NIYAH_CLI_AUDIO
+    if (argc >= 2 && !strcmp(argv[1],"audio-smoke"))
+        return audio_run_command(argc,argv);
+    if (argc >= 2 && !strcmp(argv[1],"transcribe")) {
+#ifdef NIYAH_CLI_WHISPER
+        return niyah_transcribe_command(argc,argv);
+#else
+        fputs("error_stage=speech_backend_unavailable build_with=NIYAH_ENABLE_WHISPER\n",stderr);
+        return 2;
+#endif
+    }
+#endif
+    if (argc >= 2 && !strcmp(argv[1],"run")) {
 #ifdef NIYAH_CLI_AUDIO
         for (size_t i = 2; i < (size_t)argc; i += 2)
-            if (!strcmp(argv[i],"--audio")) return audio_run_command(argc,argv);
+            if (!strcmp(argv[i],"--audio")) {
+                fputs("error_stage=native_speech_projection_unavailable\n"
+                      "Use 'niyah transcribe' with local Whisper weights, or 'niyah audio-smoke' "
+                      "to exercise the zero-prefix decoder fixture.\n",stderr);
+                return 2;
+            }
 #endif
         return run_command(argc, argv);
     }

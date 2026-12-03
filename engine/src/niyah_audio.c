@@ -545,19 +545,19 @@ float *niyah_log_normalize(const float *mel_spec, size_t n_frames, size_t n_bins
     return NULL;
 }
 
-NiyahStatus niyah_frame(const float *mono, size_t count, size_t index,
-                        const float *window, float *frame, size_t capacity)
+static NiyahStatus frame_at(const float *mono, size_t count, size_t index, size_t padded,
+                            const float *window, float *frame, size_t capacity)
 {
-    if ((!mono && count) || !window || !frame || index >= NIYAH_AUDIO_MAX_FRAMES)
+    if ((!mono && count) || !window || !frame || index >= padded / NIYAH_AUDIO_HOP_SAMPLES)
         return NIYAH_ERR_INVALID_ARGUMENT;
     if (count > SIZE_MAX/sizeof(*mono)) return NIYAH_ERR_OVERFLOW;
     if (capacity < NIYAH_AUDIO_WINDOW_SAMPLES) return NIYAH_ERR_BUFFER_TOO_SMALL;
-    const long center = (long)index * NIYAH_AUDIO_HOP_SAMPLES;
+    const int64_t center = (int64_t)index * NIYAH_AUDIO_HOP_SAMPLES;
     for (int i = 0; i < NIYAH_AUDIO_WINDOW_SAMPLES; ++i) {
-        long pos = center + i - NIYAH_AUDIO_WINDOW_SAMPLES/2;
+        int64_t pos = center + i - NIYAH_AUDIO_WINDOW_SAMPLES/2;
         /* Reflect at the limits of the padded training clip, excluding the edge. */
         if (pos < 0) pos = -pos;
-        if (pos >= NIYAH_AUDIO_MAX_SAMPLES) pos = 2L*(NIYAH_AUDIO_MAX_SAMPLES-1)-pos;
+        if ((size_t)pos >= padded) pos = (int64_t)padded-1-(pos-((int64_t)padded-1));
         float sample = (size_t)pos < count ? mono[pos] : 0.0f;
         if (!isfinite(window[i]) || !isfinite(sample)) return NIYAH_ERR_INVALID_ARGUMENT;
         double value = (double)sample*window[i];
@@ -567,15 +567,20 @@ NiyahStatus niyah_frame(const float *mono, size_t count, size_t index,
     return NIYAH_OK;
 }
 
-NiyahStatus niyah_audio_features(const float *mono, size_t count, const float *window,
-                                 float **out)
+NiyahStatus niyah_frame(const float *mono, size_t count, size_t index,
+                        const float *window, float *frame, size_t capacity)
+{
+    return frame_at(mono,count,index,NIYAH_AUDIO_MAX_SAMPLES,window,frame,capacity);
+}
+
+static NiyahStatus audio_features(const float *mono, size_t count, const float *window,
+                                  size_t frames, size_t bands, float **out)
 {
     BluesteinPlan fft = {0};
     MelBank bank = {0};
     float frame[NIYAH_AUDIO_WINDOW_SAMPLES], power[NIYAH_AUDIO_FFT_BINS];
     complex_float spectrum[NIYAH_AUDIO_NFFT];
     float *features = NULL;
-    const size_t frames = NIYAH_AUDIO_MAX_FRAMES, bands = NIYAH_AUDIO_NUM_MEL_BINS;
     NiyahStatus status = NIYAH_ERR_INVALID_ARGUMENT;
     if (!out) return status;
     *out = NULL;
@@ -587,10 +592,14 @@ NiyahStatus niyah_audio_features(const float *mono, size_t count, const float *w
     status = mel_prepare(&bank, NIYAH_AUDIO_NFFT, NIYAH_AUDIO_SAMPLE_RATE,
                          NIYAH_AUDIO_FMIN, NIYAH_AUDIO_FMAX, bands);
     if (status != NIYAH_OK) goto cleanup;
-    features = malloc(frames*bands*sizeof(*features));
+    features = calloc(frames*bands,sizeof(*features));
     if (!features) { status = NIYAH_ERR_OUT_OF_MEMORY; goto cleanup; }
     for (size_t i = 0; i < frames; ++i) {
-        status = niyah_frame(mono, count, i, window, frame, NIYAH_AUDIO_WINDOW_SAMPLES);
+        /* The remaining frames contain only zero padding. Keep their powers
+         * at zero and apply the same utterance-wide log floor to them below. */
+        if (i * NIYAH_AUDIO_HOP_SAMPLES >= count &&
+            i * NIYAH_AUDIO_HOP_SAMPLES - count >= NIYAH_AUDIO_WINDOW_SAMPLES) break;
+        status = frame_at(mono,count,i,frames*NIYAH_AUDIO_HOP_SAMPLES,window,frame,sizeof(frame)/sizeof(*frame));
         if (status != NIYAH_OK) goto cleanup;
         status = fft_apply(&fft, frame, spectrum);
         if (status != NIYAH_OK) goto cleanup;
@@ -617,6 +626,12 @@ typedef struct {
     size_t start, length;
 } WaveCursor;
 
+NiyahStatus niyah_audio_features(const float *mono, size_t count, const float *window,
+                                 float **out)
+{
+    return audio_features(mono,count,window,NIYAH_AUDIO_MAX_FRAMES,NIYAH_AUDIO_NUM_MEL_BINS,out);
+}
+
 static NiyahStatus wave_sample(WaveCursor *cursor, size_t index, float *sample)
 {
     if (!cursor || !cursor->wave || !sample || index >= cursor->wave->sample_count)
@@ -636,7 +651,7 @@ static NiyahStatus wave_sample(WaveCursor *cursor, size_t index, float *sample)
 
 static NiyahStatus read_clip(niyah_wave_t *wave, size_t full, float *clip, size_t count)
 {
-    if (!wave || !clip || !full || !count || count > full || count > NIYAH_AUDIO_MAX_SAMPLES)
+    if (!wave || !clip || !full || !count || count > full || count > INT_MAX)
         return NIYAH_ERR_INVALID_ARGUMENT;
     if (full == wave->sample_count)
         return niyah_wave_read(wave,clip,count) == (int)count ? NIYAH_OK : NIYAH_ERR_IO;
@@ -652,6 +667,64 @@ static NiyahStatus read_clip(niyah_wave_t *wave, size_t full, float *clip, size_
         clip[i] = interpolate_pair(left, right, pair.fraction);
     }
     return NIYAH_OK;
+}
+
+NiyahStatus niyah_wave_transcription_features(niyah_wave_t *wave, size_t bands, niyah_asr_mel_t *out)
+{
+    size_t count = 0;
+    float *pcm = NULL, *features = NULL;
+    uint8_t *activity = NULL;
+    NiyahStatus status = NIYAH_OK;
+    if (!out) return NIYAH_ERR_INVALID_ARGUMENT;
+    *out = (niyah_asr_mel_t){0};
+    if (!wave || !wave->stream || !wave->hann_window || !wave->sample_rate || wave->read_failed ||
+        wave->remaining != wave->sample_count || (bands != 80 && bands != 128))
+        return NIYAH_ERR_INVALID_ARGUMENT;
+    if (wave->sample_count) {
+        status = niyah_resample_count(wave->sample_count,wave->sample_rate,NIYAH_AUDIO_SAMPLE_RATE,&count);
+        if (status != NIYAH_OK) return status;
+    }
+    if (count > INT_MAX || count > SIZE_MAX/sizeof(float)) return NIYAH_ERR_OVERFLOW;
+    size_t valid_frames = count / NIYAH_AUDIO_HOP_SAMPLES + (count % NIYAH_AUDIO_HOP_SAMPLES != 0);
+    size_t frames = valid_frames + NIYAH_AUDIO_MAX_FRAMES;
+    /* The local inference API uses signed ints for both mel element count
+     * and duration in milliseconds. Keep room for its final encoder window. */
+    if (frames > (size_t)INT_MAX/bands || frames > SIZE_MAX/NIYAH_AUDIO_HOP_SAMPLES ||
+        valid_frames > INT_MAX/10) return NIYAH_ERR_OVERFLOW;
+    if (count) {
+        pcm = malloc(count*sizeof(*pcm));
+        if (!pcm) return NIYAH_ERR_OUT_OF_MEMORY;
+        status = read_clip(wave,count,pcm,count);
+        if (status != NIYAH_OK) goto done;
+    }
+    size_t i = 0;
+    while (i < count && pcm[i] == 0.0f) ++i;
+    if (i != count) {
+        activity = calloc(valid_frames,sizeof(*activity));
+        if (!activity) { status = NIYAH_ERR_OUT_OF_MEMORY; goto done; }
+        for (; i < count; ++i)
+            if (pcm[i] != 0.0f) activity[i/NIYAH_AUDIO_HOP_SAMPLES] = 1;
+        status = audio_features(pcm,count,wave->hann_window,frames,bands,&features);
+    }
+    if (status == NIYAH_OK) *out = (niyah_asr_mel_t){features,frames,count,activity};
+    else free(activity);
+done:
+    free(pcm);
+    return status;
+}
+
+int niyah_asr_active_span(const niyah_asr_mel_t *mel, int64_t *start, int64_t *end)
+{
+    if (!mel || !mel->active_frames || !start || !end) return 0;
+    int64_t ticks = (int64_t)(mel->valid_samples/NIYAH_AUDIO_HOP_SAMPLES) +
+                    (mel->valid_samples%NIYAH_AUDIO_HOP_SAMPLES != 0);
+    int64_t left = *start < 0 ? 0 : *start, right = *end > ticks ? ticks : *end;
+    while (left < right && !mel->active_frames[left]) ++left;
+    while (left < right && !mel->active_frames[right-1]) --right;
+    if (left >= right) return 0;
+    *start = left;
+    *end = right;
+    return 1;
 }
 
 NiyahStatus niyah_wave_features(niyah_wave_t *wave, float **features, size_t *valid_samples)
