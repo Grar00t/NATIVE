@@ -10,6 +10,8 @@
 #include <string.h>
 
 _Static_assert(CHAR_BIT == 8, "RIFF requires octets");
+_Static_assert(sizeof(float) == 4 && FLT_RADIX == 2 && FLT_MANT_DIG == 24 && FLT_MAX_EXP == 128,
+               "encoder inputs require binary32 samples");
 _Static_assert(NIYAH_AUDIO_NFFT == NIYAH_AUDIO_WINDOW_SAMPLES, "training window and DFT must match");
 
 static NiyahStatus read_bytes(FILE *stream, void *out, size_t bytes)
@@ -151,7 +153,8 @@ int niyah_wave_read(niyah_wave_t *wave, float *buf, size_t count)
 {
     unsigned char bytes[1024];
     size_t done = 0;
-    if (!wave || !wave->stream || wave->read_failed || (!buf && count) || count > INT_MAX)
+    if (!wave || !wave->stream || wave->read_failed || (!buf && count) ||
+        count > INT_MAX || count > SIZE_MAX / sizeof(*buf))
         return NIYAH_AUDIO_READ_ERROR;
     if (count > wave->remaining) count = wave->remaining;
     while (done < count) {
@@ -286,7 +289,7 @@ static void fft_release(BluesteinPlan *plan)
     free(plan->work);
     free(plan->kernel);
     free(plan->chirp);
-    memset(plan, 0, sizeof(*plan));
+    *plan = (BluesteinPlan){0};
 }
 
 static NiyahStatus fft_prepare(BluesteinPlan *plan, size_t n)

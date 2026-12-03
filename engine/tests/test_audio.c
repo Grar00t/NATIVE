@@ -378,9 +378,110 @@ fail:
     return status;
 }
 
+static int check_riff_bytes(const unsigned char *bytes, size_t count, NiyahStatus expected)
+{
+    niyah_wave_t *wave = NULL;
+    FILE *file = NULL;
+    char path[48];
+    float sample;
+    int status = EXIT_FAILURE, owns_path = 0;
+    REQUIRE(bytes);
+    for (unsigned i = 0; i < 64 && !file; ++i) {
+        int len = snprintf(path, sizeof(path), "niyah-audio-riff-%u.tmp", i);
+        REQUIRE(len > 0 && (size_t)len < sizeof(path));
+        file = fopen(path, "wbx");
+        if (file) owns_path = 1;
+        else REQUIRE(errno == EEXIST);
+    }
+    REQUIRE(file && fwrite(bytes, 1, count, file) == count);
+    int closed = fclose(file);
+    file = NULL;
+    REQUIRE(closed == 0 && niyah_wave_open_ex(path, &wave) == expected);
+    if (expected == NIYAH_OK) {
+        REQUIRE(wave && wave->sample_count == 1 && niyah_wave_read(wave, &sample, 1) == 1);
+        REQUIRE(sample == -1.0f);
+        niyah_wave_close(wave);
+        wave = niyah_wave_open(path);
+        /* Move past the promised data to exercise a short read after a successful open. */
+        REQUIRE(wave && fseek(wave->stream, 0, SEEK_END) == 0);
+        REQUIRE(niyah_wave_read(wave, &sample, 1) == NIYAH_AUDIO_READ_ERROR);
+        REQUIRE(niyah_wave_read(wave, &sample, 1) == NIYAH_AUDIO_READ_ERROR);
+    } else REQUIRE(!wave);
+    status = EXIT_SUCCESS;
+fail:
+    if (file && fclose(file)) status = EXIT_FAILURE;
+    niyah_wave_close(wave);
+    if (owns_path && remove(path)) status = EXIT_FAILURE;
+    return status;
+}
+
+static int test_wave_headers(void)
+{
+    unsigned char riff[] = "RIFF" "\x30\0\0\0" "WAVE"
+        "data" "\x02\0\0\0" "\0\x80" "JUNK" "\x01\0\0\0" "x\0"
+        "fmt " "\x10\0\0\0" "\x01\0\x01\0" "\x80\x3e\0\0"
+        "\0\x7d\0\0" "\x02\0\x10\0";
+    const size_t size = sizeof(riff)-1;
+    const struct { size_t pos; unsigned char value; NiyahStatus status; } issues[] = {
+        {0,'X',NIYAH_ERR_CORRUPT_DATA}, {8,'X',NIYAH_ERR_CORRUPT_DATA},
+        {4,2,NIYAH_ERR_CORRUPT_DATA}, {12,'?',NIYAH_ERR_CORRUPT_DATA},
+        {16,1,NIYAH_ERR_CORRUPT_DATA}, {26,255,NIYAH_ERR_CORRUPT_DATA},
+        {36,15,NIYAH_ERR_CORRUPT_DATA}, {40,3,NIYAH_ERR_INVALID_CONFIG},
+        {42,2,NIYAH_ERR_INVALID_CONFIG}, {49,0,NIYAH_ERR_CORRUPT_DATA},
+        {52,4,NIYAH_ERR_CORRUPT_DATA}, {54,24,NIYAH_ERR_INVALID_CONFIG}
+    };
+    int status = EXIT_FAILURE;
+    REQUIRE(size == 56 && check_riff_bytes(riff, size, NIYAH_OK) == EXIT_SUCCESS);
+    for (size_t i = 0; i < sizeof(issues)/sizeof(issues[0]); ++i) {
+        unsigned char original = riff[issues[i].pos];
+        riff[issues[i].pos] = issues[i].value;
+        REQUIRE(check_riff_bytes(riff, size, issues[i].status) == EXIT_SUCCESS);
+        riff[issues[i].pos] = original;
+    }
+    for (size_t n = 0; n < size; ++n)
+        REQUIRE(check_riff_bytes(riff, n, NIYAH_ERR_CORRUPT_DATA) == EXIT_SUCCESS);
+    status = EXIT_SUCCESS;
+fail:
+    return status;
+}
+
+static int test_mel_overlap(void)
+{
+    double edge[130];
+    float power[201] = {0}, *weights = NULL;
+    int status = EXIT_FAILURE;
+    const double top = 15.0 + 27.0*log(8.0)/log(6.4);
+    for (size_t i = 0; i < 130; ++i) {
+        double mel = top*(double)i/129.0;
+        edge[i] = mel < 15.0 ? mel*200.0/3.0 : 1000.0*pow(6.4, (mel-15.0)/27.0);
+    }
+    for (size_t k = 0; k <= 200; ++k) {
+        double hz = (double)k*40.0, overlap = 0.0;
+        power[k] = 1.0f;
+        weights = niyah_mel_filterbank(power, 400, 16000, 0, 8000, 128);
+        REQUIRE(weights);
+        /* Undo the unit-area gain to measure triangle overlap independently. */
+        for (size_t b = 0; b < 128; ++b)
+            overlap += (double)weights[b]*(edge[b+2]-edge[b])/2.0;
+        double expected = 1.0;
+        if (hz < edge[1]) expected = hz/edge[1];
+        if (hz > edge[128]) expected = (8000.0-hz)/(8000.0-edge[128]);
+        REQUIRE(fabs(overlap-expected) < 1e-7);
+        power[k] = 0.0f;
+        free(weights);
+        weights = NULL;
+    }
+    status = EXIT_SUCCESS;
+fail:
+    free(weights);
+    return status;
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2 || !argv || !argv[1]) return EXIT_FAILURE;
+    if (!strcmp(argv[1], "wave_headers")) return test_wave_headers();
+    if (!strcmp(argv[1], "mel_overlap")) return test_mel_overlap();
     if (!strcmp(argv[1], "wave_read")) return test_wave_read();
     if (!strcmp(argv[1], "wave_close")) return test_wave_close();
     if (!strcmp(argv[1], "resample")) return test_resample();
