@@ -45,6 +45,14 @@ NiyahStatus niyah_transformer_decode_token(const NiyahModel *model,
                                            float *workspace,
                                            size_t workspace_count);
 
+/* Consume one externally supplied input embedding at the next KV position.
+ * The row contains exactly config.embedding_dim finite host floats. It enters
+ * the same layer stack as a token embedding. Caller buffers must be disjoint. */
+NiyahStatus niyah_transformer_decode_embedding(const NiyahModel *model, NiyahKVCache *cache,
+                                             const float *row, size_t width,
+                                             float *logits, size_t logits_count,
+                                             float *workspace, size_t workspace_count);
+
 /* Same as niyah_transformer_decode_token, but adds
  * model->weights[layout.segment_embedding + segment_id * embedding_dim] into
  * the token embedding before layer 0. Requires config->n_segments > 0 and

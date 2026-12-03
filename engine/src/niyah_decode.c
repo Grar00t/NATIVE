@@ -285,195 +285,128 @@ static NiyahStatus niyah_attention_one(float *out,
     return NIYAH_OK;
 }
 
-static NiyahStatus niyah_transformer_decode_token_impl(const NiyahModel *model,
-                                                       NiyahKVCache *cache,
-                                                       uint32_t token,
-                                                       const uint32_t *segment_id,
-                                                       float *logits,
-                                                       size_t logits_count,
-                                                       float *workspace,
-                                                       size_t workspace_count)
+typedef struct {
+    float *hidden, *norm, *q, *k, *v, *attn, *proj, *gate, *up, *scores;
+} DecodeBuffers;
+
+static NiyahStatus decode_buffers(const NiyahModel *model, const NiyahKVCache *cache,
+                                  float *workspace, size_t count, size_t logits_count,
+                                  DecodeBuffers *b)
 {
-    const NiyahModelConfig *config;
-    size_t required_workspace = 0U;
-    size_t expected_cache_values = 0U;
-    size_t head_dim = 0U;
-    size_t kv_dim = 0U;
-    size_t dim;
-    size_t ffn;
-    size_t vocab;
-    size_t position;
-    float *cursor;
-    float *hidden;
-    float *norm;
-    float *q;
-    float *k;
-    float *v;
-    float *attn;
-    float *proj;
-    float *gate;
-    float *up;
-    float *scores;
-    const float *token_embedding;
-    const float *final_norm_weight;
-    const float *lm_head;
-    uint32_t layer_index;
-    NiyahStatus status;
-
-    if (model == NULL || model->weights == NULL || cache == NULL ||
-        logits == NULL || workspace == NULL) {
-        return NIYAH_ERR_INVALID_ARGUMENT;
-    }
-
-    config = &model->config;
-    if (segment_id != NULL && *segment_id >= config->n_segments) {
-        return NIYAH_ERR_INVALID_ARGUMENT;
-    }
-    status = niyah_cache_shape(config, &head_dim, &kv_dim, &expected_cache_values);
-    if (status != NIYAH_OK) {
-        return status;
-    }
-    if (!niyah_cache_matches(cache, config, head_dim, kv_dim, expected_cache_values)) {
-        return NIYAH_ERR_INVALID_CONFIG;
-    }
-    if (cache->next_position >= cache->context_length) {
-        return NIYAH_ERR_INVALID_ARGUMENT;
-    }
-
-    vocab = (size_t)config->vocab_size;
-    if ((size_t)token >= vocab) {
-        return NIYAH_ERR_INVALID_ARGUMENT;
-    }
-    if (logits_count < vocab) {
-        return NIYAH_ERR_BUFFER_TOO_SMALL;
-    }
-    status = niyah_decode_workspace_floats(config, &required_workspace);
-    if (status != NIYAH_OK) {
-        return status;
-    }
-    if (workspace_count < required_workspace) {
-        return NIYAH_ERR_BUFFER_TOO_SMALL;
-    }
-
-    dim = (size_t)config->embedding_dim;
-    ffn = (size_t)config->ffn_hidden_dim;
-    position = cache->next_position;
-
-    cursor = workspace;
-    hidden = cursor; cursor += dim;
-    norm = cursor; cursor += dim;
-    q = cursor; cursor += dim;
-    k = cursor; cursor += kv_dim;
-    v = cursor; cursor += kv_dim;
-    attn = cursor; cursor += dim;
-    proj = cursor; cursor += dim;
-    gate = cursor; cursor += ffn;
-    up = cursor; cursor += ffn;
-    scores = cursor;
-
-    token_embedding = niyah_model_token_embedding_weights(model);
-    if (token_embedding == NULL) return NIYAH_ERR_INVALID_CONFIG;
-    memcpy(hidden, token_embedding + (size_t)token * dim,
-           dim * sizeof(float));
-    if (segment_id != NULL) {
-        size_t i;
-        for (i = 0U; i < dim; ++i) {
-            const float *segment_embedding =
-                niyah_model_segment_embedding_weights(model);
-            if (segment_embedding == NULL) return NIYAH_ERR_INVALID_CONFIG;
-            hidden[i] += segment_embedding[(size_t)(*segment_id) * dim + i];
-        }
-    }
-
-    for (layer_index = 0U; layer_index < config->n_layers; ++layer_index) {
-        NiyahLayerWeightsView layer;
-        const size_t layer_base = (size_t)layer_index * cache->context_length * kv_dim;
-        const size_t cache_offset = layer_base + position * kv_dim;
-        size_t i;
-
-        status = niyah_model_layer_weights_view(model, layer_index, &layer);
-        if (status != NIYAH_OK) {
-            return status;
-        }
-
-        status = niyah_rmsnorm(norm,
-                               hidden,
-                               layer.attn_norm,
-                               dim,
-                               config->rms_norm_eps);
-        if (status != NIYAH_OK) {
-            return status;
-        }
-
-        niyah_matvec(q, layer.wq, norm, dim, dim);
-        niyah_matvec(k, layer.wk, norm, kv_dim, dim);
-        niyah_matvec(v, layer.wv, norm, kv_dim, dim);
-        niyah_apply_rope(q, (size_t)config->n_heads, head_dim, position);
-        niyah_apply_rope(k, (size_t)config->n_kv_heads, head_dim, position);
-
-        memcpy(cache->keys + cache_offset, k, kv_dim * sizeof(float));
-        memcpy(cache->values + cache_offset, v, kv_dim * sizeof(float));
-
-        status = niyah_attention_one(attn,
-                                     q,
-                                     cache,
-                                     layer_index,
-                                     position,
-                                     scores,
-                                     dim,
-                                     (size_t)config->n_heads,
-                                     (size_t)config->n_kv_heads,
-                                     head_dim,
-                                     kv_dim);
-        if (status != NIYAH_OK) {
-            return status;
-        }
-
-        niyah_matvec(proj, layer.wo, attn, dim, dim);
-        for (i = 0U; i < dim; ++i) {
-            hidden[i] += proj[i];
-        }
-
-        status = niyah_rmsnorm(norm,
-                               hidden,
-                               layer.ffn_norm,
-                               dim,
-                               config->rms_norm_eps);
-        if (status != NIYAH_OK) {
-            return status;
-        }
-        niyah_matvec(gate, layer.w_gate, norm, ffn, dim);
-        niyah_matvec(up, layer.w_up, norm, ffn, dim);
-        for (i = 0U; i < ffn; ++i) {
-            gate[i] = niyah_silu(gate[i]) * up[i];
-        }
-        niyah_matvec(proj, layer.w_down, gate, dim, ffn);
-        for (i = 0U; i < dim; ++i) {
-            hidden[i] += proj[i];
-        }
-    }
-
-    final_norm_weight = niyah_model_final_norm_weights(model);
-    lm_head = niyah_model_lm_head_weights(model);
-    if (final_norm_weight == NULL || lm_head == NULL) {
-        return NIYAH_ERR_INVALID_CONFIG;
-    }
-    status = niyah_rmsnorm(norm,
-                           hidden,
-                           final_norm_weight,
-                           dim,
-                           config->rms_norm_eps);
-    if (status != NIYAH_OK) {
-        return status;
-    }
-    niyah_matvec(logits,
-                 lm_head,
-                 norm,
-                 vocab,
-                 dim);
-
-    cache->next_position = position + 1U;
+    size_t hd, kd, values, required;
+    if (!model || !model->weights || !cache || !workspace || !b) return NIYAH_ERR_INVALID_ARGUMENT;
+    const NiyahModelConfig *c = &model->config;
+    NiyahStatus status = niyah_cache_shape(c, &hd, &kd, &values);
+    if (status != NIYAH_OK) return status;
+    if (!niyah_cache_matches(cache, c, hd, kd, values)) return NIYAH_ERR_INVALID_CONFIG;
+    if (cache->next_position >= cache->context_length) return NIYAH_ERR_INVALID_ARGUMENT;
+    status = niyah_decode_workspace_floats(c, &required);
+    if (status != NIYAH_OK) return status;
+    if (count < required || logits_count < c->vocab_size) return NIYAH_ERR_BUFFER_TOO_SMALL;
+    size_t dim = c->embedding_dim;
+    b->hidden = workspace;
+    b->norm = b->hidden + dim;
+    b->q = b->norm + dim;
+    b->k = b->q + dim;
+    b->v = b->k + kd;
+    b->attn = b->v + kd;
+    b->proj = b->attn + dim;
+    b->gate = b->proj + dim;
+    b->up = b->gate + c->ffn_hidden_dim;
+    b->scores = b->up + c->ffn_hidden_dim;
     return NIYAH_OK;
+}
+
+static NiyahStatus decode_layer(const NiyahModel *model, NiyahKVCache *cache,
+                                uint32_t index, DecodeBuffers *b)
+{
+    NiyahLayerWeightsView w;
+    if (!model || !cache || !b) return NIYAH_ERR_INVALID_ARGUMENT;
+    const NiyahModelConfig *c = &model->config;
+    size_t dim = c->embedding_dim, kd = cache->kv_dim, ffn = c->ffn_hidden_dim;
+    size_t pos = cache->next_position, offset = ((size_t)index * cache->context_length + pos) * kd;
+    NiyahStatus status = niyah_model_layer_weights_view(model, index, &w);
+    if (status != NIYAH_OK) return status;
+    status = niyah_rmsnorm(b->norm, b->hidden, w.attn_norm, dim, c->rms_norm_eps);
+    if (status != NIYAH_OK) return status;
+    niyah_matvec(b->q, w.wq, b->norm, dim, dim);
+    niyah_matvec(b->k, w.wk, b->norm, kd, dim);
+    niyah_matvec(b->v, w.wv, b->norm, kd, dim);
+    niyah_apply_rope(b->q, c->n_heads, cache->head_dim, pos);
+    niyah_apply_rope(b->k, c->n_kv_heads, cache->head_dim, pos);
+    memcpy(cache->keys + offset, b->k, kd * sizeof(float));
+    memcpy(cache->values + offset, b->v, kd * sizeof(float));
+    status = niyah_attention_one(b->attn, b->q, cache, index, pos, b->scores, dim,
+                                 c->n_heads, c->n_kv_heads, cache->head_dim, kd);
+    if (status != NIYAH_OK) return status;
+    niyah_matvec(b->proj, w.wo, b->attn, dim, dim);
+    for (size_t i = 0; i < dim; ++i) b->hidden[i] += b->proj[i];
+    status = niyah_rmsnorm(b->norm, b->hidden, w.ffn_norm, dim, c->rms_norm_eps);
+    if (status != NIYAH_OK) return status;
+    niyah_matvec(b->gate, w.w_gate, b->norm, ffn, dim);
+    niyah_matvec(b->up, w.w_up, b->norm, ffn, dim);
+    for (size_t i = 0; i < ffn; ++i) b->gate[i] = niyah_silu(b->gate[i]) * b->up[i];
+    niyah_matvec(b->proj, w.w_down, b->gate, dim, ffn);
+    for (size_t i = 0; i < dim; ++i) b->hidden[i] += b->proj[i];
+    return NIYAH_OK;
+}
+
+static NiyahStatus decode_hidden(const NiyahModel *model, NiyahKVCache *cache,
+                                 DecodeBuffers *b, float *logits)
+{
+    if (!model || !cache || !b || !logits) return NIYAH_ERR_INVALID_ARGUMENT;
+    const NiyahModelConfig *c = &model->config;
+    for (uint32_t i = 0; i < c->n_layers; ++i) {
+        NiyahStatus status = decode_layer(model, cache, i, b);
+        if (status != NIYAH_OK) return status;
+    }
+    const float *norm_weight = niyah_model_final_norm_weights(model);
+    const float *head = niyah_model_lm_head_weights(model);
+    if (!norm_weight || !head) return NIYAH_ERR_INVALID_CONFIG;
+    NiyahStatus status = niyah_rmsnorm(b->norm, b->hidden, norm_weight,
+                                      c->embedding_dim, c->rms_norm_eps);
+    if (status != NIYAH_OK) return status;
+    niyah_matvec(logits, head, b->norm, c->vocab_size, c->embedding_dim);
+    ++cache->next_position;
+    return NIYAH_OK;
+}
+
+static NiyahStatus niyah_transformer_decode_token_impl(const NiyahModel *model, NiyahKVCache *cache,
+                                                       uint32_t token, const uint32_t *segment_id,
+                                                       float *logits, size_t logits_count,
+                                                       float *workspace, size_t workspace_count)
+{
+    DecodeBuffers b;
+    if (!model || !logits || token >= model->config.vocab_size ||
+        (segment_id && *segment_id >= model->config.n_segments)) return NIYAH_ERR_INVALID_ARGUMENT;
+    NiyahStatus status = decode_buffers(model, cache, workspace, workspace_count, logits_count, &b);
+    if (status != NIYAH_OK) return status;
+    const size_t dim = model->config.embedding_dim;
+    const float *table = niyah_model_token_embedding_weights(model);
+    if (!table) return NIYAH_ERR_INVALID_CONFIG;
+    memcpy(b.hidden, table + (size_t)token * dim, dim * sizeof(float));
+    if (segment_id) {
+        const float *segments = niyah_model_segment_embedding_weights(model);
+        if (!segments) return NIYAH_ERR_INVALID_CONFIG;
+        const float *row = segments + (size_t)*segment_id * dim;
+        for (size_t i = 0; i < dim; ++i) b.hidden[i] += row[i];
+    }
+    return decode_hidden(model, cache, &b, logits);
+}
+
+NiyahStatus niyah_transformer_decode_embedding(const NiyahModel *model, NiyahKVCache *cache,
+                                             const float *row, size_t width,
+                                             float *logits, size_t logits_count,
+                                             float *workspace, size_t workspace_count)
+{
+    DecodeBuffers b;
+    if (!model || !row || !logits || width != model->config.embedding_dim)
+        return NIYAH_ERR_INVALID_ARGUMENT;
+    NiyahStatus status = decode_buffers(model, cache, workspace, workspace_count, logits_count, &b);
+    if (status != NIYAH_OK) return status;
+    for (size_t i = 0; i < width; ++i) if (!isfinite(row[i])) return NIYAH_ERR_INVALID_ARGUMENT;
+    memcpy(b.hidden, row, width * sizeof(*row));
+    return decode_hidden(model, cache, &b, logits);
 }
 
 NiyahStatus niyah_transformer_decode_token(const NiyahModel *model,
