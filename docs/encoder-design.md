@@ -47,3 +47,9 @@ build/phase1-gpu/niyah run --audio engine/tests/fixtures/audio/sine_440hz.wav \
 ```
 
 The default text backend is CPU with a four-token greedy budget. `--backend cuda` runs the text decoder on the GPU. The acoustic stub produces host FP32 zeros in either case. Use `--max-new-tokens`, `--temperature` and `--seed` to control generation. The CLI first looks for `tok.bin` beside the checkpoint and then in its parent directory. `--tokenizer FILE` selects a specific local tokenizer. Stdout carries the decoded text bytes. Stderr identifies the stub, loaded weights, number of acoustic and cached prefix positions, generated token count and stop reason.
+
+## Workstation verification
+
+The one-second 440 Hz fixture and the recovered `cuda-stage-0034.ckpt` produced ten acoustic rows, eleven prefilled positions and four generated tokens with the default budget. The CPU and CUDA text decoders both reached the token budget. A 30-second silent WAV on CUDA produced 300 acoustic rows and 301 prefilled positions. On CPU, one-second silence and tone yielded identical text bytes, as required by the zero stub. These runs exercise the real tokenizer and text weights.
+
+The decode tests also pass learned token embeddings as external rows and compare logits with the ordinary token path. They then replace a row and check that a later token's logits change. This exercises conditioning independently of the zero stub.

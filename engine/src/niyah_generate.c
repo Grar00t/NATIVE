@@ -133,10 +133,11 @@ NiyahStatus niyah_generate_continue_ex(const NiyahGenerationContinuation *c,
     if (!result) return status;
     *result = (NiyahGenerationResult){0};
     if (!c || !c->state || !c->decode || !c->logits || !config || !out || !c->vocab_size ||
-        c->vocab_size > SIZE_MAX/sizeof(*c->logits) || !c->prefix_positions ||
+        c->vocab_size > UINT32_MAX || c->vocab_size > SIZE_MAX/sizeof(*c->logits) || !c->prefix_positions ||
         c->prefix_positions > c->context_length || !config->max_new_tokens ||
         config->max_new_tokens > c->context_length - c->prefix_positions ||
-        config->max_new_tokens > capacity || (config->stop_on_eos && config->eos_token >= c->vocab_size))
+        config->max_new_tokens > capacity || config->max_new_tokens > SIZE_MAX/sizeof(*out) ||
+        (config->stop_on_eos && config->eos_token >= c->vocab_size))
         return status;
     status = niyah_sampler_init(&sampler, &config->sampler);
     if (status == NIYAH_OK) status = sample_continuation(c, config, &sampler, out, result, &report);
