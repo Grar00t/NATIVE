@@ -3062,319 +3062,107 @@ extern "C" int niyah_cuda_train_backward_full(
     return 0;
 }
 
-extern "C" int niyah_cuda_decode_token(
-    const NiyahCudaModelState *model_state,
-    NiyahCudaDecodeState *decode_state,
-    uint32_t token,
-    float *logits,
-    size_t logits_count)
-{
-    const NiyahModelConfig *config;
-    float *workspace;
-    float *hidden;
-    float *norm;
-    float *q;
-    float *k;
-    float *v;
-    float *attn;
-    float *proj;
-    float *gate;
-    float *up;
-    float *scores;
+struct CudaDecodeBuffers {
+    float *hidden, *norm, *q, *k, *v, *attn, *proj, *gate, *up, *scores;
     unsigned int *attention_status;
-    unsigned int host_attention_status = 0U;
-    size_t dim;
-    size_t ffn;
-    size_t kv_dim;
-    size_t vocab;
-    size_t position;
-    size_t embedding_delta;
-    size_t embedding_offset;
-    size_t embedding_bytes;
-    size_t kv_bytes;
-    size_t score_floats;
-    uint32_t layer_index;
+};
 
-    if (!niyah_cuda_decode_state_matches_model(
-            decode_state, model_state) ||
-        logits == NULL) {
-        return 1;
-    }
-
-    config = &model_state->config;
-    dim = (size_t)config->embedding_dim;
-    ffn = (size_t)config->ffn_hidden_dim;
-    kv_dim = decode_state->kv_dim;
-    vocab = (size_t)config->vocab_size;
-    position = decode_state->next_position;
-
-    if ((size_t)token >= vocab ||
-        logits_count < vocab ||
-        position >= decode_state->context_length ||
-        !niyah_cuda_size_mul_ok(
-            (size_t)token, dim, &embedding_delta) ||
-        !niyah_cuda_size_add_ok(
-            model_state->layout.token_embedding,
-            embedding_delta,
-            &embedding_offset) ||
-        embedding_offset > model_state->weight_count ||
-        dim > model_state->weight_count - embedding_offset ||
-        !niyah_cuda_size_mul_ok(
-            dim, sizeof(float), &embedding_bytes) ||
-        !niyah_cuda_size_mul_ok(
-            kv_dim, sizeof(float), &kv_bytes) ||
-        !niyah_cuda_size_mul_ok(
-            (size_t)config->n_heads,
-            decode_state->context_length,
-            &score_floats)) {
-        return 1;
-    }
-
-    workspace =
-        (float *)decode_state->device_workspace;
-
-    hidden = workspace;
-    norm = hidden + dim;
-    q = norm + dim;
-    k = q + dim;
-    v = k + kv_dim;
-    attn = v + kv_dim;
-    proj = attn + dim;
-    gate = proj + dim;
-    up = gate + ffn;
-    scores = up + ffn;
-
-    if ((size_t)(scores - workspace) >
-            decode_state->workspace_floats ||
-        score_floats >=
-            decode_state->workspace_floats -
-                (size_t)(scores - workspace)) {
-        return 1;
-    }
-
-    attention_status =
-        (unsigned int *)(scores + score_floats);
-
-    if (cudaMemset(
-            attention_status,
-            0,
-            sizeof(*attention_status)) != cudaSuccess) {
-        return 1;
-    }
-
-    if (cudaMemcpy(
-            hidden,
-            (const float *)model_state->device_weights +
-                embedding_offset,
-            embedding_bytes,
-            cudaMemcpyDeviceToDevice) != cudaSuccess) {
-        return 1;
-    }
-
-    for (layer_index = 0U;
-         layer_index < config->n_layers;
-         ++layer_index) {
-        NiyahLayerLayout layer;
-        size_t per_layer;
-        size_t layer_base;
-        size_t position_delta;
-        size_t cache_offset;
-
-        if (niyah_cuda_layer_layout(
-                model_state,
-                layer_index,
-                &layer) != 0 ||
-            !niyah_cuda_size_mul_ok(
-                decode_state->context_length,
-                kv_dim,
-                &per_layer) ||
-            !niyah_cuda_size_mul_ok(
-                (size_t)layer_index,
-                per_layer,
-                &layer_base) ||
-            !niyah_cuda_size_mul_ok(
-                position,
-                kv_dim,
-                &position_delta) ||
-            !niyah_cuda_size_add_ok(
-                layer_base,
-                position_delta,
-                &cache_offset) ||
-            cache_offset >
-                decode_state->values_per_tensor ||
-            kv_dim >
-                decode_state->values_per_tensor -
-                    cache_offset) {
-            return 1;
-        }
-
-        if (niyah_cuda_rmsnorm_device(
-                model_state,
-                norm,
-                hidden,
-                layer.attn_norm,
-                dim) != 0) {
-            return 1;
-        }
-
-        if (niyah_cuda_model_state_matvec_device_launch(
-                model_state,
-                layer.wq,
-                norm,
-                q,
-                dim,
-                dim) != 0 ||
-            niyah_cuda_model_state_matvec_device_launch(
-                model_state,
-                layer.wk,
-                norm,
-                k,
-                kv_dim,
-                dim) != 0 ||
-            niyah_cuda_model_state_matvec_device_launch(
-                model_state,
-                layer.wv,
-                norm,
-                v,
-                kv_dim,
-                dim) != 0) {
-            return 1;
-        }
-
-        if (niyah_cuda_rope_device(
-                q,
-                1U,
-                (size_t)config->n_heads,
-                decode_state->head_dim,
-                position,
-                1.0f) != 0 ||
-            niyah_cuda_rope_device(
-                k,
-                1U,
-                (size_t)config->n_kv_heads,
-                decode_state->head_dim,
-                position,
-                1.0f) != 0) {
-            return 1;
-        }
-
-        if (cudaMemcpy(
-                (float *)decode_state->device_keys +
-                    cache_offset,
-                k,
-                kv_bytes,
-                cudaMemcpyDeviceToDevice) != cudaSuccess ||
-            cudaMemcpy(
-                (float *)decode_state->device_values +
-                    cache_offset,
-                v,
-                kv_bytes,
-                cudaMemcpyDeviceToDevice) != cudaSuccess) {
-            return 1;
-        }
-
-        if (niyah_cuda_attention_one_device(
-                attn,
-                q,
-                decode_state,
-                layer_index,
-                position,
-                scores,
-                attention_status) != 0) {
-            return 1;
-        }
-
-        if (niyah_cuda_model_state_matvec_device_launch(
-                model_state,
-                layer.wo,
-                attn,
-                proj,
-                dim,
-                dim) != 0 ||
-            niyah_cuda_add_device(
-                hidden,
-                proj,
-                dim) != 0) {
-            return 1;
-        }
-
-        if (niyah_cuda_rmsnorm_device(
-                model_state,
-                norm,
-                hidden,
-                layer.ffn_norm,
-                dim) != 0) {
-            return 1;
-        }
-
-        if (niyah_cuda_model_state_matvec_device_launch(
-                model_state,
-                layer.w_gate,
-                norm,
-                gate,
-                ffn,
-                dim) != 0 ||
-            niyah_cuda_model_state_matvec_device_launch(
-                model_state,
-                layer.w_up,
-                norm,
-                up,
-                ffn,
-                dim) != 0 ||
-            niyah_cuda_silu_mul_device(
-                gate,
-                up,
-                ffn) != 0 ||
-            niyah_cuda_model_state_matvec_device_launch(
-                model_state,
-                layer.w_down,
-                gate,
-                proj,
-                dim,
-                ffn) != 0 ||
-            niyah_cuda_add_device(
-                hidden,
-                proj,
-                dim) != 0) {
-            return 1;
-        }
-    }
-
-    if (niyah_cuda_rmsnorm_device(
-            model_state,
-            norm,
-            hidden,
-            model_state->layout.final_norm,
-            dim) != 0 ||
-        niyah_cuda_model_state_matvec_device_launch(
-            model_state,
-            model_state->layout.lm_head,
-            norm,
-            decode_state->device_logits,
-            vocab,
-            dim) != 0) {
-        return 1;
-    }
-
-    if (cudaMemcpy(
-            &host_attention_status,
-            attention_status,
-            sizeof(host_attention_status),
-            cudaMemcpyDeviceToHost) != cudaSuccess ||
-        host_attention_status != 0U) {
-        return 1;
-    }
-
-    if (cudaMemcpy(
-            logits,
-            decode_state->device_logits,
-            vocab * sizeof(float),
-            cudaMemcpyDeviceToHost) != cudaSuccess) {
-        return 1;
-    }
-
-    decode_state->next_position = position + 1U;
+static int cuda_decode_buffers(const NiyahCudaDecodeState *s, CudaDecodeBuffers *b)
+{
+    size_t score_count;
+    if (!s || !s->device_workspace || !b ||
+        !niyah_cuda_size_mul_ok(s->config.n_heads, s->context_length, &score_count)) return 1;
+    const size_t dim = s->config.embedding_dim;
+    b->hidden = (float *)s->device_workspace;
+    b->norm = b->hidden + dim;
+    b->q = b->norm + dim;
+    b->k = b->q + dim;
+    b->v = b->k + s->kv_dim;
+    b->attn = b->v + s->kv_dim;
+    b->proj = b->attn + dim;
+    b->gate = b->proj + dim;
+    b->up = b->gate + s->config.ffn_hidden_dim;
+    b->scores = b->up + s->config.ffn_hidden_dim;
+    const size_t used = (size_t)(b->scores - b->hidden);
+    if (used >= s->workspace_floats || score_count >= s->workspace_floats-used) return 1;
+    b->attention_status = (unsigned int *)(b->scores + score_count);
     return 0;
+}
+
+static int cuda_decode_layer(const NiyahCudaModelState *m, NiyahCudaDecodeState *s,
+                             uint32_t index, const CudaDecodeBuffers *b)
+{
+    NiyahLayerLayout w;
+    if (!m || !s || !b || niyah_cuda_layer_layout(m, index, &w)) return 1;
+    const size_t dim = m->config.embedding_dim, kd = s->kv_dim, ffn = m->config.ffn_hidden_dim;
+    const size_t pos = s->next_position;
+    /* The validated cache geometry bounds the complete layer and its position. */
+    const size_t offset = ((size_t)index * s->context_length + pos) * kd;
+    if (offset > s->values_per_tensor || kd > s->values_per_tensor-offset) return 1;
+    if (niyah_cuda_rmsnorm_device(m,b->norm,b->hidden,w.attn_norm,dim) ||
+        niyah_cuda_model_state_matvec_device_launch(m,w.wq,b->norm,b->q,dim,dim) ||
+        niyah_cuda_model_state_matvec_device_launch(m,w.wk,b->norm,b->k,kd,dim) ||
+        niyah_cuda_model_state_matvec_device_launch(m,w.wv,b->norm,b->v,kd,dim) ||
+        niyah_cuda_rope_device(b->q,1U,m->config.n_heads,s->head_dim,pos,1.0f) ||
+        niyah_cuda_rope_device(b->k,1U,m->config.n_kv_heads,s->head_dim,pos,1.0f)) return 1;
+    if (cudaMemcpy((float *)s->device_keys+offset,b->k,kd*sizeof(float),cudaMemcpyDeviceToDevice) != cudaSuccess ||
+        cudaMemcpy((float *)s->device_values+offset,b->v,kd*sizeof(float),cudaMemcpyDeviceToDevice) != cudaSuccess)
+        return 1;
+    if (niyah_cuda_attention_one_device(b->attn,b->q,s,index,pos,b->scores,b->attention_status) ||
+        niyah_cuda_model_state_matvec_device_launch(m,w.wo,b->attn,b->proj,dim,dim) ||
+        niyah_cuda_add_device(b->hidden,b->proj,dim) ||
+        niyah_cuda_rmsnorm_device(m,b->norm,b->hidden,w.ffn_norm,dim)) return 1;
+    return niyah_cuda_model_state_matvec_device_launch(m,w.w_gate,b->norm,b->gate,ffn,dim) ||
+           niyah_cuda_model_state_matvec_device_launch(m,w.w_up,b->norm,b->up,ffn,dim) ||
+           niyah_cuda_silu_mul_device(b->gate,b->up,ffn) ||
+           niyah_cuda_model_state_matvec_device_launch(m,w.w_down,b->gate,b->proj,dim,ffn) ||
+           niyah_cuda_add_device(b->hidden,b->proj,dim);
+}
+
+static int cuda_decode_row(const NiyahCudaModelState *m, NiyahCudaDecodeState *s,
+                           const float *row, cudaMemcpyKind direction, float *logits, size_t count)
+{
+    CudaDecodeBuffers b;
+    unsigned int attention_status = 0;
+    if (!m || !s || !row || !logits || !niyah_cuda_decode_state_matches_model(s,m) ||
+        s->next_position >= s->context_length || count < m->config.vocab_size ||
+        cuda_decode_buffers(s,&b)) return 1;
+    size_t dim = m->config.embedding_dim, vocab = m->config.vocab_size;
+    if (dim > SIZE_MAX/sizeof(float) || vocab > SIZE_MAX/sizeof(float) || s->kv_dim > SIZE_MAX/sizeof(float))
+        return 1;
+    if (cudaMemset(b.attention_status,0,sizeof(*b.attention_status)) != cudaSuccess ||
+        cudaMemcpy(b.hidden,row,dim*sizeof(float),direction) != cudaSuccess) return 1;
+    for (uint32_t i = 0; i < m->config.n_layers; ++i)
+        if (cuda_decode_layer(m,s,i,&b)) return 1;
+    if (niyah_cuda_rmsnorm_device(m,b.norm,b.hidden,m->layout.final_norm,dim) ||
+        niyah_cuda_model_state_matvec_device_launch(m,m->layout.lm_head,b.norm,s->device_logits,vocab,dim) ||
+        cudaMemcpy(&attention_status,b.attention_status,sizeof(attention_status),cudaMemcpyDeviceToHost) != cudaSuccess ||
+        attention_status || cudaMemcpy(logits,s->device_logits,vocab*sizeof(float),cudaMemcpyDeviceToHost) != cudaSuccess)
+        return 1;
+    ++s->next_position;
+    return 0;
+}
+
+extern "C" int niyah_cuda_decode_token(const NiyahCudaModelState *m, NiyahCudaDecodeState *s,
+                                       uint32_t token, float *logits, size_t count)
+{
+    size_t delta, offset;
+    if (!niyah_cuda_decode_state_matches_model(s,m) || !logits || token >= m->config.vocab_size ||
+        !niyah_cuda_size_mul_ok(token,m->config.embedding_dim,&delta) ||
+        !niyah_cuda_size_add_ok(m->layout.token_embedding,delta,&offset) ||
+        offset > m->weight_count || m->config.embedding_dim > m->weight_count-offset) return 1;
+    const float *row = (const float *)m->device_weights + offset;
+    return cuda_decode_row(m,s,row,cudaMemcpyDeviceToDevice,logits,count);
+}
+
+extern "C" int niyah_cuda_decode_embedding(const NiyahCudaModelState *m, NiyahCudaDecodeState *s,
+                                           const float *row, size_t width, float *logits, size_t count)
+{
+    if (!m || !s || !row || !logits || width != m->config.embedding_dim ||
+        !niyah_cuda_decode_state_matches_model(s,m) || count < m->config.vocab_size ||
+        s->next_position >= s->context_length) return 1;
+    for (size_t i = 0; i < width; ++i) if (!isfinite(row[i])) return 1;
+    return cuda_decode_row(m,s,row,cudaMemcpyHostToDevice,logits,count);
 }
 
 static NiyahStatus niyah_cuda_generation_fail(

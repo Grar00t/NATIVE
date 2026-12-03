@@ -235,6 +235,10 @@ int niyah_cuda_decode_token(
     float *logits,
     size_t logits_count);
 
+/* Feed one finite host FP32 row into the persistent device KV cache. */
+int niyah_cuda_decode_embedding(const NiyahCudaModelState *model, NiyahCudaDecodeState *decode,
+                                const float *row, size_t width, float *logits, size_t logits_count);
+
 NiyahStatus niyah_cuda_generate(
     const NiyahCudaModelState *model_state,
     NiyahCudaDecodeState *decode_state,
