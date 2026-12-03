@@ -81,6 +81,13 @@ float *niyah_log_normalize(const float *mel_spec, size_t n_frames, size_t n_bins
 NiyahStatus niyah_frame(const float *mono, size_t count, size_t index,
                         const float *window, float *frame, size_t capacity);
 
+/* Extract one 16 kHz mono utterance. window supplies the 400 periodic Hann
+ * values already cached in its WAVE handle or returned by niyah_hann_window.
+ * On success *out owns 128 contiguous float rows of 3000 frames (mel-major).
+ * Empty input yields silence. This prepares the FP32 input to the encoder. */
+NiyahStatus niyah_audio_features(const float *mono, size_t count, const float *window,
+                                 float **out);
+
 #ifdef __cplusplus
 }
 #endif

@@ -553,3 +553,47 @@ NiyahStatus niyah_frame(const float *mono, size_t count, size_t index,
     }
     return NIYAH_OK;
 }
+
+NiyahStatus niyah_audio_features(const float *mono, size_t count, const float *window,
+                                 float **out)
+{
+    BluesteinPlan fft = {0};
+    MelBank bank = {0};
+    float frame[NIYAH_AUDIO_WINDOW_SAMPLES], power[NIYAH_AUDIO_FFT_BINS];
+    complex_float spectrum[NIYAH_AUDIO_NFFT];
+    float *features = NULL;
+    const size_t frames = NIYAH_AUDIO_MAX_FRAMES, bands = NIYAH_AUDIO_NUM_MEL_BINS;
+    NiyahStatus status = NIYAH_ERR_INVALID_ARGUMENT;
+    if (!out) return status;
+    *out = NULL;
+    if ((!mono && count) || !window) return status;
+    if (count > SIZE_MAX/sizeof(*mono) || frames > SIZE_MAX/sizeof(*features)/bands)
+        return NIYAH_ERR_OVERFLOW;
+    status = fft_prepare(&fft, NIYAH_AUDIO_NFFT);
+    if (status != NIYAH_OK) goto cleanup;
+    status = mel_prepare(&bank, NIYAH_AUDIO_NFFT, NIYAH_AUDIO_SAMPLE_RATE,
+                         NIYAH_AUDIO_FMIN, NIYAH_AUDIO_FMAX, bands);
+    if (status != NIYAH_OK) goto cleanup;
+    features = malloc(frames*bands*sizeof(*features));
+    if (!features) { status = NIYAH_ERR_OUT_OF_MEMORY; goto cleanup; }
+    for (size_t i = 0; i < frames; ++i) {
+        status = niyah_frame(mono, count, i, window, frame, NIYAH_AUDIO_WINDOW_SAMPLES);
+        if (status != NIYAH_OK) goto cleanup;
+        status = fft_apply(&fft, frame, spectrum);
+        if (status != NIYAH_OK) goto cleanup;
+        status = niyah_power_spectrum_checked(spectrum, NIYAH_AUDIO_NFFT, power, NIYAH_AUDIO_FFT_BINS);
+        if (status != NIYAH_OK) goto cleanup;
+        status = mel_apply(&bank, power, features+i, frames);
+        if (status != NIYAH_OK) goto cleanup;
+    }
+    status = normalize_powers(features, features, frames*bands);
+    if (status == NIYAH_OK) {
+        *out = features;
+        features = NULL;
+    }
+cleanup:
+    free(features);
+    mel_release(&bank);
+    fft_release(&fft);
+    return status;
+}
