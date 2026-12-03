@@ -1,4 +1,7 @@
 #include "niyah_prompt_contract.h"
+#ifdef NIYAH_CLI_AUDIO
+#include "niyah_audio_run.h"
+#endif
 #include "niyah_publish_internal.h"
 #include "niyah/baseline.h"
 #include "niyah/checkpoint.h"
@@ -100,6 +103,12 @@ static void usage(FILE *stream)
         "      [--format text|shard]\n"
         "      [--sequence-length N]\n"
         "\n"
+#ifdef NIYAH_CLI_AUDIO
+        "  niyah run --audio FILE.wav --checkpoint CKPT --adapter FILE.pt\n"
+        "      [--tokenizer TOK] [--max-new-tokens N (default 4)] [--backend cpu|cuda]\n"
+        "      [--temperature F] [--seed N]  (zero encoder, pipeline test)\n"
+        "\n"
+#endif
         "  niyah run --tokenizer TOK --checkpoint CKPT --prompt TEXT\n"
         "      --max-new-tokens N [--temperature F] [--seed N]\n"
         "      [--prompt-prefix TEXT] [--prompt-suffix TEXT]\n"
@@ -1788,6 +1797,88 @@ static int parse_run_options(
            options->max_new_tokens > 0U;
 }
 
+static int write_run_tokens(const NiyahTokenizer *tokenizer, const uint32_t *tokens,
+                            const NiyahGenerationResult *result, const NiyahGenerationStopReport *stop)
+{
+    uint8_t *decoded = NULL;
+    size_t bytes = 0;
+    const char *stage = "decode_query";
+    if (!tokenizer || !tokens || !result || !stop) return fail_status(stage,NIYAH_ERR_INVALID_ARGUMENT);
+    NiyahStatus status = niyah_tokenizer_decode(tokenizer,tokens,result->generated_tokens,NULL,0,&bytes);
+    if (status != NIYAH_OK) goto fail;
+    stage = "decode_allocation";
+    decoded = malloc(bytes ? bytes : 1);
+    if (!decoded) { status = NIYAH_ERR_OUT_OF_MEMORY; goto fail; }
+    stage = "decode";
+    status = niyah_tokenizer_decode(tokenizer,tokens,result->generated_tokens,decoded,bytes,&bytes);
+    if (status != NIYAH_OK) goto fail;
+#if defined(_WIN32)
+    /* The tokenizer emits bytes. Preserve LF when stdout is redirected on Windows. */
+    stage = "stdout_mode";
+    if (_setmode(_fileno(stdout), _O_BINARY) == -1) { status = NIYAH_ERR_IO; goto fail; }
+#endif
+    stage = "stdout_write";
+    if ((bytes && fwrite(decoded,1,bytes,stdout) != bytes) || fputc('\n',stdout) == EOF || fflush(stdout)) {
+        status = NIYAH_ERR_IO;
+        goto fail;
+    }
+    free(decoded);
+    return (stop->reason == NIYAH_STOP_SINGLE_TOKEN_LOOP || stop->reason == NIYAH_STOP_MULTI_TOKEN_LOOP ||
+            stop->reason == NIYAH_STOP_ENTROPY_FLOOR) ? 20 : 0;
+fail:
+    free(decoded);
+    return fail_status(stage,status);
+}
+
+#ifdef NIYAH_CLI_AUDIO
+static int parse_audio_run(int argc, char **argv, NiyahAudioRunOptions *o)
+{
+    if (!argv || !o || argc < 2 || (argc-2)%2) return 0;
+    *o = (NiyahAudioRunOptions){0};
+    o->generation = (NiyahGenerationConfig){4,NIYAH_TOKEN_EOS,1,{0.0f,1}};
+    for (int i = 2; i < argc; i += 2) {
+        const char *key = argv[i], *v = argv[i+1];
+        if (!key || !v || !*v) return 0;
+        if (!strcmp(key,"--audio") && !o->wave_path) o->wave_path = v;
+        else if (!strcmp(key,"--checkpoint") && !o->checkpoint_path) o->checkpoint_path = v;
+        else if (!strcmp(key,"--adapter") && !o->adapter_path) o->adapter_path = v;
+        else if (!strcmp(key,"--tokenizer") && !o->tokenizer_path) o->tokenizer_path = v;
+        else if (!strcmp(key,"--max-new-tokens")) {
+            if (!parse_positive_size_decimal(v,&o->generation.max_new_tokens)) return 0;
+        } else if (!strcmp(key,"--temperature")) {
+            if (!parse_float_value(v,&o->generation.sampler.temperature) || o->generation.sampler.temperature < 0) return 0;
+        } else if (!strcmp(key,"--seed")) {
+            if (!parse_u64(v,&o->generation.sampler.seed)) return 0;
+        } else if (!strcmp(key,"--backend")) {
+            if (strcmp(v,"cpu") && strcmp(v,"cuda")) return 0;
+            o->use_cuda = !strcmp(v,"cuda");
+        } else return 0;
+    }
+    return o->wave_path && o->checkpoint_path && o->adapter_path;
+}
+
+static int audio_run_command(int argc, char **argv)
+{
+    NiyahAudioRunOptions o;
+    NiyahAudioRunResult out = {0};
+    const char *stage = "audio_options";
+    if (!parse_audio_run(argc,argv,&o)) { usage(stderr); return 2; }
+#ifndef NIYAH_CLI_ENABLE_CUDA
+    if (o.use_cuda) { fputs("backend_unavailable=cuda\n",stderr); return 2; }
+#endif
+    NiyahStatus status = niyah_cli_audio_run(&o,&out,&stage);
+    if (status != NIYAH_OK) return fail_status(stage,status);
+    fprintf(stderr,"encoder=zero_stub whisper_weights_loaded=0 adapter_weights_loaded=0 "
+            "projection_weights_loaded=0 transcription=unavailable backend=%s acoustic_steps=%zu "
+            "prefix_positions=%zu generated_tokens=%zu stop_reason=%s\n",
+            o.use_cuda ? "cuda" : "cpu", out.acoustic_steps, out.generation.prompt_tokens,
+            out.generation.generated_tokens, niyah_stop_name(out.stop.reason));
+    int rc = write_run_tokens(out.tokenizer,out.tokens,&out.generation,&out.stop);
+    niyah_cli_audio_result_free(&out);
+    return rc;
+}
+#endif
+
 static int run_command(int argc, char **argv)
 {
     NiyahRunOptions options;
@@ -1807,7 +1898,6 @@ static int run_command(int argc, char **argv)
 #ifdef NIYAH_CLI_ENABLE_CUDA
     float *cuda_workspace = NULL;
 #endif
-    uint8_t *decoded = NULL;
     char *runtime_prompt = NULL;
     char *sidecar_prompt_prefix = NULL;
     char *sidecar_prompt_suffix = NULL;
@@ -1818,7 +1908,6 @@ static int run_command(int argc, char **argv)
     size_t prompt_count = 0U;
     size_t encoded_prompt_count = 0U;
     size_t workspace_count = 0U;
-    size_t decoded_size = 0U;
     size_t vocab_size;
     size_t generated_bytes;
     NiyahStatus status;
@@ -2188,63 +2277,9 @@ static int run_command(int argc, char **argv)
         "context_commit_allowed=0 quality_status=not_validated\n",
         niyah_stop_name(generation_stop.reason), generation_stop.detected_period);
 
-    status = niyah_tokenizer_decode(
-        tokenizer,
-        generated_tokens,
-        generation_result.generated_tokens,
-        NULL,
-        0U,
-        &decoded_size);
-    if (status != NIYAH_OK) {
-        exit_code = fail_status("decode_query", status);
-        goto cleanup;
-    }
-
-    decoded = (uint8_t *)malloc(
-        decoded_size == 0U ? 1U : decoded_size);
-    if (decoded == NULL) {
-        exit_code = fail_status(
-            "decode_allocation",
-            NIYAH_ERR_OUT_OF_MEMORY);
-        goto cleanup;
-    }
-
-    status = niyah_tokenizer_decode(
-        tokenizer,
-        generated_tokens,
-        generation_result.generated_tokens,
-        decoded,
-        decoded_size,
-        &decoded_size);
-    if (status != NIYAH_OK) {
-        exit_code = fail_status("decode", status);
-        goto cleanup;
-    }
-
-    /* Preserve decoded bytes on Windows instead of translating LF to CRLF. */
-#if defined(_WIN32)
-    if (_setmode(_fileno(stdout), _O_BINARY) == -1) {
-        exit_code = fail_status("stdout_mode", NIYAH_ERR_IO);
-        goto cleanup;
-    }
-#endif
-    if (decoded_size > 0U &&
-        fwrite(decoded, 1U, decoded_size, stdout) != decoded_size) {
-        exit_code = fail_status("stdout_write", NIYAH_ERR_IO);
-        goto cleanup;
-    }
-
-    if (fputc('\n', stdout) == EOF || fflush(stdout) == EOF) {
-        exit_code = fail_status("stdout_write", NIYAH_ERR_IO);
-        goto cleanup;
-    }
-
-    exit_code = (generation_stop.reason == NIYAH_STOP_SINGLE_TOKEN_LOOP ||
-        generation_stop.reason == NIYAH_STOP_MULTI_TOKEN_LOOP ||
-        generation_stop.reason == NIYAH_STOP_ENTROPY_FLOOR) ? 20 : 0;
+    exit_code = write_run_tokens(tokenizer, generated_tokens, &generation_result, &generation_stop);
 
 cleanup:
-    free(decoded);
 #ifdef NIYAH_CLI_ENABLE_CUDA
     free(cuda_workspace);
     niyah_cuda_decode_state_destroy(&cuda_decode);
@@ -2295,6 +2330,10 @@ static int niyah_cli_main(int argc, char **argv)
 
     if (argc >= 2 &&
         strcmp(argv[1], "run") == 0) {
+#ifdef NIYAH_CLI_AUDIO
+        for (size_t i = 2; i < (size_t)argc; i += 2)
+            if (!strcmp(argv[i],"--audio")) return audio_run_command(argc,argv);
+#endif
         return run_command(argc, argv);
     }
 

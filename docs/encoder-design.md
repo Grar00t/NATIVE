@@ -36,3 +36,14 @@ Cache the frozen adapter's 4,096-wide outputs offline and train the projection w
 The recovered file `speech_adapter_stage_a.pt` has SHA-256 `fe0b86c0a3c28de94cd01af900ee07714c975e711b5f65a50082270265a0de3a`. Its four FP32 tensors are the weights and biases of the two adapter matrices. The standalone Whisper encoder and the native projection require separate weights. The CLI can check that the requested local adapter file is readable. The stub performs no tensor loading, and its text output demonstrates execution only.
 
 For a future weighted backend, store the projection as a versioned local binary containing a magic value, format version, little-endian FP32 dtype, declared tensor dimensions and payload length, followed by row-major W and b. Bind it to the SHA-256 identities of the Whisper, adapter and native text checkpoints and tokenizer. Reject a binding, shape or length mismatch before inference. The existing native checkpoint loader already verifies the tokenizer binding. A CTC label vocabulary and blank ID are inapplicable to this continuous-prefix contract.
+
+## Local CLI
+
+```sh
+root=checkpoints/niyah-native-20m-full-200k-c11-cuda-training
+adapter=checkpoints/allam-speech-stage-a-v4-tokenrank/allam-speech-stage-a/speech_adapter_stage_a.pt
+build/phase1-gpu/niyah run --audio engine/tests/fixtures/audio/sine_440hz.wav \
+  --checkpoint "$root/niyah_training_receipts/cuda-stage-0034.ckpt" --adapter "$adapter"
+```
+
+The default text backend is CPU with a four-token greedy budget. `--backend cuda` runs the text decoder on the GPU. The acoustic stub produces host FP32 zeros in either case. Use `--max-new-tokens`, `--temperature` and `--seed` to control generation. The CLI first looks for `tok.bin` beside the checkpoint and then in its parent directory. `--tokenizer FILE` selects a specific local tokenizer. Stdout carries the decoded text bytes. Stderr identifies the stub, loaded weights, number of acoustic and cached prefix positions, generated token count and stop reason.

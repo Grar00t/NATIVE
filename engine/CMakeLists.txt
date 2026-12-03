@@ -200,6 +200,10 @@ add_executable(niyah_cli tools/niyah.c)
 set_target_properties(niyah_cli PROPERTIES OUTPUT_NAME "niyah")
 target_include_directories(niyah_cli PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(niyah_cli PRIVATE niyah)
+if(NIYAH_AUDIO_ENABLED)
+    target_sources(niyah_cli PRIVATE tools/niyah_audio_run.c)
+    target_compile_definitions(niyah_cli PRIVATE NIYAH_CLI_AUDIO=1)
+endif()
 
 if(NIYAH_ENABLE_CUDA)
     target_link_libraries(niyah_cli PRIVATE niyah_cuda_backend)
@@ -224,6 +228,18 @@ if(NIYAH_BUILD_TESTS)
     enable_testing()
 
     if(NIYAH_AUDIO_ENABLED)
+        set(audio_backends cpu)
+        if(NIYAH_ENABLE_CUDA)
+            list(APPEND audio_backends cuda)
+        endif()
+        foreach(backend IN LISTS audio_backends)
+            add_test(NAME niyah_encoder_cli_${backend}
+                COMMAND ${CMAKE_COMMAND} -DNIYAH_CLI=$<TARGET_FILE:niyah_cli>
+                    -DTRAIN=$<TARGET_FILE:niyah_train> -DFIXTURE=$<TARGET_FILE:niyah_training_fixture>
+                    -DWAV_DIR=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/audio
+                    -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR} -DBACKEND=${backend}
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_audio_run.cmake)
+        endforeach()
         add_executable(niyah_wave_features_test tests/test_wave_features.c)
         target_link_libraries(niyah_wave_features_test PRIVATE niyah)
         add_test(NAME niyah_encoder_wave_features COMMAND niyah_wave_features_test)
