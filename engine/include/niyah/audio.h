@@ -21,12 +21,19 @@ typedef struct niyah_wave {
     double duration_seconds;
     FILE *stream;
     uint32_t remaining;
+    int read_failed;
 } niyah_wave_t;
 
 /* PCM16 little-endian mono. The extended form distinguishes corrupt input,
  * unsupported formats, allocation failure and I/O errors. */
 niyah_wave_t *niyah_wave_open(const char *path);
 NiyahStatus niyah_wave_open_ex(const char *path, niyah_wave_t **out);
+
+enum { NIYAH_AUDIO_READ_ERROR = -1 };
+
+/* Returns 0 at EOF, or NIYAH_AUDIO_READ_ERROR on error. Discard buf after an
+ * error. At most INT_MAX samples may be requested by one call. */
+int niyah_wave_read(niyah_wave_t *wave, float *buf, size_t count);
 
 #ifdef __cplusplus
 }

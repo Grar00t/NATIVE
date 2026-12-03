@@ -36,9 +36,35 @@ fail:
     return status;
 }
 
+static int test_wave_read(void)
+{
+    niyah_wave_t *wave = niyah_wave_open(FIXTURE("sine_440hz.wav"));
+    float buf[317];
+    size_t total = 0;
+    int got, status = EXIT_FAILURE;
+    REQUIRE(wave && niyah_wave_read(wave, NULL, 0) == 0);
+    REQUIRE(niyah_wave_read(NULL, buf, 1) == NIYAH_AUDIO_READ_ERROR);
+    REQUIRE(niyah_wave_read(wave, NULL, 1) == NIYAH_AUDIO_READ_ERROR);
+    REQUIRE(niyah_wave_read(wave, buf, SIZE_MAX) == NIYAH_AUDIO_READ_ERROR);
+    while ((got = niyah_wave_read(wave, buf, 317)) > 0) {
+        REQUIRE((size_t)got == (16000 - total < 317 ? 16000 - total : 317));
+        for (int j = 0; j < got; ++j) {
+            double expected = lround(16000.0 * sin(2.0 * acos(-1.0) * 440.0 * (total+j) / 16000));
+            REQUIRE(fabs(32768.0 * buf[j] - expected) <= 1.0);
+        }
+        total += (size_t)got;
+    }
+    REQUIRE(got == 0 && total == 16000 && niyah_wave_read(wave, buf, 1) == 0);
+    status = EXIT_SUCCESS;
+fail:
+    if (wave) { fclose(wave->stream); free(wave); }
+    return status;
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2 || !argv || !argv[1]) return EXIT_FAILURE;
+    if (!strcmp(argv[1], "wave_read")) return test_wave_read();
     if (!strcmp(argv[1], "wave_open")) return test_wave_open();
     return EXIT_FAILURE;
 }

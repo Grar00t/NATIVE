@@ -144,3 +144,28 @@ niyah_wave_t *niyah_wave_open(const char *path)
     if (path) (void)niyah_wave_open_ex(path, &wave);
     return wave;
 }
+
+int niyah_wave_read(niyah_wave_t *wave, float *buf, size_t count)
+{
+    unsigned char bytes[1024];
+    size_t done = 0;
+    if (!wave || !wave->stream || wave->read_failed || (!buf && count) || count > INT_MAX)
+        return NIYAH_AUDIO_READ_ERROR;
+    if (count > wave->remaining) count = wave->remaining;
+    while (done < count) {
+        size_t chunk = count - done;
+        if (chunk > sizeof(bytes) / 2) chunk = sizeof(bytes) / 2;
+        if (fread(bytes, 2, chunk, wave->stream) != chunk) {
+            wave->read_failed = 1;
+            return NIYAH_AUDIO_READ_ERROR;
+        }
+        for (size_t i = 0; i < chunk; ++i) {
+            int32_t value = bytes[2*i] | ((int32_t)bytes[2*i+1] << 8);
+            if (value >= 32768) value -= 65536;
+            buf[done+i] = (float)value / 32768.0f;
+        }
+        done += chunk;
+    }
+    wave->remaining -= (uint32_t)done;
+    return (int)done;
+}
