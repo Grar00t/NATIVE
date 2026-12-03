@@ -331,6 +331,53 @@ fail:
     return status;
 }
 
+static int check_fixture_features(const char *path, int noise)
+{
+    /* Reference landmarks computed from an independent real DFT and released filter bank. */
+    const float tone[] = {0.90237248f,1.48020339f,-0.51979661f,0.31983957f,-0.51979661f};
+    const float random[] = {1.02426898f,1.05181944f,1.11722338f,-0.35526997f,-0.72210568f};
+    const size_t offsets[] = {0,18*3000+10,127*3000+60,2*3000+101,78*3000+2999};
+    const float *expected = noise ? random : tone;
+    float pcm[16000], *features = NULL, *again = NULL;
+    niyah_wave_t *wave = NULL;
+    int status = EXIT_FAILURE;
+    REQUIRE(path && (noise == 0 || noise == 1));
+    wave = niyah_wave_open(path);
+    REQUIRE(wave && wave->sample_count == 16000 && niyah_wave_read(wave, pcm, 16000) == 16000);
+    REQUIRE(niyah_audio_features(pcm, 16000, wave->hann_window, &features) == NIYAH_OK);
+    for (size_t i = 0; i < 5; ++i) REQUIRE(fabs(features[offsets[i]]-expected[i]) < 2e-5);
+    if (noise) {
+        REQUIRE(niyah_audio_features(pcm, 16000, wave->hann_window, &again) == NIYAH_OK);
+        REQUIRE(!memcmp(features, again, 128*3000*sizeof(*again)));
+    }
+    status = EXIT_SUCCESS;
+fail:
+    niyah_wave_close(wave);
+    free(again);
+    free(features);
+    return status;
+}
+
+static int test_features(void)
+{
+    niyah_wave_t *wave = niyah_wave_open(FIXTURE("silence.wav"));
+    float pcm[16000], *features = NULL, bad = NAN;
+    int status = EXIT_FAILURE;
+    REQUIRE(wave && wave->sample_count == 16000 && niyah_wave_read(wave, pcm, 16000) == 16000);
+    REQUIRE(niyah_audio_features(NULL, 1, wave->hann_window, &features) == NIYAH_ERR_INVALID_ARGUMENT);
+    REQUIRE(niyah_audio_features(pcm, 16000, NULL, &features) == NIYAH_ERR_INVALID_ARGUMENT);
+    REQUIRE(niyah_audio_features(pcm, SIZE_MAX, wave->hann_window, &features) == NIYAH_ERR_OVERFLOW);
+    REQUIRE(niyah_audio_features(&bad, 1, wave->hann_window, &features) == NIYAH_ERR_INVALID_ARGUMENT);
+    REQUIRE(!features && niyah_audio_features(pcm, 16000, wave->hann_window, NULL) == NIYAH_ERR_INVALID_ARGUMENT);
+    REQUIRE(niyah_audio_features(pcm, 16000, wave->hann_window, &features) == NIYAH_OK && features);
+    for (size_t i = 0; i < 128*3000; ++i) REQUIRE(features[i] == -1.5f);
+    status = EXIT_SUCCESS;
+fail:
+    niyah_wave_close(wave);
+    free(features);
+    return status;
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2 || !argv || !argv[1]) return EXIT_FAILURE;
@@ -343,6 +390,9 @@ int main(int argc, char **argv)
     if (!strcmp(argv[1], "mel")) return test_mel();
     if (!strcmp(argv[1], "log_normalize")) return test_log_normalize();
     if (!strcmp(argv[1], "frame")) return test_frame();
+    if (!strcmp(argv[1], "features")) return test_features();
+    if (!strcmp(argv[1], "features_sine")) return check_fixture_features(FIXTURE("sine_440hz.wav"), 0);
+    if (!strcmp(argv[1], "features_noise")) return check_fixture_features(FIXTURE("noise_white.wav"), 1);
     if (!strcmp(argv[1], "wave_open")) return test_wave_open();
     return EXIT_FAILURE;
 }
