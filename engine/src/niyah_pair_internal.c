@@ -16,6 +16,24 @@ static char *sidecar(const char *path, const char *suffix)
     if (out) { memcpy(out, path, a); memcpy(out+a, suffix, b+1U); }
     return out;
 }
+NiyahStatus niyah_pair_check_output_paths(const char *checkpoint, const char *cursor_path)
+{
+    char *pending = sidecar(checkpoint, ".pending"), *complete = sidecar(checkpoint, ".complete");
+    NiyahStatus status = NIYAH_ERR_INVALID_ARGUMENT;
+    if (pending && complete && cursor_path &&
+        /* Absence alone does not exclude aliases of the reserved outputs.
+         * Resolve existing parent identity before any training work. */
+        niyah_publish_paths_alias(checkpoint, cursor_path) == 0 &&
+        niyah_publish_paths_alias(pending, cursor_path) == 0 &&
+        niyah_publish_paths_alias(complete, cursor_path) == 0 &&
+        niyah_publish_path_state(checkpoint) == 0 &&
+        niyah_publish_path_state(cursor_path) == 0 &&
+        niyah_publish_path_state(pending) == 0 &&
+        niyah_publish_path_state(complete) == 0)
+        status = NIYAH_OK;
+    free(pending); free(complete);
+    return status;
+}
 static NiyahStatus publish_bytes(const char *path, const unsigned char *bytes, size_t count)
 {
     NiyahPublication stage = {0};
@@ -88,8 +106,8 @@ NiyahStatus niyah_pair_save(const char *checkpoint, const char *cursor_path,
     NiyahStatus status = NIYAH_ERR_INVALID_ARGUMENT;
     int legacy = 0;
     if (!pending || !complete || !cursor || !cursor_path) goto done;
-    if (niyah_publish_path_state(checkpoint) != 0 || niyah_publish_path_state(cursor_path) != 0 ||
-        niyah_publish_path_state(pending) != 0 || niyah_publish_path_state(complete) != 0) goto done;
+    status = niyah_pair_check_output_paths(checkpoint, cursor_path);
+    if (status != NIYAH_OK) goto done;
     status = publish_bytes(pending, pending_magic, sizeof(pending_magic));
     if (status != NIYAH_OK) goto done;
     status = niyah_publish_begin(checkpoint, &ck);
