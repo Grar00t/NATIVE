@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+/* Changed for NATIVE: compiler warnings fixed in this file. */
 
 #include <stddef.h>
 
@@ -65,7 +66,7 @@ SB_INTERNAL ObjectRef ObjectRetain(ObjectRef object)
 {
     ObjectBaseRef base = (ObjectBaseRef)object;
 
-    AtomicUIntIncrement(&base->retainCount);
+    (void)AtomicUIntIncrement(&base->retainCount);
 
     return object;
 }

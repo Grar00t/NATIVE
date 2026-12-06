@@ -48,7 +48,7 @@ Two rules have no exception:
   fails even with a list entry.
 - Every emulator start found in the tree must carry `-nic none` and no network
   backend or network device option. Both boot tests start that way:
-  `hadeed/tests/boot.sh`, run by `make check`, and `hadeed/desktop/check.py`,
+  `hadeed/tests/boot.sh`, run by `make check`, and `hadeed/desktop/check.cpp`,
   run by the desktop check.
 
 ## What a pass shows

@@ -34,6 +34,7 @@ check-host: all
 
 check-boot: hadeed
 	$(HADEED_MAKE) runtime-test
+	$(HADEED_MAKE) -f desktop/Makefile check
 
 .PHONY: check-memory
 check-memory:
@@ -164,3 +165,10 @@ check-kspike-bpf:
 
 check-kspike-kernel:
 	$(MAKE) -C verification kernel
+
+.PHONY: check-native-sources
+check-native-sources:
+	sh tests/check-native-sources.sh
+	sh tests/check-native-sources-test.sh
+
+check-host: check-native-sources

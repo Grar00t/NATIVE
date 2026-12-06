@@ -1,11 +1,5 @@
 # Fixed-capacity verification
 
-This is a new C11 module. The audited NATIVE base commit
-`14b2e45d3ebc251573cbf6d53b3cd07523d76b48` contains no Rust crate, MMR
-implementation, or XDP program. Its KSpike reference is the host JSON FFI
-contract in `model/include/casper_ffi.h`. No existing Rust proof vulnerability
-was reproduced or patched.
-
 ## MMR contract
 
 `mmr.h` exports append, root calculation, and proof verification. All mutable
@@ -50,7 +44,7 @@ an unspecified preexisting MMR format.
 
 The hash implementation accepts messages of at most 65 bytes and uses a
 16-word circular schedule. It is not a general streaming SHA API. Expected
-hashes in `oracle.py` come from Python's independent `hashlib` implementation.
+hashes in `oracle.c` come from the separate streaming SHA-256 implementation in `engine/src/niyah_sha256.c`.
 
 ## Local commands
 
@@ -63,13 +57,13 @@ make check
 make check-memory
 ```
 
-`check-verification` runs C tests, an independent Python oracle, a linked
+`check-verification` runs C tests, an independent C11 oracle, a linked
 `-nostdlib -static` executable with zero undefined symbols, and cleanup safety
 tests. The freestanding executable exercises a valid proof, a false peak
 mapping, an accepted KSP1 frame, and a forged frame. Its only OS operation is
 the test entry point's exit system call. The library has no entry point.
 
-The host build needs a C11 compiler, GNU binutils, Make, Bash, and Python 3.
+The host build needs a C11 compiler, GNU binutils, Make, and Bash.
 There are no downloaded packages or build-time fetches. `sanitize` additionally
 requires the compiler's ASan/UBSan runtime. LeakSanitizer cannot run under this
 workspace's ptrace arrangement; the recorded ASan/UBSan run explicitly uses
@@ -81,7 +75,7 @@ BPF ISA v3 and uses BTF maps, bounded loops and read-only hash constants; actual
 kernel acceptance must be established on the intended kernel. BPF-specific bounded callbacks, typed global SHA subprograms and scalar
 digest reduction constrain verifier exploration; unused host APIs are omitted.
 
-`kernel_test.py` uses `bpftool`, BPF privileges, and an existing writable bpffs
+`kernel_test.sh` uses Bash, jq, and `bpftool`, BPF privileges, and an existing writable bpffs
 mount. For each independent fixture policy it loads the object, initializes and
 freezes the policy map, and compares actual `BPF_PROG_TEST_RUN` results. It
 creates fresh pins and removes those pins afterward. It neither attaches an

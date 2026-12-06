@@ -26,6 +26,11 @@ int main(int argc, char **argv) {
     for (size_t c = 0; c < sizeof cases / sizeof cases[0]; c++) {
         size_t na = cases[c].na, nb = cases[c].nb;
         uint32_t *a = malloc(na * 4), *b = malloc(nb * 4), *o = malloc((na < nb ? na : nb) * 4 + 64);
+        if (!a || !b || !o) {
+            fprintf(stderr, "benchmark allocation failed\n");
+            free(a); free(b); free(o);
+            return 1;
+        }
         fill(a, na, 11, cases[c].span); fill(b, nb, 22, cases[c].spanb);
         size_t ref = dalw_isect_scalar(a, na, b, nb, o);
         int reps = (int)(40e6 / (double)(na + nb)); if (reps < 5) reps = 5; if (reps > 20000) reps = 20000;
@@ -34,7 +39,11 @@ int main(int argc, char **argv) {
             if (only && strcmp(only, ks[k].name)) continue;
             if (!strcmp(ks[k].name, "avx512") && !dalw_has_avx512()) { puts("  avx512  n/a"); continue; }
             size_t got = ks[k].fn(a, na, b, nb, o);          /* warm-up + check */
-            if (got != ref) { printf("  %-7s MISMATCH %zu != %zu\n", ks[k].name, got, ref); return 1; }
+            if (got != ref) {
+                fprintf(stderr, "  %-7s MISMATCH %zu != %zu\n", ks[k].name, got, ref);
+                free(a); free(b); free(o);
+                return 1;
+            }
             double bt = 1e18;
             for (int rep = 0; rep < 5; rep++) {              /* best of 5 batches */
                 double t0 = now();

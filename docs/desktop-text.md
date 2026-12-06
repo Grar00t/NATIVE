@@ -11,7 +11,7 @@ make -C hadeed -f desktop/Makefile text-images  # write images for review
 make -C hadeed -f desktop/Makefile check        # text test, then the QEMU desktop check
 ```
 
-The build host needs FreeType headers and library, and Python 3.
+The build host needs FreeType headers and library, and C11/C++17 compilers.
 
 ## Coverage
 
@@ -59,21 +59,23 @@ Fonts are SIL Open Font License 1.1; license texts are in
 
 ## Measurements
 
-Taken on 2026-11-30 with GCC 15.2.0 and FreeType 2.14.2.
+Taken on 2026-12-01 with GCC 15.2.0 and FreeType 2.14.2. SheenBidi sizes are the sum of
+the `.text`, `.rodata`, `.data` and `.bss` sections reported by `size -A`.
 
 | Item | Bytes |
 |---|---|
-| SheenBidi compiled with the kernel flags, whole unity object, loaded sections | 75,853 |
-| SheenBidi after keeping only the entry points used (`ld -r --gc-sections`) | 27,841 |
+| SheenBidi compiled with the kernel flags, all source objects, loaded sections | 75,844 |
+| SheenBidi after keeping only the entry points used (`ld -r --gc-sections`) | 27,551 |
 | Glyph bitmaps, three faces (1,085 glyph records) | 112,363 |
 | Layout arena: fixed size / largest use over the host test | 32,768 / 7,440 |
 | Desktop `kernel.bin` before this text engine | 33,732 |
-| Desktop `kernel.bin` with it | 179,604 |
+| Desktop `kernel.bin` with it | 180,756 |
 | Loader limit | 229,376 |
 
 SheenBidi references only `malloc`, `realloc` and `free`. The build renames those three to
 the arena in `text.c`, which is reset for every line. The kernel link fails if any symbol is
-undefined. The vendored files are unchanged; `text/libc/` holds the declarations the
+undefined. Local changes to the vendored files are listed in
+`hadeed/desktop/third_party/NOTICE.md`; `text/libc/` holds the declarations the
 freestanding build needs.
 
 ## Font choice

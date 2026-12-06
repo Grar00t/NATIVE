@@ -31,8 +31,8 @@ int main(void) {
     rc = casper_chronicle_ingest("stream-source.txt", &store, &receipt);
     ingest_rc = rc;
     if (rc == 0) rc = casper_chronicle_verify(receipt);
-    printf("stream_ingest_exit=%d stream_verify_exit=%d oversized_reads=%zu read_ceiling_bytes=%u\n",
-           ingest_rc, rc, oversized_reads, MAX_READ_BYTES);
+    printf("stream_ingest_exit=%d stream_verify_exit=%d oversized_reads=%llu read_ceiling_bytes=%u\n",
+           ingest_rc, rc, (unsigned long long)oversized_reads, MAX_READ_BYTES);
     casper_chronicle_free(store);
     casper_chronicle_free(receipt);
     return rc == 0 && oversized_reads == 0u ? 0 : 1;

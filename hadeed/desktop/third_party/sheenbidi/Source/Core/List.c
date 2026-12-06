@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+/* Changed for NATIVE: compiler warnings fixed in this file. */
 
 #include <stddef.h>
 #include <stdlib.h>
@@ -194,5 +195,5 @@ SB_PRIVATE void SortItemRange(ListRef list, SBUInteger index, SBUInteger count,
     /* The range must be valid and there should be no integer overflow. */
     SBAssert(SBUIntegerVerifyRange(list->count, index, count));
 
-    qsort(list->data, list->count, list->itemSize, comparison);
+    qsort(list->data + index * list->itemSize, count, list->itemSize, comparison);
 }

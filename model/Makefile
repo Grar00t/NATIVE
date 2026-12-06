@@ -13,10 +13,13 @@ CORE := niyah_core niyah_train_full hybrid_reasoner constraint_solver rule_parse
 SOURCES := $(addprefix Core_CPP/,$(addsuffix .c,$(CORE))) src/niyah_gguf_map.c src/niyah_yyjson.c tokenizer.c
 ifneq ($(findstring mingw,$(shell $(CC) -dumpmachine)),)
 SOURCES += src/casper_ffi.c
+LDLIBS += -lwinhttp -lwinpthread
+# The chronicle tool starts at wmain.
+$(OUT)/niyah-chronicle: private override LDFLAGS += -municode
 endif
 OBJECTS := $(addprefix $(OUT)/,$(SOURCES:.c=.o)) $(OUT)/niyah_publish_internal.o
 BINS := niyah-model niyah-train niyah-hybrid niyah-query niyah-chronicle
-TESTS := test_raw_weights test_tokenizer_utf8 test_niyah_sampler test_proof_v1 test_rag_json test_gguf_infer test_chronicle_pool test_chronicle_api test_chronicle_stream
+TESTS := test_raw_weights test_rule_parser test_tokenizer_utf8 test_niyah_sampler test_proof_v1 test_rag_json test_gguf_infer test_chronicle_pool test_chronicle_api test_chronicle_stream
 ifeq ($(findstring mingw,$(shell $(CC) -dumpmachine)),)
 TESTS += test_local_http test_rag_retry test_chronicle_alloc_fail test_chronicle_io test_chronicle_proof_stream_errors
 endif
