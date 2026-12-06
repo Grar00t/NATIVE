@@ -172,3 +172,17 @@ check-native-sources:
 	sh tests/check-native-sources-test.sh
 
 check-host: check-native-sources
+
+PE64_SRCS = tools/pe/pe64_arena.c tools/pe/pe64_win32_abi.c
+PE64_HDRS = tools/pe/pe64_arena.h tools/pe/pe64_win32_abi.h
+
+build/pe64-run: tools/pe/pe64_cli.c $(PE64_SRCS) $(PE64_HDRS)
+	mkdir -p $(@D)
+	$(CC) -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -static $(PE64_SRCS) $< -o $@
+
+.PHONY: check-pe64
+check-pe64: build/pe64-run
+	$(CC) -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -static tools/pe/pe64_arena.c tools/pe/test_pe64_arena.c -o build/test_pe64_arena
+	$(CC) -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -static $(PE64_SRCS) tools/pe/test_pe64_exec.c -o build/test_pe64_exec
+	./build/test_pe64_arena
+	./build/test_pe64_exec
