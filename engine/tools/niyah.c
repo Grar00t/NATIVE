@@ -1,4 +1,5 @@
 #include "niyah_prompt_contract.h"
+#include "niyah_utf8_output.h"
 #include "niyah_publish_internal.h"
 #include "niyah/baseline.h"
 #include "niyah/checkpoint.h"
@@ -45,6 +46,8 @@ typedef struct NiyahPrepareOptions {
     int have_target_vocab_size;
     int have_min_pair_frequency;
     int have_sequence_length;
+    uint32_t min_actual_vocab_size;
+    int have_min_actual_vocab_size;
 } NiyahPrepareOptions;
 
 typedef struct NiyahShardOptions {
@@ -76,6 +79,8 @@ typedef struct NiyahRunOptions {
     size_t max_new_tokens;
     float temperature;
     uint64_t seed;
+    uint32_t top_k;
+    int strict_utf8_output;
     NiyahRepetitionConfig repetition;
     int have_max_new_tokens;
     int use_cuda;
@@ -88,7 +93,7 @@ static void usage(FILE *stream)
         "Usage:\n"
         "  niyah prepare --corpus FILE --tokenizer-out TOK --shard-out SHARD\n"
         "      --target-vocab N --min-pair-frequency N --sequence-length N\n"
-        "      [--record-mode stream|blank-line]\n"
+        "      [--min-actual-vocab N] [--record-mode stream|blank-line]\n"
         "      [--response-delimiter TEXT ...]\n"
         "\n"
         "  niyah shard --tokenizer TOK --corpus FILE --shard-out SHARD\n"
@@ -104,7 +109,8 @@ static void usage(FILE *stream)
         "      --max-new-tokens N [--temperature F] [--seed N]\n"
         "      [--prompt-prefix TEXT] [--prompt-suffix TEXT]\n"
         "      [auto: CKPT.prompt-prefix / CKPT.prompt-suffix]\n"
-        "      [--backend cpu|cuda]\n"
+        "      [--backend cpu|cuda] [--top-k N (0..256, default 0 = off)]\n"
+        "      [--utf8-output raw|strict (default raw)]\n"
         "      [--repetition-penalty F (>=1, default 1)]\n"
         "      [--repetition-window N (>0, default 64)]\n");
 }
@@ -259,6 +265,13 @@ static int parse_prepare_options(
                 return 0;
             }
             options->have_min_pair_frequency = 1;
+        } else if (strcmp(key, "--min-actual-vocab") == 0) {
+            value = next_value(argc, argv, &i);
+            if (value == NULL ||
+                !parse_u32(value, &options->min_actual_vocab_size)) {
+                return 0;
+            }
+            options->have_min_actual_vocab_size = 1;
         } else if (strcmp(key, "--sequence-length") == 0) {
             value = next_value(argc, argv, &i);
             if (value == NULL ||
@@ -318,6 +331,9 @@ static int parse_prepare_options(
            options->target_vocab_size >= NIYAH_TOKENIZER_BASE_VOCAB_SIZE &&
            options->have_min_pair_frequency &&
            options->min_pair_frequency > 0U &&
+           (!options->have_min_actual_vocab_size ||
+            (options->min_actual_vocab_size >= NIYAH_TOKENIZER_BASE_VOCAB_SIZE &&
+             options->min_actual_vocab_size <= options->target_vocab_size)) &&
            options->have_sequence_length &&
            options->sequence_length > 0U &&
            (options->response_delimiter_count == 0U ||
@@ -857,6 +873,14 @@ static int prepare_command(int argc, char **argv)
         &tokenizer);
     if (status != NIYAH_OK) {
         exit_code = fail_status("tokenizer_train", status);
+        goto cleanup;
+    }
+
+    /* The requested vocab is an upper bound, not proof of learned merges. */
+    if (options.have_min_actual_vocab_size &&
+        niyah_tokenizer_vocab_size(tokenizer) <
+            (size_t)options.min_actual_vocab_size) {
+        exit_code = fail_status("tokenizer_vocab_floor", NIYAH_ERR_INVALID_CONFIG);
         goto cleanup;
     }
 
@@ -1709,6 +1733,8 @@ static int parse_run_options(
     memset(options, 0, sizeof(*options));
     options->temperature = 0.0f;
     options->seed = UINT64_C(1);
+    options->top_k = 0U;
+    options->strict_utf8_output = 0;
     options->repetition.penalty = 1.0f;
     options->repetition.window = 64U;
 
@@ -1759,6 +1785,25 @@ static int parse_run_options(
             value = next_value(argc, argv, &i);
             if (!parse_float_value(value, &options->repetition.penalty) ||
                 options->repetition.penalty < 1.0f) return 0;
+        } else if (strcmp(key, "--top-k") == 0) {
+            uint64_t parsed_top_k = 0U;
+            value = next_value(argc, argv, &i);
+            if (value == NULL ||
+                !parse_u64(value, &parsed_top_k) ||
+                parsed_top_k > (uint64_t)NIYAH_SAMPLER_TOP_K_MAX) {
+                return 0;
+            }
+            options->top_k = (uint32_t)parsed_top_k;
+        } else if (strcmp(key, "--utf8-output") == 0) {
+            value = next_value(argc, argv, &i);
+            if (value == NULL) return 0;
+            if (strcmp(value, "raw") == 0) {
+                options->strict_utf8_output = 0;
+            } else if (strcmp(value, "strict") == 0) {
+                options->strict_utf8_output = 1;
+            } else {
+                return 0;
+            }
         } else if (strcmp(key, "--repetition-window") == 0) {
             value = next_value(argc, argv, &i);
             if (!parse_positive_size_decimal(value, &options->repetition.window))
@@ -2068,6 +2113,8 @@ static int run_command(int argc, char **argv)
         options.temperature;
     generation_config.sampler.seed =
         options.seed;
+    generation_config.sampler.top_k =
+        options.top_k;
 
     if (options.use_cuda) {
 #ifdef NIYAH_CLI_ENABLE_CUDA
@@ -2219,6 +2266,18 @@ static int run_command(int argc, char **argv)
     if (status != NIYAH_OK) {
         exit_code = fail_status("decode", status);
         goto cleanup;
+    }
+
+    if (options.strict_utf8_output) {
+        size_t invalid_offset = 0U;
+        niyah_utf8_apply_strict_slicing(decoded, &decoded_size);
+        if (!niyah_utf8_output_valid(decoded, decoded_size, &invalid_offset)) {
+            fprintf(stderr,
+                "invalid_utf8_offset=%zu decoded_bytes=%zu\n",
+                invalid_offset, decoded_size);
+            exit_code = fail_status("decoded_utf8", NIYAH_ERR_CORRUPT_DATA);
+            goto cleanup;
+        }
     }
 
     /* Preserve decoded bytes on Windows instead of translating LF to CRLF. */
