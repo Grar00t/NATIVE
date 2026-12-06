@@ -72,6 +72,105 @@ int niyah_publish_path_state(const char *path)
     return errno == ENOENT ? 0 : -1;
 #endif
 }
+
+typedef struct NiyahOutputPathIdentity {
+#if defined(_WIN32)
+    wchar_t *name;
+    BY_HANDLE_FILE_INFORMATION parent;
+#else
+    const char *name;
+    struct stat parent;
+#endif
+} NiyahOutputPathIdentity;
+
+static int niyah_output_path_identity(const char *path,
+                                      NiyahOutputPathIdentity *identity)
+{
+    if (!path || !*path || !identity) return -1;
+#if defined(_WIN32)
+    {
+        wchar_t *wide = niyah_wide_path(path), *full = NULL, *name = NULL;
+        HANDLE parent = INVALID_HANDLE_VALUE;
+        DWORD capacity, written;
+        size_t length;
+        int result = -1;
+        if (!wide) return -1;
+        capacity = GetFullPathNameW(wide, 0, NULL, NULL);
+        if (!capacity || (size_t)capacity > SIZE_MAX / sizeof(*full)) goto done;
+        full = (wchar_t *)malloc((size_t)capacity * sizeof(*full));
+        if (!full) goto done;
+        written = GetFullPathNameW(wide, capacity, full, &name);
+        if (!written || written >= capacity || !name || name <= full || !*name) goto done;
+        length = wcslen(name);
+        identity->name = (wchar_t *)malloc((length + 1U) * sizeof(*name));
+        if (!identity->name) goto done;
+        memcpy(identity->name, name, (length + 1U) * sizeof(*name));
+        /* Normal Win32 names ignore trailing dots/spaces. Conservatively
+         * reject their aliases even if an extended path was supplied. */
+        while (length && (identity->name[length - 1U] == L'.' ||
+                          identity->name[length - 1U] == L' '))
+            identity->name[--length] = L'\0';
+        if (!length) goto done;
+        /* Keep the root separator in C:\\ and \\?\C:\\ parents. */
+        if (name >= full + 2 && name[-2] == L':') *name = L'\0';
+        else name[-1] = L'\0';
+        parent = CreateFileW(full, FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+            OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+        if (parent == INVALID_HANDLE_VALUE ||
+            !GetFileInformationByHandle(parent, &identity->parent) ||
+            !(identity->parent.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) goto done;
+        result = 0;
+done:
+        if (parent != INVALID_HANDLE_VALUE && !CloseHandle(parent)) result = -1;
+        free(full); free(wide);
+        if (result != 0) { free(identity->name); identity->name = NULL; }
+        return result;
+    }
+#else
+    {
+        const char *separator = strrchr(path, '/');
+        const size_t length = separator ? (separator == path ? 1U : (size_t)(separator - path)) : 1U;
+        char *parent = (char *)malloc(length + 1U);
+        int result;
+        identity->name = separator ? separator + 1 : path;
+        if (!parent) return -1;
+        if (separator) memcpy(parent, path, length);
+        else parent[0] = '.';
+        parent[length] = '\0';
+        result = stat(parent, &identity->parent);
+        free(parent);
+        return result == 0 && S_ISDIR(identity->parent.st_mode) &&
+            *identity->name && strcmp(identity->name, ".") != 0 &&
+            strcmp(identity->name, "..") != 0 ? 0 : -1;
+    }
+#endif
+}
+
+int niyah_publish_paths_alias(const char *left, const char *right)
+{
+    NiyahOutputPathIdentity a = {0}, b = {0};
+    int result = -1;
+    if (niyah_output_path_identity(left, &a) != 0 ||
+        niyah_output_path_identity(right, &b) != 0) goto done;
+#if defined(_WIN32)
+    if (a.parent.dwVolumeSerialNumber != b.parent.dwVolumeSerialNumber ||
+        a.parent.nFileIndexHigh != b.parent.nFileIndexHigh ||
+        a.parent.nFileIndexLow != b.parent.nFileIndexLow) result = 0;
+    else {
+        const int compared = CompareStringOrdinal(a.name, -1, b.name, -1, TRUE);
+        if (compared) result = compared == CSTR_EQUAL;
+    }
+done:
+    free(a.name); free(b.name);
+#else
+    result = a.parent.st_dev == b.parent.st_dev &&
+        a.parent.st_ino == b.parent.st_ino && strcmp(a.name, b.name) == 0;
+done:
+#endif
+    return result;
+}
+
 NiyahStatus niyah_publish_begin(const char *destination, NiyahPublication *stage)
 {
     size_t size;
