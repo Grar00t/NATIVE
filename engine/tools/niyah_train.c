@@ -121,6 +121,33 @@ static int fail_status(const char *stage, NiyahStatus status)
     return 1;
 }
 
+/* niyah_pair_save() re-checks its four output names before publishing and
+ * reports NIYAH_ERR_INVALID_ARGUMENT when any of them appeared after the
+ * preflight check. That is always a second writer (a duplicate orchestrator,
+ * a stale retry, a replaced output directory), never bad CLI input. Name the
+ * colliding path so the operator can act on it. */
+static void report_output_collision(const char *checkpoint, const char *cursor_path)
+{
+    static const char *const suffixes[] = {"", ".pending", ".complete"};
+    char path[4096];
+    size_t index;
+    int state;
+
+    for (index = 0U; index < sizeof(suffixes) / sizeof(suffixes[0]); ++index) {
+        int n = snprintf(path, sizeof(path), "%s%s", checkpoint, suffixes[index]);
+        if (n < 0 || (size_t)n >= sizeof(path))
+            continue;
+        state = niyah_publish_path_state(path);
+        if (state != 0)
+            fprintf(stderr, "output_collision=%s state=%d\n", path, state);
+    }
+    state = niyah_publish_path_state(cursor_path);
+    if (state != 0)
+        fprintf(stderr, "output_collision=%s state=%d\n", cursor_path, state);
+    fprintf(stderr, "hint=reserved outputs exist or were created by another writer; "
+            "remove stale sidecars or ensure a single orchestrator owns this directory\n");
+}
+
 typedef struct NiyahTrainProgressContext {
     const NiyahAdamWState *optimizer_state;
     const NiyahAdamWConfig *optimizer_config;
@@ -725,6 +752,8 @@ static int niyah_train_main(int argc, char **argv)
     parsed = parse_options(argc, argv, &options);
     if (parsed == 2) {
         train_options_destroy(&options);
+        if (fflush(stdout) == EOF || ferror(stdout))
+            return fail_status("stdout_write", NIYAH_ERR_IO);
         return 0;
     }
     if (parsed == 0 || !validate_options(&options)) {
@@ -741,8 +770,9 @@ static int niyah_train_main(int argc, char **argv)
     }
 #endif
 
-    if (niyah_publish_path_state(options.checkpoint_out) != 0 || niyah_publish_path_state(options.cursor_out) != 0) {
+    if (niyah_pair_check_output_paths(options.checkpoint_out, options.cursor_out) != NIYAH_OK) {
         fprintf(stderr, "output_path_exists=1\n");
+        report_output_collision(options.checkpoint_out, options.cursor_out);
         train_options_destroy(&options);
         return 2;
     }
@@ -1116,6 +1146,8 @@ static int niyah_train_main(int argc, char **argv)
     status = niyah_pair_save(options.checkpoint_out, options.cursor_out,
         &model, &optimizer_state, &optimizer_config, tokenizer, &cursor);
     if (status != NIYAH_OK) {
+        if (status == NIYAH_ERR_INVALID_ARGUMENT)
+            report_output_collision(options.checkpoint_out, options.cursor_out);
         exit_code = fail_status("pair_publication", status);
         goto cleanup;
     }
@@ -1137,7 +1169,11 @@ static int niyah_train_main(int argc, char **argv)
     printf("mean_loss=%.9g\n", (double)mean_loss);
     printf("checkpoint_out=%s\n", options.checkpoint_out);
     printf("cursor_out=%s\n", options.cursor_out);
-    exit_code = 0;
+    /* The pair is already published. Preserve it if only its report fails. */
+    if (fflush(stdout) == EOF || ferror(stdout))
+        exit_code = fail_status("stdout_write", NIYAH_ERR_IO);
+    else
+        exit_code = 0;
 
 cleanup:
 #ifdef NIYAH_TRAIN_ENABLE_CUDA

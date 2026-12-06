@@ -1169,6 +1169,15 @@ if(NIYAH_BUILD_TESTS)
 endif()
 
 if(NIYAH_BUILD_TESTS)
+    if(NOT WIN32)
+        add_executable(niyah_pair_output_paths_test tests/test_pair_output_paths.c)
+        target_include_directories(niyah_pair_output_paths_test PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/src)
+        target_link_libraries(niyah_pair_output_paths_test PRIVATE niyah)
+        target_compile_options(niyah_pair_output_paths_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+        add_test(NAME niyah_pair_output_paths_test COMMAND niyah_pair_output_paths_test)
+    endif()
+
     add_executable(niyah_sha256_test tests/test_sha256.c src/niyah_sha256.c)
     target_include_directories(niyah_sha256_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     if(MSVC)
