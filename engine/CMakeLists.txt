@@ -954,6 +954,65 @@ if(NIYAH_BUILD_TESTS)
         FIXTURES_REQUIRED niyah_train_files)
 endif()
 
+# Phalanx: optional CUDA component with static VRAM arenas (CUDA VMM).
+# Not a prerequisite for training.
+option(NIYAH_ENABLE_PHALANX "Build optional Phalanx gate" OFF)
+if(NIYAH_ENABLE_CUDA AND NIYAH_ENABLE_PHALANX)
+    add_library(phalanx_gate SHARED phalanx_gate.cu)
+    target_compile_definitions(phalanx_gate PRIVATE PHALANX_BUILD_DLL)
+    target_link_libraries(phalanx_gate PRIVATE CUDA::cuda_driver CUDA::cudart)
+    set_target_properties(phalanx_gate PROPERTIES
+        CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON CUDA_EXTENSIONS OFF
+        CUDA_RUNTIME_LIBRARY Shared POSITION_INDEPENDENT_CODE ON
+        BUILD_RPATH_USE_ORIGIN ON)
+    if(NIYAH_BUILD_TESTS)
+        # main exists only in the PHALANX_SELF_TEST compilation of this source.
+        add_executable(niyah_phalanx_gate_test phalanx_gate.cu)
+        target_compile_definitions(niyah_phalanx_gate_test PRIVATE PHALANX_SELF_TEST)
+        target_link_libraries(niyah_phalanx_gate_test PRIVATE CUDA::cuda_driver CUDA::cudart)
+        set_target_properties(niyah_phalanx_gate_test PROPERTIES
+            CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON CUDA_EXTENSIONS OFF
+            CUDA_RUNTIME_LIBRARY Shared)
+        add_test(NAME niyah_phalanx_gate_test COMMAND niyah_phalanx_gate_test)
+        set_tests_properties(niyah_phalanx_gate_test PROPERTIES
+            LABELS "cuda;phalanx" RUN_SERIAL TRUE)
+    endif()
+endif()
+
+# Fixed-capacity page-protected byte arenas (sealed control + resettable data).
+# Linux x86-64 and Windows x64 only; the edge SDK arena generalizes it.
+set(_niyah_sovereign_default OFF)
+if(CMAKE_SIZEOF_VOID_P EQUAL 8 AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
+   CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64)$")
+    set(_niyah_sovereign_default ON)
+endif()
+option(NIYAH_ENABLE_SOVEREIGN_MEMORY "Build fixed-capacity page-protected byte arenas"
+       ${_niyah_sovereign_default})
+if(NIYAH_ENABLE_SOVEREIGN_MEMORY)
+    if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR
+       NOT (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux") OR
+       NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64)$")
+        message(FATAL_ERROR "Sovereign byte arenas require Windows x64 or Linux x86-64")
+    endif()
+    add_library(niyah_sovereign_mem STATIC src/sovereign_mem.c)
+    target_include_directories(niyah_sovereign_mem PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    set_target_properties(niyah_sovereign_mem PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    if(MSVC)
+        target_compile_options(niyah_sovereign_mem PRIVATE /W4 /WX)
+    else()
+        target_compile_options(niyah_sovereign_mem PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    endif()
+    if(NIYAH_BUILD_TESTS AND NOT WIN32)
+        add_executable(niyah_sovereign_mem_test
+            tests/test_sovereign_mem.c src/sovereign_mem.c)
+        target_include_directories(niyah_sovereign_mem_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+        target_compile_definitions(niyah_sovereign_mem_test PRIVATE SOVEREIGN_MEM_TESTING)
+        target_compile_options(niyah_sovereign_mem_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+        add_test(NAME niyah_sovereign_mem_test COMMAND niyah_sovereign_mem_test)
+        set_tests_properties(niyah_sovereign_mem_test PROPERTIES LABELS "host;memory" TIMEOUT 90)
+    endif()
+endif()
+
 include(GNUInstallDirs)
 
 install(TARGETS niyah
