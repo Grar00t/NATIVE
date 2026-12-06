@@ -1,6 +1,6 @@
 /* casper_rag.c — deterministic RAG transport/parser/ranker. C11. */
 
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
 #  define _POSIX_C_SOURCE 200809L
 #endif
 

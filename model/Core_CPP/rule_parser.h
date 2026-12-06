@@ -87,7 +87,8 @@ typedef struct {
 /* Load rules from a .nrule file. Returns NULL on I/O error. */
 NiyahRuleKB *niyah_rule_load(const char *path);
 
-/* Load rules from an in-memory string. */
+/* Load rules from an in-memory string. NULL input returns NULL.
+ * Malformed rules are omitted; use niyah_rule_source_guard for strict files. */
 NiyahRuleKB *niyah_rule_parse(const char *text);
 
 /* Free all rules. */

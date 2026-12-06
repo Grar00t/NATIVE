@@ -16,18 +16,26 @@ $(LIB): $(OBJ)
 > ar rcs $@ $^
 
 dalw-cli: dalw_cli.c dalw_analysis.h niyah_dalw.h niyah_dalw.o $(LIB) .dalw-cli-link
-> $(CC) $(CFLAGS) -I../native $< niyah_dalw.o $(LIB) -lm -o $@
+> $(CC) $(CFLAGS) $(LDFLAGS) -I../native $< niyah_dalw.o $(LIB) -lm -o $@
 
 test_dalw: test_dalw.c $(LIB)
-> $(CC) $(CFLAGS) $< $(LIB) -lm -o $@
+> $(CC) $(CFLAGS) $(LDFLAGS) $< $(LIB) -lm -o $@
 
 bench_isect: bench_isect.c $(LIB)
-> $(CC) $(CFLAGS) $< $(LIB) -lm -o $@
+> $(CC) $(CFLAGS) $(LDFLAGS) $< $(LIB) -lm -o $@
 
 test_analysis: test_analysis.c dalw_analysis.h $(LIB)
-> $(CC) $(CFLAGS) $< $(LIB) -lm -o $@
+> $(CC) $(CFLAGS) $(LDFLAGS) $< $(LIB) -lm -o $@
 
-test: test_dalw test_analysis dalw-cli
+test-bench-oom: $(LIB)
+> @set -e; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; \
+>   $(CC) $(CFLAGS) -Werror -Dmain=bench_isect_main -Dmalloc=bench_test_malloc -Dfree=bench_test_free -c bench_isect.c -o "$$dir/bench.o"; \
+>   $(CC) $(CFLAGS) -Werror $(LDFLAGS) test_bench_oom.c "$$dir/bench.o" $(LIB) -lm -o "$$dir/test"; \
+>   "$$dir/test"
+
+.PHONY: test-bench-oom
+
+test: test_dalw test_analysis dalw-cli test-bench-oom
 > sh test_cli.sh "$(CURDIR)/dalw-cli"
 > @set -e; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; cd "$$dir"; "$(CURDIR)/test_dalw"; "$(CURDIR)/test_analysis"
 
@@ -42,7 +50,7 @@ niyah_dalw.o: niyah_dalw.c niyah_dalw.h dalw.h ../native/niyah_search.h
 > $(CC) $(CFLAGS) $(STRICT) -I../native -c $< -o $@
 
 test_niyah_dalw: test_niyah_dalw.c niyah_dalw.o $(LIB)
-> $(CC) $(CFLAGS) -I../native $< niyah_dalw.o $(LIB) -lm -o $@
+> $(CC) $(CFLAGS) $(LDFLAGS) -I../native $< niyah_dalw.o $(LIB) -lm -o $@
 
 test-adapter: test_niyah_dalw
 > @set -e; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; cd "$$dir"; "$(CURDIR)/test_niyah_dalw"
@@ -53,7 +61,7 @@ niyah_dalw_json.o: niyah_dalw_json.c niyah_dalw_json.h niyah_dalw.h ../native/ni
 > $(CC) $(CFLAGS) $(STRICT) -I../native -c $< -o $@
 
 test_niyah_dalw_json: test_niyah_dalw_json.c niyah_dalw_json.o niyah_dalw.o $(LIB)
-> $(CC) $(CFLAGS) -I../native $< niyah_dalw_json.o niyah_dalw.o $(LIB) -lm -o $@
+> $(CC) $(CFLAGS) $(LDFLAGS) -I../native $< niyah_dalw_json.o niyah_dalw.o $(LIB) -lm -o $@
 
 test-json: test_niyah_dalw_json
 > @set -e; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; cd "$$dir"; "$(CURDIR)/test_niyah_dalw_json"
@@ -71,5 +79,5 @@ dist/niyah_dalw.dll: niyah_dalw.c niyah_dalw_json.c dalw.c sha256.c intersect.c 
 .PHONY: FORCE
 .dalw-cli-link: FORCE
 > @set -e; tmp=$$(mktemp .dalw-cli-link.XXXXXX); trap 'rm -f "$$tmp"' EXIT; \
->   printf '%s\n' "$(CC)" "$(CFLAGS)" > "$$tmp"; \
+>   printf '%s\n' "$(CC)" "$(CFLAGS)" "$(LDFLAGS)" > "$$tmp"; \
 >   if ! cmp -s "$$tmp" $@; then mv "$$tmp" $@; fi

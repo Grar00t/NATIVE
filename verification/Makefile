@@ -1,5 +1,4 @@
 CC ?= cc
-PYTHON ?= python3
 NM ?= nm
 OUT ?= ../build/verification
 BPF_CC ?= clang
@@ -26,9 +25,6 @@ $(OUT)/test_mmr: test_mmr.c $(CORE) $(HEADERS) | $(OUT)
 $(OUT)/test_packet: ../kspike/test_packet.c $(PACKET) $(PACKET_HEADERS) $(CORE) $(HEADERS) | $(OUT)
 	$(CC) $(STRICT) -O2 $(CPPFLAGS) $(CFLAGS) ../kspike/test_packet.c $(PACKET) $(CORE) $(LDFLAGS) -o "$@"
 
-$(OUT)/libmmr_test.so: $(CORE) $(HEADERS) $(PACKET) $(PACKET_HEADERS) | $(OUT)
-	$(CC) $(CORE_FLAGS) -fPIC -shared $(CORE) $(PACKET) -o "$@"
-
 $(OUT)/mmr.o: mmr.c $(HEADERS) | $(OUT)
 	$(CC) $(CORE_FLAGS) -c mmr.c -o "$@"
 
@@ -50,8 +46,11 @@ check-symbols: $(OUT)/freestanding
 freestanding: check-symbols
 	$(OUT)/freestanding
 
-oracle: $(OUT)/libmmr_test.so
-	$(PYTHON) oracle.py --library $(OUT)/libmmr_test.so --fixtures $(OUT)/fixtures
+$(OUT)/oracle: oracle.c ../engine/src/niyah_sha256.c ../engine/src/niyah_sha256.h $(CORE) $(HEADERS) $(PACKET) $(PACKET_HEADERS) | $(OUT)
+	$(CC) $(STRICT) -O2 $(CPPFLAGS) $(CFLAGS) oracle.c ../engine/src/niyah_sha256.c $(CORE) $(PACKET) $(LDFLAGS) -o "$@"
+
+oracle: $(OUT)/oracle
+	$(OUT)/oracle $(OUT)/fixtures
 
 check: all freestanding oracle
 	$(OUT)/test_mmr
@@ -62,6 +61,8 @@ sanitize: | $(OUT)
 	$(CC) $(STRICT) -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -no-pie ../kspike/test_packet.c $(PACKET) $(CORE) -o $(OUT)/test_packet_sanitize
 	ASAN_OPTIONS="$(ASAN_OPTIONS)" UBSAN_OPTIONS="$(UBSAN_OPTIONS)" $(OUT)/test_mmr_sanitize
 	ASAN_OPTIONS="$(ASAN_OPTIONS)" UBSAN_OPTIONS="$(UBSAN_OPTIONS)" $(OUT)/test_packet_sanitize
+	$(CC) $(STRICT) -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -no-pie oracle.c ../engine/src/niyah_sha256.c $(CORE) $(PACKET) -o $(OUT)/oracle_sanitize
+	ASAN_OPTIONS="$(ASAN_OPTIONS)" UBSAN_OPTIONS="$(UBSAN_OPTIONS)" $(OUT)/oracle_sanitize $(OUT)/fixtures_sanitize
 
 # This is a separate gate: a host compiler cannot validate a BPF object.
 $(OUT)/kspike.bpf.o: ../kspike/kspike.c $(PACKET) $(PACKET_HEADERS) $(CORE) $(HEADERS) | $(OUT)
@@ -72,9 +73,9 @@ $(OUT)/kspike.bpf.o: ../kspike/kspike.c $(PACKET) $(PACKET_HEADERS) $(CORE) $(HE
 bpf: $(OUT)/kspike.bpf.o
 
 kernel: bpf oracle
-	$(PYTHON) kernel_test.py --object $(OUT)/kspike.bpf.o --fixtures $(OUT)/fixtures --log $(OUT)/kernel-receipt.json
+	bash kernel_test.sh $(OUT)/kspike.bpf.o $(OUT)/fixtures $(OUT)/kernel-receipt.json
 
 clean:
-	rm -f $(OUT)/test_mmr $(OUT)/test_packet $(OUT)/libmmr_test.so \
+	rm -f $(OUT)/test_mmr $(OUT)/test_packet $(OUT)/oracle \
 		$(OUT)/mmr.o $(OUT)/sha256.o $(OUT)/packet.o $(OUT)/freestanding \
-		$(OUT)/test_mmr_sanitize $(OUT)/test_packet_sanitize $(OUT)/kspike.bpf.o
+		$(OUT)/test_mmr_sanitize $(OUT)/test_packet_sanitize $(OUT)/oracle_sanitize $(OUT)/kspike.bpf.o

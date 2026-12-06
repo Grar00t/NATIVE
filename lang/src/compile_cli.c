@@ -51,11 +51,12 @@ done:
     return linked;
 }
 static int usage(void) {
-    fputs("usage: niyahc [-o OUTPUT] [--] FILE\n",stderr);return 1;
+    fputs("usage: niyahc [--pie] [-o OUTPUT] [--] FILE\n",stderr);return 1;
 }
 int main(int argc,char **argv) {
     const char *input=NULL,*destination="a.out";
     int i,options=1,have_output=0,read_failed;
+    CodegenElfMode mode=CODEGEN_ELF_EXEC;
     FILE *f;
     size_t length;
     Parser parser;
@@ -63,6 +64,10 @@ int main(int argc,char **argv) {
     u32 root;
     for(i=1;i<argc;i++) {
         if(options && strcmp(argv[i],"--")==0){options=0;continue;}
+        if(options && strcmp(argv[i],"--pie")==0) {
+            if(mode==CODEGEN_ELF_PIE)return usage();
+            mode=CODEGEN_ELF_PIE;continue;
+        }
         if(options && strcmp(argv[i],"-o")==0) {
             if(have_output || ++i>=argc || !argv[i][0])return usage();
             destination=argv[i];have_output=1;continue;
@@ -84,7 +89,7 @@ int main(int argc,char **argv) {
         fprintf(stderr,"syntax: %u:%u %s\n",parser.error_at.line,parser.error_at.col,
                 parser.error?parser.error:"invalid program");return 2;
     }
-    if(!codegen_elf64(&parser,root,output,OUTPUT_MAX,&result)) {
+    if(!codegen_elf64_mode(&parser,root,output,OUTPUT_MAX,mode,&result)) {
         fprintf(stderr,"%s: %u:%u %s\n",result.semantic_error?"semantic":"codegen",
                 result.at.line,result.at.col,result.error?result.error:"compilation failed");
         return result.semantic_error?3:4;

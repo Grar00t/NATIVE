@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+/* Changed for NATIVE: compiler warnings fixed in this file. */
 
 #include <API/SBAssert.h>
 #include <API/SBBase.h>
@@ -262,6 +263,7 @@ static SBBoolean ResolveBrackets(IsolatingRunRef isolatingRun)
         case SBBidiTypeEN:
         case SBBidiTypeAN:
             type = SBBidiTypeR;
+            /* fall through */
 
         case SBBidiTypeR:
         case SBBidiTypeL:
