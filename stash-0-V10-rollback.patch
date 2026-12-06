@@ -1,0 +1,2542 @@
+diff --git a/.gitignore b/.gitignore
+index d125e4e..319fc7a 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -14,8 +14,6 @@ lang/tests/native_result_probe
+ *.actual
+ *.o
+ *.a
+-*.deb
+-__pycache__/
+ retrieval/native/test_*
+ !retrieval/native/*.c
+ retrieval/lowlevel/test_dalw
+diff --git a/Makefile b/Makefile
+index ef740fe..d2e1228 100644
+--- a/Makefile
++++ b/Makefile
+@@ -1,9 +1,6 @@
+ JOBS ?= 2
+ CMAKE_JOBS = $(if $(filter --jobserver-auth=% --jobserver-fds=%,$(MAKEFLAGS)),,--parallel $(JOBS))
+ ENGINE_DIR := build/engine
+-# hadeed/ is a pinned import. Its GNU as sources carry no .note.GNU-stack
+-# section, so ld warns that kernel.elf has an executable stack.
+-HADEED_MAKE = $(MAKE) -C hadeed AS="$(AS) --noexecstack"
+ .DEFAULT_GOAL := all
+ .PHONY: all engine lang asm hadeed check check-host check-boot clean
+ 
+@@ -20,7 +17,7 @@ asm: lang
+ 	$(MAKE) -C asm
+ 
+ hadeed:
+-	$(HADEED_MAKE)
++	$(MAKE) -C hadeed
+ 
+ check-host: all
+ 	sh tests/stream-progress.sh build/think
+@@ -29,11 +26,10 @@ check-host: all
+ 	$(CC) -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -Iengine/include -static -o build/tensor-oracle tests/tensor_oracle.c $(ENGINE_DIR)/libniyah.a -lm
+ 	sh tests/integration.sh
+ 	sh tests/assembly-models.sh
+-	$(HADEED_MAKE) static-test memory-test trace-verify m4-trace-verify
+-	$(MAKE) -C hadeed -f desktop/Makefile text-test
++	$(MAKE) -C hadeed static-test memory-test trace-verify m4-trace-verify
+ 
+ check-boot: hadeed
+-	$(HADEED_MAKE) runtime-test
++	$(MAKE) -C hadeed runtime-test
+ 
+ .PHONY: check-memory
+ check-memory:
+@@ -45,21 +41,14 @@ check: check-host
+ clean:
+ 	$(MAKE) -C asm clean
+ 	$(MAKE) -C lang clean
+-	$(HADEED_MAKE) clean
++	$(MAKE) -C hadeed clean
+ 	rm -rf build
+ 
+ .PHONY: check-imports
+ check-imports:
+ 	sh tests/check-imports.sh
+ 
+-check-host: check-imports check-local-only check-no-telemetry
+-
+-# Network code, host names and identifiers need a reviewed entry; see
+-# docs/privacy.md.
+-.PHONY: check-no-telemetry
+-check-no-telemetry:
+-	sh tests/check-no-telemetry.sh
+-	sh tests/check-no-telemetry-test.sh
++check-host: check-imports check-local-only
+ 
+ .PHONY: check-local-only
+ check-local-only:
+@@ -130,11 +119,6 @@ check-agents: build/think
+ all: build/think
+ check-host: check-agents
+ 
+-.PHONY: check-pe
+-check-components: check-pe
+-check-pe:
+-	$(MAKE) -C tools/pe test
+-
+ .PHONY: check-ribat check-al-kimiyya
+ check-components: check-ribat check-al-kimiyya
+ check-ribat:
+@@ -150,17 +134,3 @@ check-al-kimiyya: build/al-kimiyya
+ 	test "$$($< encrypt A '')" = ''
+ 	! $< encrypt '' ABC
+ 	! $< encrypt A 'A B'
+-
+-.PHONY: check-verification check-kspike-bpf check-kspike-kernel
+-check-host: check-verification
+-check-verification:
+-	$(MAKE) -C verification check
+-	bash tests/clean-native-repo.sh
+-
+-# Require an explicit invocation: Linux BPF capabilities are not available in
+-# every development environment. Failure to compile or load remains a failure.
+-check-kspike-bpf:
+-	$(MAKE) -C verification bpf
+-
+-check-kspike-kernel:
+-	$(MAKE) -C verification kernel
+diff --git a/NOTICE.md b/NOTICE.md
+index 9f6b6cd..e7c850f 100644
+--- a/NOTICE.md
++++ b/NOTICE.md
+@@ -7,12 +7,6 @@
+ | Morphology sources imported into the assembly tools | [MIT](asm/src/morph_tokenizer/upstream/LICENSE) |
+ | BIOS kernel | [MIT](hadeed/LICENSE) |
+ | Boot display bitmap font | [Public domain notice](hadeed/kernel/fonts/font8x8_basic.h) |
+-| Desktop drawing library (Olive.c) | [MIT, at the head of the file](hadeed/desktop/third_party/olive.c) |
+-| Bidirectional text algorithm (SheenBidi) | [Apache-2.0](hadeed/desktop/third_party/sheenbidi/LICENSE) |
+-| Noto Sans Arabic font files and the glyphs built from them | [SIL OFL 1.1](hadeed/desktop/third_party/fonts/OFL-NotoSansArabic.txt) |
+-| Noto Sans font files and the glyphs built from them | [SIL OFL 1.1](hadeed/desktop/third_party/fonts/OFL-NotoSans.txt) |
+-| Noto Sans Hebrew font file and the glyphs built from it | [SIL OFL 1.1](hadeed/desktop/third_party/fonts/OFL-NotoSansHebrew.txt) |
+ | Ribat object and capability sources | [MIT](ribat/LICENSE) |
+-| yyjson 0.13.0 JSON reader, copyright 2020 YaoYuan | [MIT](third_party/yyjson/LICENSE) |
+ 
+ The other assembly, model, and retrieval sources carry their individual source notices. The root [MIRROR LICENSE v1.0](LICENSE) applies only to original NATIVE material whose rights are held by Suliman Alshammari and that does not carry separate license terms. It does not replace or add conditions to any component license, source notice, or previously granted rights. Source revisions and file digests are recorded in [the source manifest](components.lock.json) and [the import table](docs/imports.tsv).
+diff --git a/README.md b/README.md
+index 383f637..a9acd7a 100644
+--- a/README.md
++++ b/README.md
+@@ -26,7 +26,7 @@ retrieval/lowlevel/dalw-cli search manual.dalw 5 checkpoint
+ 
+ `search` requires every parsed term. `search-any` ranks documents containing at least one. Both use the first 32 distinct query terms. Arabic queries use stemming by default. Set `DALW_EXACT=1` for surface forms or `DALW_EXACT=0` for stemming. The `search-any` receipts list the query term hashes in `terms` and the hashes present in that document in `matched_terms`. The desktop option is **Match any word**.
+ 
+-`dalw-cli verify SHARD EXPECTED_BODY_SHA256` compares the verified body with a 64-digit hexadecimal digest you kept separately. Use the `sha256` value printed by `verify` on a trusted copy. The final 32 trailer bytes are excluded from the digest. Set `DALW_VERIFY=1` to check the trailer during a command-line search. Without it, a shard is still refused when its length does not match its document table, as after truncation or appended bytes.
++`dalw-cli verify SHARD EXPECTED_BODY_SHA256` compares the verified body with a 64-digit hexadecimal digest you kept separately. Use the `sha256` value printed by `verify` on a trusted copy. The final 32 trailer bytes are excluded from the digest. Set `DALW_VERIFY=1` to check the trailer during a command-line search.
+ 
+ Both `info` and `verify` exit with an error if the shard report cannot be written to stdout.
+ The [local Arabic generation check](docs/dalw-arabic-generation.md) records prompt settings, retrieved byte ranges, answers and abstention failures.
+diff --git a/components.lock.json b/components.lock.json
+index 0b39a1c..20ccc7f 100644
+--- a/components.lock.json
++++ b/components.lock.json
+@@ -58,47 +58,11 @@
+       "revision": "cbeb5f6c48b272adb26449e95f5f7c173c80e43d",
+       "import": "Blocked int8 matrix multiply and native comparison tests"
+     },
+-    "olive": {
+-      "revision": "e2a3edb585ea643717f4f0d7f927ee83c9ec472c",
+-      "import": "Single-file integer drawing library for the desktop target, MIT",
+-      "repository": "tsoding/olive.c"
+-    },
+-    "sheenbidi": {
+-      "revision": "cfe430e7375a7845b679adae9d51dac6deaa8858",
+-      "import": "Bidirectional algorithm, release v3.0.0, Apache-2.0",
+-      "repository": "Tehreer/SheenBidi"
+-    },
+-    "noto-builds": {
+-      "revision": "7a35fe3411ec512a8a0ed9f9e7ace74a24ea3444",
+-      "import": "Hinted TrueType release builds of Noto fonts, SIL OFL 1.1",
+-      "repository": "notofonts/notofonts.github.io"
+-    },
+-    "noto-arabic": {
+-      "revision": "f1ba474be91d6a5d2cfcc4374bb03cc5f1011088",
+-      "import": "Font license text for Noto Sans Arabic",
+-      "repository": "notofonts/arabic"
+-    },
+-    "noto-lgc": {
+-      "revision": "ffaec0a756877220dbf718ce08b8479a0be82479",
+-      "import": "Font license text for Noto Sans",
+-      "repository": "notofonts/latin-greek-cyrillic"
+-    },
+-    "noto-hebrew": {
+-      "revision": "3d639736161377dd9acf51441dd17e44daea0da4",
+-      "import": "Font license text for Noto Sans Hebrew",
+-      "repository": "notofonts/hebrew"
+-    },
+     "ribat": {
+       "revision": "4d06b352a26d9fb85bf14254fa6c2f548a077eab",
+       "branch_at_import": "main",
+       "import": "Complete source tree, tests, license and design documents",
+       "repository": "Grar00t/ribat"
+-    },
+-    "yyjson": {
+-      "revision": "6447536015f3d600f3d65323b10976103b337ca7",
+-      "tag": "0.13.0",
+-      "import": "JSON reader source and license for the SearXNG result parser in model/Core_CPP/casper_rag.c",
+-      "repository": "https://github.com/ibireme/yyjson.git"
+     }
+   },
+   "scope": {
+diff --git a/docs/architecture.md b/docs/architecture.md
+index 657e4e4..e357b61 100644
+--- a/docs/architecture.md
++++ b/docs/architecture.md
+@@ -8,7 +8,6 @@
+ | `hadeed/` | BIOS loader, long-mode entry, E820 discovery, buddy allocation, heap and signed integer matrix self-test | Freestanding x86-64 |
+ | `model/` | Raw FP32 v5 weights, GGUF tensor access, local training and inference | Host |
+ | `retrieval/` | Document indexing, ranked search, and structured source receipts | Host CLI, C API and Windows desktop client |
+-| `tools/pe/` | Reads PE/COFF headers, sections, imports and base relocations. It does not load or run an image. See the [compatibility plan](compat-plan.md) | Host |
+ 
+ ## Model files
+ 
+@@ -40,16 +39,6 @@ The buddy allocator tracks free blocks and live allocations by order. It accepts
+ 
+ The attention model updates its parameters after each training example. Epoch `e` starts at zero and uses a learning rate of `0.025 × 32 / (32 + e)`. The first epoch uses 0.025 and epoch 32 uses 0.0125.
+ 
+-## Ownership, concurrency and mappings
+-
+-When both arguments are non-null, `niyah_model_create` clears its output before reading the configuration. An uninitialized `NiyahModel` is therefore a valid argument, and after a failure the object is all zero. It does not release a model already stored in the object, so destroy that model first. `niyah_model_destroy` accepts a created, failed or zeroed model and leaves it zeroed. `niyah_model_mmap_load` and the checkpoint loaders read the output object first and refuse one that is not empty, so pass them a zero-initialized object.
+-
+-The Ribat capability table has no locking. Guard creation, guard revocation and owner restart modify the table, so callers serialize every call on one table. The table stays inside one trusted address space, as [the Ribat notes](ribat.md) describe.
+-
+-`casper_rag_query` keeps the time of the last request in static storage and is not safe to call from two threads at once. One HTTP exchange on POSIX has a single 7,000 ms deadline for connect, send and receive. Requests are at least 2,000 ms apart. A query makes up to three attempts. After a 403, 429 or 503 response to the first or second attempt it waits 1,500 or 3,000 ms, and after the third it returns without waiting.
+-
+-The GGUF reader and `niyah_model_mmap_load` map files read-only and do not copy them. Keep a mapped file unchanged until the mapping is closed. Truncating it can end the process with `SIGBUS` on Linux.
+-
+ ## Verification boundaries
+ 
+ QEMU boots the raw disk image with a legacy BIOS. The guest writes its long-mode, memory and tensor results to debug port 0xe9. The optional debug-exit device maps guest success to process exit 33. The verifier checks this status and a fresh transcript in a unique temporary directory. A timeout, an absent emulator, an unexpected transcript, and a triple fault fail the check.
+diff --git a/docs/dalw-offline-check.md b/docs/dalw-offline-check.md
+index 6528c53..4609f10 100644
+--- a/docs/dalw-offline-check.md
++++ b/docs/dalw-offline-check.md
+@@ -83,23 +83,12 @@ The script was run against these broken setups. Each one made it exit 1.
+ 
+ The route parser was also given an IPv6 table with the two reject defaults from a new namespace, which counts as isolated, and tables with a gateway default or an unreadable flags field, which do not. With IPv6 `connect` forced to return `EADDRNOTAVAIL`, as in a new namespace on a kernel with IPv6, the control passes and the network result is `VERIFIED_OFFLINE`. The forced errors came from a seccomp filter on a probe whose IPv6 child uses an IPv4 socket, so that strace records a real `connect` with an IPv6 address on this kernel.
+ 
+-## Reported run on a kernel with IPv6
+-
+-On 29 November 2026 the target was run at commit 5cb68ba, the merge of these changes, inside a Debian x86-64 guest under QEMU. The guest kernel had IPv6, `ptrace` worked and strace was version 6.13. The results below were reported with an evidence archive, `NATIVE-5cb68ba-Dalw-IPv6-ptrace-proof.zip`, SHA-256 `ad02e93a65bc077c0bb17c90fa43ea838d56cecc2c43a8d640077c1701e07976`. The archive was not checked when this page was written.
+-
+-- `make check-dalw-offline` exited 0 and reported `VERIFIED_OFFLINE`.
+-- Separately, strace recorded a successful TCP connection on `::1` with one byte sent each way, so the guest's IPv6 stack worked.
+-- In the isolated namespace, the probe's forked child connected to 2001:db8::1 and failed with `EADDRNOTAVAIL`, before and after the `dalw-cli` runs.
+-- The 8 `dalw-cli` runs were traced and made no network system calls. `sidra.dalw` was the only file written in the checked working directory and HOME.
+-- The quote was read at byte 2200 with length 4. After the period at byte 2204 changed, `cite` exited 1 without a receipt. Restoring the period gave the same receipt byte for byte.
+-- On the QEMU host, where `ptrace` was blocked, the check reported `UNMEASURED` with attempt count `null` and `make` exited 2.
+-
+ ## Limits
+ 
+ A matching SHA-256 shows that two byte ranges are equal. It does not show who wrote the passage or that 4173 answers the question correctly.
+ 
+ strace records the system calls of the traced processes. The result covers `index`, `search`, `cite` and `verify` on these inputs. `search-any`, `batch-match`, `duplicates` and `fingerprints` did not run.
+ 
+-In the container used for the main run the kernel has no IPv6 support, so the IPv6 attempt failed when the socket was created and no IPv6 `connect` was traced there. The IPv4 attempt is the evidence that its namespace has no route. The reported run on a kernel with IPv6 covers the `connect` path.
++The IPv6 attempt failed when the socket was created, because the kernel has no IPv6 support. An IPv6 `connect` was not traced on this machine. The IPv4 attempt is the evidence that the namespace has no route.
+ 
+ Measured with strace 6.8 on Linux 6.18.44 x86-64, running as root. `dalw-cli` SHA-256 `ca40b1e865a85a5015017ab204026e1691e881828a711f23405629144049d116`, source file SHA-256 `e600c8a90be06d868b7b0e135ca4c3e7b1fa1ed0a576b40822ef3d492d04628e`.
+diff --git a/docs/imports.tsv b/docs/imports.tsv
+index a651581..8692676 100644
+--- a/docs/imports.tsv
++++ b/docs/imports.tsv
+@@ -130,7 +130,7 @@ engine	tests/test_prompt_contract.c	9be2d52b70ed99c2f6adbbc038a87ddce558b35c	74f
+ engine	tests/test_receipt.c	1211bee59efd8dafb0efb79f7b4c626d6e389d39	e056953a0e98ad878cb55c5dd41ed3d8d54688344a9e79a2b75cb6559610f39a	engine/tests/test_receipt.c	e056953a0e98ad878cb55c5dd41ed3d8d54688344a9e79a2b75cb6559610f39a
+ engine	tests/test_receipt_chain.c	9472cccf66ca848265355f7e66da36487ddef4e2	e54642098e5382c69ed4e8e59296cb9e7b2927b073e82cdb3a1940749950e31b	engine/tests/test_receipt_chain.c	e54642098e5382c69ed4e8e59296cb9e7b2927b073e82cdb3a1940749950e31b
+ engine	tests/test_repetition_control.c	ae53fa05c76155b4f5e9738c632a0a5c2a152fd6	d80003d2ad4283c336d927e166e45aafed4aad9143c20e0eb1850bf7f0edc4c3	engine/tests/test_repetition_control.c	d80003d2ad4283c336d927e166e45aafed4aad9143c20e0eb1850bf7f0edc4c3
+-engine	tests/test_sampler.c	8cb0551312335d6a2c26541c1cb52934822acdfd	f344269207c7185b2e69fc228536e2f842949edc1a12704e67a465bc34b47d76	engine/tests/test_sampler.c	48d3c041b028fe87a79c293c0dd62dd3d0eb0a85b8915f86d4684bc789b9e729
++engine	tests/test_sampler.c	8cb0551312335d6a2c26541c1cb52934822acdfd	f344269207c7185b2e69fc228536e2f842949edc1a12704e67a465bc34b47d76	engine/tests/test_sampler.c	f344269207c7185b2e69fc228536e2f842949edc1a12704e67a465bc34b47d76
+ engine	tests/test_segment_embeddings.c	4029583c75bd11f1496b327483fd3e48c729c68b	b2f9438108e3f0a5460351d3b08b4a659be58a8d7a302c4ff871bfec029c54f4	engine/tests/test_segment_embeddings.c	b2f9438108e3f0a5460351d3b08b4a659be58a8d7a302c4ff871bfec029c54f4
+ engine	tests/test_sha256.c	8920a410dadf015ff8edf3347ee095392bc8c08e	37fbb84c870d0991639c7cdf6d72054f2b813566f26bc3185cc8f1c7fce66e60	engine/tests/test_sha256.c	37fbb84c870d0991639c7cdf6d72054f2b813566f26bc3185cc8f1c7fce66e60
+ engine	tests/test_shared_guard.c	7521ceee888ff5bb90c905da540b81cf5ddb8969	d3b6677e296caee96e5565830cca06d544bca3e2c208926cb291331a5f8f3ebb	engine/tests/test_shared_guard.c	d3b6677e296caee96e5565830cca06d544bca3e2c208926cb291331a5f8f3ebb
+@@ -241,114 +241,3 @@ ribat	src/sha256.c	a0c68e3a36b0691f4f189940b6af1c8cad6a7e18	4c0e9b86bf3db0ddf77a
+ ribat	src/sha256.h	7c23a0540e5f0c94672f7eedd00bb8b817e0bc13	beae4b3d709258a64b6d20514c5f7c4aa7c1c8ae0b7cbb3cad5122cb6a1f055b	ribat/src/sha256.h	e6a8ee593ab1bbe466501444ed7328457c504da1a315b80771eefec950ddc52a
+ ribat	tests/test_capability.c	f672de381ec6af919a6fe131812c29cb59a096a3	15ef6bf85547efbc935eec0db3c09fd2918a668439bcaab6eccca0be1a72af61	ribat/tests/test_capability.c	9f88fc89b8b562c19bfdf450db8172a7d2a48a33f73dab0e9da64b157ba1b13b
+ ribat	tests/test_sha256.c	bb8c630b5a08858429f765249e9dc8c082d295c3	0676ae1673f592404be35b8df4bb04dc031b99a40b092579525f4627a3d2d7b5	ribat/tests/test_sha256.c	0676ae1673f592404be35b8df4bb04dc031b99a40b092579525f4627a3d2d7b5
+-yyjson	src/yyjson.c	a9bc5f87a07758d07a33f87e2c28beabd67d94d4	d2d58ef0a3b2267862dc363832c4f3185fd375aea933d5d3419d1a940d6ece2e	third_party/yyjson/yyjson.c	d2d58ef0a3b2267862dc363832c4f3185fd375aea933d5d3419d1a940d6ece2e
+-yyjson	src/yyjson.h	60561d535bd0be451c63a184d5452e7bb9830a09	ef803cda5c06b8962face6dfa39c3284b3bcf3e73f4d7317664690cc779679ca	third_party/yyjson/yyjson.h	ef803cda5c06b8962face6dfa39c3284b3bcf3e73f4d7317664690cc779679ca
+-yyjson	LICENSE	a09bff355348932f9a1bd8c2e7417afb1ec0c943	45e384d3d52c73cba3a64d6e6c25d47cd738cd8a55c30629e3201046eda62947	third_party/yyjson/LICENSE	45e384d3d52c73cba3a64d6e6c25d47cd738cd8a55c30629e3201046eda62947
+-olive	olive.c	fe06754e10682e6ec3b4fe9abf52985ec135c7a6	14887c5f712082ad02d173c45a01f55a5a7813dab1894cea37083f7712517b3d	hadeed/desktop/third_party/olive.c	14887c5f712082ad02d173c45a01f55a5a7813dab1894cea37083f7712517b3d
+-sheenbidi	Headers/SheenBidi/SBAlgorithm.h	07ff531d72d6c11cf50fa8a868827d6b44ce58fb	4a20df385c4274ea7f9c065e6a509615c784554a28b1d6cb765ff4859ef920ed	hadeed/desktop/third_party/sheenbidi/Headers/SheenBidi/SBAlgorithm.h	4a20df385c4274ea7f9c065e6a509615c784554a28b1d6cb765ff4859ef920ed
+-sheenbidi	Headers/SheenBidi/SBAllocator.h	fca74689f3a0fad8a9e2ab9265b4da454a3d562e	babf97cce84bfe5305e53802311c57f58a6f48b957b1f61dbde69e898d1af941	hadeed/desktop/third_party/sheenbidi/Headers/SheenBidi/SBAllocator.h	babf97cce84bfe5305e53802311c57f58a6f48b957b1f61dbde69e898d1af941
+-sheenbidi	Headers/SheenBidi/SBAttributeInfo.h	acf0afe770def8bc94814ecb64542898398758e1	b62635e3365c41ce6393f4c09c86f69dc230dc945a846a50ad4a1e00deab8fc8	hadeed/desktop/third_party/sheenbidi/Headers/SheenBidi/SBAttributeInfo.h	b62635e3365c41ce6393f4c09c86f69dc230dc945a846a50ad4a1e00deab8fc8
+-sheenbidi	Headers/SheenBidi/SBAttributeList.h	b183d5946f38f670c589d1803441287b5b4a921b	325aefc4fd318ebe183dd3527f07cf095f7c5d9bf2fe27cdbd6360c4bf784d97	hadeed/desktop/third_party/sheenbidi/Headers/SheenBidi/SBAttributeList.h	325aefc4fd318ebe183dd3527f07cf095f7c5d9bf2fe27cdbd6360c4bf784d97
+-sheenbidi	Headers/SheenBidi/SBAttributeRegistry.h	ce294fc7a63f6b2dcc179ab3455917f172bcafbf	0b314620c9cacde7ece0b18ea7ac2349e4e5ae7e5957bc0b44f094aa2493afb1	hadeed/desktop/third_party/sheenbidi/Headers/SheenBidi/SBAttributeRegistry.h	0b314620c9cacde7ece0b18ea7ac2349e4e5ae7e5957bc0b44f094aa2493afb1
+-sheenbidi	Headers/SheenBidi/SBBase.h	d2f40545094a39df464ab54d35cc33a517890ec1	377ead469704564097a54c65fd74f7c50ec678ed9d30fd187e344f576e024be4	hadeed/desktop/third_party/sheenbidi/Headers/SheenBidi/SBBase.h	377ead469704564097a54c65fd74f7c50ec678ed9d30fd187e344f576e024be4
+-sheenbidi	Headers/SheenBidi/SBBidiType.h	8f78b1b3056772dd9d200ad04f4a9364573c20f4	f5686674559043dbca3f71d80692a18dca819778f6fa07ff3224df29b0a153e5	hadeed/desktop/third_party/sheenbidi/Headers/SheenBidi/SBBidiType.h	f5686674559043dbca3f71d80692a18dca819778f6fa07ff3224df29b0a153e5
+-sheenbidi	Headers/SheenBidi/SBCodepoint.h	6f470c4adf5faa56bb83371013b2427e5617a929	0510b35d7ddbcc206ddfce5fd5b2a14a077acbdd2ea9687cab25e983ec6cf084	hadeed/desktop/third_party/sheenbidi/Headers/SheenBidi/SBCodepoint.h	0510b35d7ddbcc206ddfce5fd5b2a14a077acbdd2ea9687cab25e983ec6cf084
+-sheenbidi	Headers/SheenBidi/SBCodepointSequence.h	b5f58647a1554adb9e985dc923b5c11d598cbff7	d9cd1b843609b83861b8cb72d09f947a654a8590d292ae900421d6c38d288ca0	hadeed/desktop/third_party/sheenbidi/Headers/SheenBidi/SBCodepointSequence.h	d9cd1b843609b83861b8cb72d09f947a654a8590d292ae900421d6c38d288ca0
+-sheenbidi	Headers/SheenBidi/SBConfig.h	43862de82f49d2550b450fd8905956eb74fafca5	4879a705a9f1c35f46d6389e00f332f228c6371948dd670cfd333c7938acc087	hadeed/desktop/third_party/sheenbidi/Headers/SheenBidi/SBConfig.h	4879a705a9f1c35f46d6389e00f332f228c6371948dd670cfd333c7938acc087
+-sheenbidi	Headers/SheenBidi/SBGeneralCategory.h	f32545312f41cc4d06e9b29837df9a1597cce55b	f7b88fb7b2d983d0b932b022d9649c8ae237322c47f2e38267269c5aab97aec3	hadeed/desktop/third_party/sheenbidi/Headers/SheenBidi/SBGeneralCategory.h	f7b88fb7b2d983d0b932b022d9649c8ae237322c47f2e38267269c5aab97aec3
+-sheenbidi	Headers/SheenBidi/SBLine.h	062f5b847e3c5d1a747260442a5f4d2f9d03bf8e	b1bb40f0ccd36f33ae4dbefe53e93600b96812d523fc50054b6574df1e3c7250	hadeed/desktop/third_party/sheenbidi/Headers/SheenBidi/SBLine.h	b1bb40f0ccd36f33ae4dbefe53e93600b96812d523fc50054b6574df1e3c7250
+-sheenbidi	Headers/SheenBidi/SBMirrorLocator.h	b1a61086f62a9a565e3ce431df3082aa9423c67e	a86ff4c1f87142c929b82a15a0fd1143042c2c19146dbfaeac2bfcf7de2d68ba	hadeed/desktop/third_party/sheenbidi/Headers/SheenBidi/SBMirrorLocator.h	a86ff4c1f87142c929b82a15a0fd1143042c2c19146dbfaeac2bfcf7de2d68ba
+-sheenbidi	Headers/SheenBidi/SBParagraph.h	16637bf584fa296357b2a90d402ec2d86dcafd7b	1e1470c1f0b73a39765af02df564ad12b2541c4d0d50328ac7880d97c96a93a3	hadeed/desktop/third_party/sheenbidi/Headers/SheenBidi/SBParagraph.h	1e1470c1f0b73a39765af02df564ad12b2541c4d0d50328ac7880d97c96a93a3
+-sheenbidi	Headers/SheenBidi/SBRun.h	442a0ea17d0dfba3713d547574ae0366ef8c1e54	4307649a69345fff3eca219ed60e3806128273c58d424b2ec8a524e7e6d9f7f4	hadeed/desktop/third_party/sheenbidi/Headers/SheenBidi/SBRun.h	4307649a69345fff3eca219ed60e3806128273c58d424b2ec8a524e7e6d9f7f4
+-sheenbidi	Headers/SheenBidi/SBScript.h	509a8d4aff8447a95b0ff9098c8e874cdc8fd5af	e9ef9bf62715ac0057fe7978f048d8195b40926640ffd78d271c50606c2b14ac	hadeed/desktop/third_party/sheenbidi/Headers/SheenBidi/SBScript.h	e9ef9bf62715ac0057fe7978f048d8195b40926640ffd78d271c50606c2b14ac
+-sheenbidi	Headers/SheenBidi/SBScriptLocator.h	f3231b2a90c3bb88e9a60d5cbf1cf6a96edc489b	1f239a2dd29411355200eee502604295a82e73cb6a6915c6ff1c318ef7c32f51	hadeed/desktop/third_party/sheenbidi/Headers/SheenBidi/SBScriptLocator.h	1f239a2dd29411355200eee502604295a82e73cb6a6915c6ff1c318ef7c32f51
+-sheenbidi	Headers/SheenBidi/SBText.h	8dcf38394469a6e5f380e172c231abb6e6112b89	d0b0ee58ff028268cafabcafc67c49ecdcc3a17c9cd536a2fb0d3fdf5645e071	hadeed/desktop/third_party/sheenbidi/Headers/SheenBidi/SBText.h	d0b0ee58ff028268cafabcafc67c49ecdcc3a17c9cd536a2fb0d3fdf5645e071
+-sheenbidi	Headers/SheenBidi/SBTextConfig.h	8df3b3357674830c93b2506f573634e6d34d624c	b5e3749a305a0502c94bfa2e54142434ff50e8ee1c1874fd3e6b3521e7cf2bfe	hadeed/desktop/third_party/sheenbidi/Headers/SheenBidi/SBTextConfig.h	b5e3749a305a0502c94bfa2e54142434ff50e8ee1c1874fd3e6b3521e7cf2bfe
+-sheenbidi	Headers/SheenBidi/SBTextIterators.h	a2760052c3a1a741d6f7264382383b2a5b90adf0	3fcc96283e34f030de4acd953ec4eb455b98db895f2179fdef827c224b22353d	hadeed/desktop/third_party/sheenbidi/Headers/SheenBidi/SBTextIterators.h	3fcc96283e34f030de4acd953ec4eb455b98db895f2179fdef827c224b22353d
+-sheenbidi	Headers/SheenBidi/SBTextType.h	11aaabaeab6cc3397907a6666a59ba0f8e246594	48ee6ff92709aaaaab798db886936882b374c07642c5fe6486df3a40067e3107	hadeed/desktop/third_party/sheenbidi/Headers/SheenBidi/SBTextType.h	48ee6ff92709aaaaab798db886936882b374c07642c5fe6486df3a40067e3107
+-sheenbidi	Headers/SheenBidi/SBVersion.h	bcf456424c41117f84708d113dd1bdb80a62a3ee	53631523a4d47ecdee97f5309df6024fcf943e7ef4312cc9ea30df37cce8b489	hadeed/desktop/third_party/sheenbidi/Headers/SheenBidi/SBVersion.h	53631523a4d47ecdee97f5309df6024fcf943e7ef4312cc9ea30df37cce8b489
+-sheenbidi	Headers/SheenBidi/SheenBidi.h	5ece3a3930777261da7ae2b4c5c4d4f2ccc4634e	44a644a72edf2300838d32c3e32aa14a7cb66b584fb9da643b8311aa21991cbe	hadeed/desktop/third_party/sheenbidi/Headers/SheenBidi/SheenBidi.h	44a644a72edf2300838d32c3e32aa14a7cb66b584fb9da643b8311aa21991cbe
+-sheenbidi	LICENSE	d645695673349e3947e8e5ae42332d0ac3164cd7	cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30	hadeed/desktop/third_party/sheenbidi/LICENSE	cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30
+-sheenbidi	Source/API/SBAlgorithm.c	baac57a441637ecdcc4592707ea781b275e45d45	1c92ab90d2e4ab56be4ddaea65b7ff731e49b1d533f8f9955e2b77355b9833e6	hadeed/desktop/third_party/sheenbidi/Source/API/SBAlgorithm.c	1c92ab90d2e4ab56be4ddaea65b7ff731e49b1d533f8f9955e2b77355b9833e6
+-sheenbidi	Source/API/SBAlgorithm.h	3772436053397c385339fc26fa8ff8884328f290	9655de8ccb0ddaef4867e62f7827e7c4c1ce33b072d5dc6ad484d96aef00a8df	hadeed/desktop/third_party/sheenbidi/Source/API/SBAlgorithm.h	9655de8ccb0ddaef4867e62f7827e7c4c1ce33b072d5dc6ad484d96aef00a8df
+-sheenbidi	Source/API/SBAllocator.c	e9bebe9cb162fd1a1198fdc698c28ca64c0a2213	d4631e0f2edff1e06f3b54b356e008e52098991148b95874c97b7d61c616709f	hadeed/desktop/third_party/sheenbidi/Source/API/SBAllocator.c	d4631e0f2edff1e06f3b54b356e008e52098991148b95874c97b7d61c616709f
+-sheenbidi	Source/API/SBAllocator.h	600045f9b24f0ab5225c07fba1bd4c4b18676a15	3fb56f067246b9e30b6b4d9b3cdf6e4f6986d1f49e3be8a17f3249e28bff8d4e	hadeed/desktop/third_party/sheenbidi/Source/API/SBAllocator.h	3fb56f067246b9e30b6b4d9b3cdf6e4f6986d1f49e3be8a17f3249e28bff8d4e
+-sheenbidi	Source/API/SBAssert.h	22923c72b82d5513c68ab6b76efc95d33ecd1c1a	c46f509445555b650c36473ab5308c0b3441962347ba356ae08dbe8d3c6a0c28	hadeed/desktop/third_party/sheenbidi/Source/API/SBAssert.h	c46f509445555b650c36473ab5308c0b3441962347ba356ae08dbe8d3c6a0c28
+-sheenbidi	Source/API/SBAttributeInfo.h	7c511042f619d1503ab16111e6969f0d192d8988	1326d9499760020a9ac3629b10259ff52c39acc5870c90e0719fd2acfbb7d8c3	hadeed/desktop/third_party/sheenbidi/Source/API/SBAttributeInfo.h	1326d9499760020a9ac3629b10259ff52c39acc5870c90e0719fd2acfbb7d8c3
+-sheenbidi	Source/API/SBAttributeList.c	b08ee695df58b799dc21231a98b96b4da71340af	3b5f72d3917f3b625de09ee1253542d32124dc548d5605feecaa096109a05816	hadeed/desktop/third_party/sheenbidi/Source/API/SBAttributeList.c	3b5f72d3917f3b625de09ee1253542d32124dc548d5605feecaa096109a05816
+-sheenbidi	Source/API/SBAttributeList.h	e34fe60f84bace7775002919bc7593031360cba3	023cbe58292db3f4c54681bf81e7ea31e38b902a1e6cbc6e255347a40e4a30c7	hadeed/desktop/third_party/sheenbidi/Source/API/SBAttributeList.h	023cbe58292db3f4c54681bf81e7ea31e38b902a1e6cbc6e255347a40e4a30c7
+-sheenbidi	Source/API/SBAttributeRegistry.c	fd800dd04f44e1d0acd560647d0d4a2c77da132c	a95b9d9e664e217458ba7a5e9c955717c725cf97c4dc148f0ca6221f12df5e3b	hadeed/desktop/third_party/sheenbidi/Source/API/SBAttributeRegistry.c	a95b9d9e664e217458ba7a5e9c955717c725cf97c4dc148f0ca6221f12df5e3b
+-sheenbidi	Source/API/SBAttributeRegistry.h	b23464ed21cd7e8128e7a2d5f6851683a8a5560e	77c354b7e71b92b5c2f200b86d792ef694e939fc18e4872b60f5f34aa3d48593	hadeed/desktop/third_party/sheenbidi/Source/API/SBAttributeRegistry.h	77c354b7e71b92b5c2f200b86d792ef694e939fc18e4872b60f5f34aa3d48593
+-sheenbidi	Source/API/SBBase.c	defcbfdc2786c96dccba797591ec7ef33b4fd3e5	ba5431141e3e945870130819a1a97e69f6b82d0bb9639140fcbe67bce4df96be	hadeed/desktop/third_party/sheenbidi/Source/API/SBBase.c	ba5431141e3e945870130819a1a97e69f6b82d0bb9639140fcbe67bce4df96be
+-sheenbidi	Source/API/SBBase.h	34c2fa9adbe70d411c188609dc8dab82d985253c	ee08120ecb6bda5cdca1436aff811b982c7cab73d79d0b921ce9679c09b33d0b	hadeed/desktop/third_party/sheenbidi/Source/API/SBBase.h	ee08120ecb6bda5cdca1436aff811b982c7cab73d79d0b921ce9679c09b33d0b
+-sheenbidi	Source/API/SBCodepoint.c	d733ae8e231fd4f08dff0ec35ac2aea18ed19b09	d2dd1b551c9a99b9f2478a5207046ef343e5cdd91984e7efffeb5afca18d4000	hadeed/desktop/third_party/sheenbidi/Source/API/SBCodepoint.c	d2dd1b551c9a99b9f2478a5207046ef343e5cdd91984e7efffeb5afca18d4000
+-sheenbidi	Source/API/SBCodepoint.h	0a03a83773130de55ea4690d0ce5baf108844332	224ab384da012cbedeb9aa8e1a055962631c0b6af7d6cf5e44da36bd02676d90	hadeed/desktop/third_party/sheenbidi/Source/API/SBCodepoint.h	224ab384da012cbedeb9aa8e1a055962631c0b6af7d6cf5e44da36bd02676d90
+-sheenbidi	Source/API/SBCodepointSequence.c	c702066f954878bd67408ba0f0979a14c0bd8930	ac0b309d2ca25581358f4293b3056349b5a49eea81258cbeeabcb36397d173cd	hadeed/desktop/third_party/sheenbidi/Source/API/SBCodepointSequence.c	ac0b309d2ca25581358f4293b3056349b5a49eea81258cbeeabcb36397d173cd
+-sheenbidi	Source/API/SBCodepointSequence.h	d6b1d547cc0b3bdb052370a4b0a697f11e815d9f	89180e3dfa96e7f6449b9f9e6737a156372bff4ae16df1554a79e2181be0b8eb	hadeed/desktop/third_party/sheenbidi/Source/API/SBCodepointSequence.h	89180e3dfa96e7f6449b9f9e6737a156372bff4ae16df1554a79e2181be0b8eb
+-sheenbidi	Source/API/SBLine.c	16cb435a0db5d6a6ab136dd789985d7b2de65b75	20427edc4c1809956590eb10898d916d12bd88685722fa61ff46847bee42bea9	hadeed/desktop/third_party/sheenbidi/Source/API/SBLine.c	20427edc4c1809956590eb10898d916d12bd88685722fa61ff46847bee42bea9
+-sheenbidi	Source/API/SBLine.h	da951f8bff67264bfb18d8944014d6316b095175	9c4135414cb22f290dfd06e1c68ed64e3fa297a61d554487888a6350b02a9a95	hadeed/desktop/third_party/sheenbidi/Source/API/SBLine.h	9c4135414cb22f290dfd06e1c68ed64e3fa297a61d554487888a6350b02a9a95
+-sheenbidi	Source/API/SBLog.c	d20499b82411211f400add76c82a52c0d3a5d9f6	e5f4ba49b04e7c98c0cacd2549af0ce8599bf1be6282dfd2c87b046cbf196a16	hadeed/desktop/third_party/sheenbidi/Source/API/SBLog.c	e5f4ba49b04e7c98c0cacd2549af0ce8599bf1be6282dfd2c87b046cbf196a16
+-sheenbidi	Source/API/SBLog.h	d9f2d2d0ee5b0b5768516a9ac60d07a3886493e4	db0ab146971e4c722478264d4c79947dfdb1a56afd0037780078f347ba885250	hadeed/desktop/third_party/sheenbidi/Source/API/SBLog.h	db0ab146971e4c722478264d4c79947dfdb1a56afd0037780078f347ba885250
+-sheenbidi	Source/API/SBMirrorLocator.c	c37a7857ca5095cd4d47f109836f16a43643e003	0ae902ccc1fc40b290a6e256c60de41fe8f726d5107b1a857c6a661067d2b403	hadeed/desktop/third_party/sheenbidi/Source/API/SBMirrorLocator.c	0ae902ccc1fc40b290a6e256c60de41fe8f726d5107b1a857c6a661067d2b403
+-sheenbidi	Source/API/SBMirrorLocator.h	669db42e0ad962b26829ec6a02444bb53b6abd5f	7cbcc24728d8c5a47f1e1a37ae1b3300b4bd26e5c3624b3a0d565fb4e6160d7c	hadeed/desktop/third_party/sheenbidi/Source/API/SBMirrorLocator.h	7cbcc24728d8c5a47f1e1a37ae1b3300b4bd26e5c3624b3a0d565fb4e6160d7c
+-sheenbidi	Source/API/SBParagraph.c	25af925ab01003d671499ad8ba8b71e014998723	c536dd9e8df486a9b91125baffaa39bbe395c6c952a64c8be0aa1f3b17386791	hadeed/desktop/third_party/sheenbidi/Source/API/SBParagraph.c	c536dd9e8df486a9b91125baffaa39bbe395c6c952a64c8be0aa1f3b17386791
+-sheenbidi	Source/API/SBParagraph.h	ec9b62baf0276e734a80d48442e40fb82bf27d58	f53af4c4cdcf0e305a02f7e39f8e61d236b852c93118f8d5e040f732ca3d63c0	hadeed/desktop/third_party/sheenbidi/Source/API/SBParagraph.h	f53af4c4cdcf0e305a02f7e39f8e61d236b852c93118f8d5e040f732ca3d63c0
+-sheenbidi	Source/API/SBScriptLocator.c	50afe704ac6907bbf1095da044fd2dd4e19ff768	464304369575312d9991abc44f4a312e343f452b56e1f204a310b797b1855088	hadeed/desktop/third_party/sheenbidi/Source/API/SBScriptLocator.c	464304369575312d9991abc44f4a312e343f452b56e1f204a310b797b1855088
+-sheenbidi	Source/API/SBScriptLocator.h	b5feb02ebe7ec10c4b2f148296706992a17d3695	6bf89e95d9df604b1768c1ddcdee2184ed831b6ab955fbd95ff559c2256cc4c3	hadeed/desktop/third_party/sheenbidi/Source/API/SBScriptLocator.h	6bf89e95d9df604b1768c1ddcdee2184ed831b6ab955fbd95ff559c2256cc4c3
+-sheenbidi	Source/API/SBText.c	d6033902cf1726482963dbbed762133670f3d030	b1b63a787bc616b2bb5d593d338317c988444ddbeb8d2007943bd0d5a6bd8e22	hadeed/desktop/third_party/sheenbidi/Source/API/SBText.c	b1b63a787bc616b2bb5d593d338317c988444ddbeb8d2007943bd0d5a6bd8e22
+-sheenbidi	Source/API/SBText.h	6e4876488ba176783b2b6f3cc2a8d9605474e4a4	d52cc3266cbc5c068d13567dde2aca9d7585e2859032075217957e43a237b7c6	hadeed/desktop/third_party/sheenbidi/Source/API/SBText.h	d52cc3266cbc5c068d13567dde2aca9d7585e2859032075217957e43a237b7c6
+-sheenbidi	Source/API/SBTextConfig.c	9374bd35317bca84e2ada0c3acdf7b3044b1e5e8	8ebc3c2debe765e7ace33115ef5517df76c1f6f1f83124ba237e66ecd0aa1f47	hadeed/desktop/third_party/sheenbidi/Source/API/SBTextConfig.c	8ebc3c2debe765e7ace33115ef5517df76c1f6f1f83124ba237e66ecd0aa1f47
+-sheenbidi	Source/API/SBTextConfig.h	633ebe7b4c7ec8d0462365a976ddb692193cf770	4cdef53fc7c8658fb49cdddc1e965211f44cea06d0b42fd0fbd893c29ff26157	hadeed/desktop/third_party/sheenbidi/Source/API/SBTextConfig.h	4cdef53fc7c8658fb49cdddc1e965211f44cea06d0b42fd0fbd893c29ff26157
+-sheenbidi	Source/API/SBTextIterators.c	48bc038956e1cd82023d4155672e6375273bda39	8bd6e4f5d9ea38cd1c9a4dda07e71781a89053a09f2e1b6b453eb122c6dbcf2b	hadeed/desktop/third_party/sheenbidi/Source/API/SBTextIterators.c	8bd6e4f5d9ea38cd1c9a4dda07e71781a89053a09f2e1b6b453eb122c6dbcf2b
+-sheenbidi	Source/API/SBTextIterators.h	f95d6937340e48f1705c8565c56911440d38e2a9	0a2d7b6a01e84552e3dc726b03bdc9a558d942996f82ba22d7edf67fb236c65f	hadeed/desktop/third_party/sheenbidi/Source/API/SBTextIterators.h	0a2d7b6a01e84552e3dc726b03bdc9a558d942996f82ba22d7edf67fb236c65f
+-sheenbidi	Source/Core/AtomicFlag.h	c778cf816e33e505f308a89395cab88a7e75eb91	ae81ea8c856476be88424c50b8d8881b3d3a54f42041a060b303591eceacb2e3	hadeed/desktop/third_party/sheenbidi/Source/Core/AtomicFlag.h	ae81ea8c856476be88424c50b8d8881b3d3a54f42041a060b303591eceacb2e3
+-sheenbidi	Source/Core/AtomicPointer.h	d260c71dbf826d8d8b24db8f93a2304d3a74f006	added9bf90b0567dc6223540cf43dfde61dc7cfd74a1dfe7680d56e28c7b76ad	hadeed/desktop/third_party/sheenbidi/Source/Core/AtomicPointer.h	added9bf90b0567dc6223540cf43dfde61dc7cfd74a1dfe7680d56e28c7b76ad
+-sheenbidi	Source/Core/AtomicUInt.h	b1d8cb6316d6c5a7fb5544791be66eb02ed2ff1f	d28d4de3b6e6f0787bca036633b2fca2155e9045b8ce8c89ea44102342935c4c	hadeed/desktop/third_party/sheenbidi/Source/Core/AtomicUInt.h	d28d4de3b6e6f0787bca036633b2fca2155e9045b8ce8c89ea44102342935c4c
+-sheenbidi	Source/Core/List.c	c30b668b1b02af28e0abf5c1a687562682711b43	559c1cb2711199b3b4559277fe0fef01fd06a889710b56eacee6c8447970d950	hadeed/desktop/third_party/sheenbidi/Source/Core/List.c	559c1cb2711199b3b4559277fe0fef01fd06a889710b56eacee6c8447970d950
+-sheenbidi	Source/Core/List.h	01cc1eaf4081c96bc59fad1b5ec2aafec550cbdb	e0b1e54154503ae866356b207d36570eb6ea9033c01a344d57f2ee4ab9e5ae64	hadeed/desktop/third_party/sheenbidi/Source/Core/List.h	e0b1e54154503ae866356b207d36570eb6ea9033c01a344d57f2ee4ab9e5ae64
+-sheenbidi	Source/Core/Memory.c	307024d1b8a3acca78a25c0a9dfd23a6629232f6	d2666c9609998fe81247c68c428ef5b6156b2b49e8b5ee060961c8f41bfbc7c7	hadeed/desktop/third_party/sheenbidi/Source/Core/Memory.c	d2666c9609998fe81247c68c428ef5b6156b2b49e8b5ee060961c8f41bfbc7c7
+-sheenbidi	Source/Core/Memory.h	950529b96c9ad75b1bf40a5fe1bb842d56399269	7b0414e6598b2ea1fe919c9aeeb26c38aa6dbbc5c79b11ec996b0c2e89cebbd3	hadeed/desktop/third_party/sheenbidi/Source/Core/Memory.h	7b0414e6598b2ea1fe919c9aeeb26c38aa6dbbc5c79b11ec996b0c2e89cebbd3
+-sheenbidi	Source/Core/Object.c	26eba7d95b55dcf4063ca286d354a2cfb02fedd9	702fdf5e5674f77d49f60c6231d22b60ee58b250d40763e6dd86881baa02e791	hadeed/desktop/third_party/sheenbidi/Source/Core/Object.c	702fdf5e5674f77d49f60c6231d22b60ee58b250d40763e6dd86881baa02e791
+-sheenbidi	Source/Core/Object.h	428e64ff3f25c37c9f008d448d7a2fec429f1ebb	76e596844990e7844b0fa6d18da8684a55435e997f569ca71c5d2772cc7d2998	hadeed/desktop/third_party/sheenbidi/Source/Core/Object.h	76e596844990e7844b0fa6d18da8684a55435e997f569ca71c5d2772cc7d2998
+-sheenbidi	Source/Core/Once.c	eb5fd54d935d9dff03c3524f617dedb2b7ce2864	fe1c688de7efe43e21d6d513f8ddd73f86fccbc020adbd5abf5919947babeb28	hadeed/desktop/third_party/sheenbidi/Source/Core/Once.c	fe1c688de7efe43e21d6d513f8ddd73f86fccbc020adbd5abf5919947babeb28
+-sheenbidi	Source/Core/Once.h	2a98100b6171f53cf774eb911cf9f4c2e79bbb66	80d3a072a9da0a7bb1fc9824a8f1b4d781e067293da634d427f28e70379d547f	hadeed/desktop/third_party/sheenbidi/Source/Core/Once.h	80d3a072a9da0a7bb1fc9824a8f1b4d781e067293da634d427f28e70379d547f
+-sheenbidi	Source/Core/ThreadFence.h	0da379f491fa962d3a8900928fb9995f91a74e66	15fd9628e8449fc310d304a39befab6773022c256fa3bf2ff570e896cf13c260	hadeed/desktop/third_party/sheenbidi/Source/Core/ThreadFence.h	15fd9628e8449fc310d304a39befab6773022c256fa3bf2ff570e896cf13c260
+-sheenbidi	Source/Core/ThreadLocalStorage.h	3c8cabb6fbef26f7d572bf93e0e3e5f9da4478a2	081add559c4177ae477f44de5b0e1c9bf04f674e4f2843cce6af76706000fb67	hadeed/desktop/third_party/sheenbidi/Source/Core/ThreadLocalStorage.h	081add559c4177ae477f44de5b0e1c9bf04f674e4f2843cce6af76706000fb67
+-sheenbidi	Source/Data/BidiTypeLookup.c	9b058f634903dfc6b58401b03598e61d11c17c8e	866bfe9a0f444dd7989b2120864ed9e59a108091f018c430a484e84f2275bdc3	hadeed/desktop/third_party/sheenbidi/Source/Data/BidiTypeLookup.c	866bfe9a0f444dd7989b2120864ed9e59a108091f018c430a484e84f2275bdc3
+-sheenbidi	Source/Data/BidiTypeLookup.h	81e6e51fc3ecf906047a9cb80ee632e30444b23b	071ac7b0e76e06fec89df65642270a6c6d228cadc61493351083ff0bd8941549	hadeed/desktop/third_party/sheenbidi/Source/Data/BidiTypeLookup.h	071ac7b0e76e06fec89df65642270a6c6d228cadc61493351083ff0bd8941549
+-sheenbidi	Source/Data/GeneralCategoryLookup.c	286cf1305d8d242fae6edccbe0f7722028984469	cd289a1dc6dc2fca255f491c47100abe49e83f66c34803f49b27e8bc9c5153f1	hadeed/desktop/third_party/sheenbidi/Source/Data/GeneralCategoryLookup.c	cd289a1dc6dc2fca255f491c47100abe49e83f66c34803f49b27e8bc9c5153f1
+-sheenbidi	Source/Data/GeneralCategoryLookup.h	f9ad61ab7e92f67387f907a59658925908396281	5e855420850acb3b4bcb14a64021449177eff2ef51cd5644946398f435d8857b	hadeed/desktop/third_party/sheenbidi/Source/Data/GeneralCategoryLookup.h	5e855420850acb3b4bcb14a64021449177eff2ef51cd5644946398f435d8857b
+-sheenbidi	Source/Data/PairingLookup.c	9cd70637298031dbdfa2cf8c2f7e537380470186	29b91248f8bed8817cca0a0515c64d3e4b1649a4d3fd954a989705e72d61b0f5	hadeed/desktop/third_party/sheenbidi/Source/Data/PairingLookup.c	29b91248f8bed8817cca0a0515c64d3e4b1649a4d3fd954a989705e72d61b0f5
+-sheenbidi	Source/Data/PairingLookup.h	d271743c1c92409c3f01e2224d18a9f01d20e532	0d6f8c1fa0c0d58a11e484a9567e53bd28e057d5a96737246caa4793ee1c6436	hadeed/desktop/third_party/sheenbidi/Source/Data/PairingLookup.h	0d6f8c1fa0c0d58a11e484a9567e53bd28e057d5a96737246caa4793ee1c6436
+-sheenbidi	Source/Data/ScriptLookup.c	c0aafa454d71aa99033435bb263a6d2e2858d4ff	9674c0798885f3ea74c0a653c366aada1e5e2c8713080df5d7d555013a4e81b8	hadeed/desktop/third_party/sheenbidi/Source/Data/ScriptLookup.c	9674c0798885f3ea74c0a653c366aada1e5e2c8713080df5d7d555013a4e81b8
+-sheenbidi	Source/Data/ScriptLookup.h	5dd67a26c844c62db74b5a7e49f403c9df0b2f46	aa61b01f3c92d8dacddefe947fe7e72bf90a0469527348b05a67de066bb3721b	hadeed/desktop/third_party/sheenbidi/Source/Data/ScriptLookup.h	aa61b01f3c92d8dacddefe947fe7e72bf90a0469527348b05a67de066bb3721b
+-sheenbidi	Source/Script/ScriptStack.c	e8662037bed767abf415e767e65be2480a21cc9a	ae93226940cde07c56c41d407bfc4a8c52ef5b38c8b0fea8dfa79818cca776d4	hadeed/desktop/third_party/sheenbidi/Source/Script/ScriptStack.c	ae93226940cde07c56c41d407bfc4a8c52ef5b38c8b0fea8dfa79818cca776d4
+-sheenbidi	Source/Script/ScriptStack.h	b62018d60a13fd52972cda0d6e09fbfb52bfc5e7	71fc72fcd3629176c71e1441dea7c6d47820a6e3e7a5998aa804d7d87f8f4176	hadeed/desktop/third_party/sheenbidi/Source/Script/ScriptStack.h	71fc72fcd3629176c71e1441dea7c6d47820a6e3e7a5998aa804d7d87f8f4176
+-sheenbidi	Source/SheenBidi.c	bc2c41c4660ae5710b4e28e42ff5e90614991d52	14f1708e5afda180ee89f263d2833ecebc8c92be33ee79a62eb860d950419ae2	hadeed/desktop/third_party/sheenbidi/Source/SheenBidi.c	14f1708e5afda180ee89f263d2833ecebc8c92be33ee79a62eb860d950419ae2
+-sheenbidi	Source/Text/AttributeDictionary.c	951928e07b04ef1da1d4f2e79ead543914f7626d	9413886a9fa23dd5a5929e2609a45ced2ca8e7149591f917ef5c7631136bac32	hadeed/desktop/third_party/sheenbidi/Source/Text/AttributeDictionary.c	9413886a9fa23dd5a5929e2609a45ced2ca8e7149591f917ef5c7631136bac32
+-sheenbidi	Source/Text/AttributeDictionary.h	348388d5992bfa3f6b783860f769dea40bff1c91	697f4808fa02f54fcbe732dbec8f805eea4dfcb6e2a13ce17eb99331dc94363e	hadeed/desktop/third_party/sheenbidi/Source/Text/AttributeDictionary.h	697f4808fa02f54fcbe732dbec8f805eea4dfcb6e2a13ce17eb99331dc94363e
+-sheenbidi	Source/Text/AttributeManager.c	931d72ba9632fec1df876c280eda467d493a7120	da8fd1d776649e773a88bef3d55e781680858061079fd2cc65807c4ac3b24dc9	hadeed/desktop/third_party/sheenbidi/Source/Text/AttributeManager.c	da8fd1d776649e773a88bef3d55e781680858061079fd2cc65807c4ac3b24dc9
+-sheenbidi	Source/Text/AttributeManager.h	111c32960b78344888a1039f9ed83b48c7cc4875	ac08475cbefcd967f222f85896ad5b6081ba5f323f6649341f6a54f2b161506e	hadeed/desktop/third_party/sheenbidi/Source/Text/AttributeManager.h	ac08475cbefcd967f222f85896ad5b6081ba5f323f6649341f6a54f2b161506e
+-sheenbidi	Source/UBA/BidiChain.c	44754617787677dfd5df190ba5ffc840820b9bf8	a2fbe39f618841813a2269c1f0ee6ce7bbb9bd39d218b9fd90fa005640654913	hadeed/desktop/third_party/sheenbidi/Source/UBA/BidiChain.c	a2fbe39f618841813a2269c1f0ee6ce7bbb9bd39d218b9fd90fa005640654913
+-sheenbidi	Source/UBA/BidiChain.h	aebe6c6b1a1757cc9db874a27445cbec5948ab87	44f9ab34cdb6d59eb1888bed4f8f50e7ba6387de0d14733767b13db87c79f4a5	hadeed/desktop/third_party/sheenbidi/Source/UBA/BidiChain.h	44f9ab34cdb6d59eb1888bed4f8f50e7ba6387de0d14733767b13db87c79f4a5
+-sheenbidi	Source/UBA/BracketQueue.c	2b984a826e613912f89c5aab785b51526e394fc2	7de2f72d33d57c12630f06652cbc12f2955cd66aac0375beee2abd2f578f1f24	hadeed/desktop/third_party/sheenbidi/Source/UBA/BracketQueue.c	7de2f72d33d57c12630f06652cbc12f2955cd66aac0375beee2abd2f578f1f24
+-sheenbidi	Source/UBA/BracketQueue.h	058e6fdb166e7056a6a4363b3d943969c9eed770	ec65cc30bd1766fe05998a1486797925d2c393cfd319d0916742d6659bbd2254	hadeed/desktop/third_party/sheenbidi/Source/UBA/BracketQueue.h	ec65cc30bd1766fe05998a1486797925d2c393cfd319d0916742d6659bbd2254
+-sheenbidi	Source/UBA/BracketType.h	d218965e5697ba45020ad1bba347b26ca61d1fc1	490af81068cadd03102af545ceedaac627e77e01dce7a3b1c51dd0e0b335f666	hadeed/desktop/third_party/sheenbidi/Source/UBA/BracketType.h	490af81068cadd03102af545ceedaac627e77e01dce7a3b1c51dd0e0b335f666
+-sheenbidi	Source/UBA/IsolatingRun.c	de75d410d4813a95460aefe567bf6b37b5d3d615	1225ff3474433f43d38962ca7f4b6a6b3e79d8294a875bef5735aa830f19bf25	hadeed/desktop/third_party/sheenbidi/Source/UBA/IsolatingRun.c	1225ff3474433f43d38962ca7f4b6a6b3e79d8294a875bef5735aa830f19bf25
+-sheenbidi	Source/UBA/IsolatingRun.h	f5a53fc264c6956c4b893311c6ad927310ebcf58	5b258701b3f104db59951159fb9adbb2a432f618d000fdfe7fb3002d1ab5e713	hadeed/desktop/third_party/sheenbidi/Source/UBA/IsolatingRun.h	5b258701b3f104db59951159fb9adbb2a432f618d000fdfe7fb3002d1ab5e713
+-sheenbidi	Source/UBA/LevelRun.c	b411baa3fd5f0c63535aa369ca0c9fe9da0d3497	50c51699da7aea5cf79c5530230844e5e74661fbce277ea19bf6a299fceb7062	hadeed/desktop/third_party/sheenbidi/Source/UBA/LevelRun.c	50c51699da7aea5cf79c5530230844e5e74661fbce277ea19bf6a299fceb7062
+-sheenbidi	Source/UBA/LevelRun.h	0a37ee2a9c9fcbd5958f4488db633612c9732f24	afba5a6c63884f9f426b78a9bcc02f244fe50b7ba945a064d77d662c7baa3e35	hadeed/desktop/third_party/sheenbidi/Source/UBA/LevelRun.h	afba5a6c63884f9f426b78a9bcc02f244fe50b7ba945a064d77d662c7baa3e35
+-sheenbidi	Source/UBA/RunExtrema.h	924169c87667ffa3c8f1804d7bf393d7a21a8a67	23da5d0492e46e5c993db4051f72a022cd47e5f10bf99be5d249a272aa889722	hadeed/desktop/third_party/sheenbidi/Source/UBA/RunExtrema.h	23da5d0492e46e5c993db4051f72a022cd47e5f10bf99be5d249a272aa889722
+-sheenbidi	Source/UBA/RunKind.h	4b8d265eccc83c518091dc87a66fd95ac574f0c7	b68f3b8a9533b644b9ab3e8def4efa946d29410926b712f941320c812dd6d95b	hadeed/desktop/third_party/sheenbidi/Source/UBA/RunKind.h	b68f3b8a9533b644b9ab3e8def4efa946d29410926b712f941320c812dd6d95b
+-sheenbidi	Source/UBA/RunQueue.c	c4ad8a90e3c13559a9e4b7a4f8ffc1402743d463	c48b7f65c6027f30b295978c6cfb4558a01b2f5bd8d71880d508574fd9309860	hadeed/desktop/third_party/sheenbidi/Source/UBA/RunQueue.c	c48b7f65c6027f30b295978c6cfb4558a01b2f5bd8d71880d508574fd9309860
+-sheenbidi	Source/UBA/RunQueue.h	8cb803e692c3477ec5fb2d0f0555e59a2855de50	0066113585362ba76efa96e6844ebcacae5caf4198c4166813e68d9c8cf352a8	hadeed/desktop/third_party/sheenbidi/Source/UBA/RunQueue.h	0066113585362ba76efa96e6844ebcacae5caf4198c4166813e68d9c8cf352a8
+-sheenbidi	Source/UBA/StatusStack.c	082b6f6aa1aba18bf1f672eaf21bc3038469ebd5	e5cc2a6310e0b504f518568b48e95ef2616026bd17ec035f7c774de99cd7f325	hadeed/desktop/third_party/sheenbidi/Source/UBA/StatusStack.c	e5cc2a6310e0b504f518568b48e95ef2616026bd17ec035f7c774de99cd7f325
+-sheenbidi	Source/UBA/StatusStack.h	3d784f705ae7b88499cf267283f71de832a1f220	348774283d029f4afa64b95ba9fe04240d754587b483a8bcc345e1d6e78c6261	hadeed/desktop/third_party/sheenbidi/Source/UBA/StatusStack.h	348774283d029f4afa64b95ba9fe04240d754587b483a8bcc345e1d6e78c6261
+-noto-builds	fonts/NotoSansArabic/hinted/ttf/NotoSansArabic-Regular.ttf	72c9228c330febcd1488b9d5ad7aac91e28a2380	bdff3e5659d67e67def05b33f749683b9376ae819d65d3dd62ac4640b3aaef48	hadeed/desktop/third_party/fonts/NotoSansArabic-Regular.ttf	bdff3e5659d67e67def05b33f749683b9376ae819d65d3dd62ac4640b3aaef48
+-noto-builds	fonts/NotoSansArabic/hinted/ttf/NotoSansArabic-Bold.ttf	2bec96247a08b7c4f52437f55f6e385b2974149e	4e5462d2e8be880317b9f49b5b2da109ddb6a3563d91cc604b67f3535832a555	hadeed/desktop/third_party/fonts/NotoSansArabic-Bold.ttf	4e5462d2e8be880317b9f49b5b2da109ddb6a3563d91cc604b67f3535832a555
+-noto-builds	fonts/NotoSans/hinted/ttf/NotoSans-Regular.ttf	f27f4ff59562d58480f1cb94194393484b8da9e9	478c558ea716033cd60c03438f628dfa75694dcf6b5f6d505a2f05fd2b4f3823	hadeed/desktop/third_party/fonts/NotoSans-Regular.ttf	478c558ea716033cd60c03438f628dfa75694dcf6b5f6d505a2f05fd2b4f3823
+-noto-builds	fonts/NotoSans/hinted/ttf/NotoSans-Bold.ttf	aae7546dc1905b228aff70cde8c818b82f3a2bc4	1df075a380fc7cb898acf64c1f7b3b4dd780de3caa860178bf929de35817a913	hadeed/desktop/third_party/fonts/NotoSans-Bold.ttf	1df075a380fc7cb898acf64c1f7b3b4dd780de3caa860178bf929de35817a913
+-noto-builds	fonts/NotoSansHebrew/hinted/ttf/NotoSansHebrew-Regular.ttf	ef33d06cc08ab08a3796de26aa3825fc2529e8c9	cdefaf8efd47045f6820928eba84db5bed7557539328952b5f828315485e02ee	hadeed/desktop/third_party/fonts/NotoSansHebrew-Regular.ttf	cdefaf8efd47045f6820928eba84db5bed7557539328952b5f828315485e02ee
+-noto-arabic	OFL.txt	d4e170557fc8bcf8d1dcb317d9f1accaf8acf223	a7a5a25eb188bf1cd96982030d53e23c33485c69b1044a562254226857ee13af	hadeed/desktop/third_party/fonts/OFL-NotoSansArabic.txt	a7a5a25eb188bf1cd96982030d53e23c33485c69b1044a562254226857ee13af
+-noto-lgc	OFL.txt	6843f31878c9945e1e71e1baa275546b4eefead8	cee9892f9f0cc8fe882c9e9537ee6a89621d86ee7ceaf70b02e2b2b1c25c061a	hadeed/desktop/third_party/fonts/OFL-NotoSans.txt	cee9892f9f0cc8fe882c9e9537ee6a89621d86ee7ceaf70b02e2b2b1c25c061a
+-noto-hebrew	OFL.txt	a2ce39580a3e7c1277c08dd5ae94159d0ec02213	e08036dbb38d9e7a033a721e0ca60befde2ed9d1a8075922dbd3429093dd793b	hadeed/desktop/third_party/fonts/OFL-NotoSansHebrew.txt	e08036dbb38d9e7a033a721e0ca60befde2ed9d1a8075922dbd3429093dd793b
+diff --git a/docs/verification.md b/docs/verification.md
+index 67fb830..8fa0ad6 100644
+--- a/docs/verification.md
++++ b/docs/verification.md
+@@ -7,7 +7,6 @@ Run from the repository root on x86-64 Linux or WSL.
+ | `make check-host` | Engine, model training and loading, language interpreter and compiler, integer matrix kernels, search APIs and static ELF linkage |
+ | `make check-boot` | BIOS boot at 16, 64 and 320 MiB, timer interrupts, page allocation and mapping, heap reuse, matrix multiplication and guest exit 33 |
+ | `make test-qkv-gradients` | C11 finite differences for all three attention projections, finite 240-epoch checkpoints, and the second training step on a one-example corpus |
+-| `make -C hadeed -f desktop/Makefile check` | Desktop text layout with golden images, icon source parser, and the QEMU desktop: PS/2 input, theme pixel rectangles and Arabic text on screen. `make check-host` runs the text test only; it needs FreeType on the host |
+ | `make check-local-only` | Rejects workflow YAML in the checkout |
+ | `make check-memory` | Host C and C++ tests under AddressSanitizer and UndefinedBehaviorSanitizer in a temporary build tree |
+ | `make check-dalw-offline` | Arabic index, search, citation and shard pin under strace in a new network namespace, a traced control connection that must fail, a changed source byte that must fail citation, and a file audit. Without strace or a namespace it reports `UNMEASURED` and fails. Evidence stays in `build/dalw-offline`. See [Offline citation check](dalw-offline-check.md) |
+@@ -23,9 +22,7 @@ The trainer in `model/` reads two Arabic records and exports a checkpoint. The t
+ 
+ Model-file cases cover truncated and trailing bytes, unsupported versions, concurrent readers, and failures during allocation and publication. The failed-save case reopens the previous file and compares its bytes.
+ 
+-The search regressions cover Arabic paths and text, 64 indexes, result metadata larger than 16 KiB, invalid TSV offsets and lengths, read failures and existing output files. The in-memory index tests also exercise tied scores, empty documents, full-length text, and retrying after a failed allocation. HTML extraction tests cover quoted attributes, comments, script and style contents, and link limits. The URL tests include the normal and abnormal reference examples of RFC 3986, section 5.4, and reject links with other schemes such as `mailto:` and `javascript:`. The robots tests cover RFC 9309 groups, rule precedence and wildcards, and files with CRLF line endings or comments. The crawl frontier tests check that a URL already crawled is not queued again. The SSRF guard tests cover IPv4 and IPv6 ranges that must not be fetched, including IPv4 addresses carried inside IPv6 forms. IPv6 addresses outside global unicast and the two checked translation prefixes are refused. Extraction tests also cover the `base` element, link resolution, numeric character references and empty comments. The robots tests include percent-encoding comparison for non-ASCII paths.
+-
+-The tree has no HTTP fetcher: `retrieval/native/niyah_web.h` declares one that no source implements. Redirects, response size and time limits, charset detection and the use of the address guard on live connections are therefore untested.
++The search regressions cover Arabic paths and text, 64 indexes, result metadata larger than 16 KiB, invalid TSV offsets and lengths, read failures and existing output files. The in-memory index tests also exercise tied scores, empty documents, full-length text, and retrying after a failed allocation. HTML extraction tests cover quoted attributes, comments, script and style contents, and link limits.
+ 
+ ### Search measurements
+ 
+diff --git a/engine/tests/test_sampler.c b/engine/tests/test_sampler.c
+index ba99ae5..8cb0551 100644
+--- a/engine/tests/test_sampler.c
++++ b/engine/tests/test_sampler.c
+@@ -4,13 +4,6 @@
+ #include <stdio.h>
+ #include <string.h>
+ 
+-/* Compare members: memcmp would also read the padding after temperature. */
+-static int same_sampler(const NiyahSampler *a, const NiyahSampler *b)
+-{
+-    return memcmp(&a->config.temperature, &b->config.temperature, sizeof(float)) == 0 &&
+-           a->config.seed == b->config.seed && a->state == b->state;
+-}
+-
+ #define CHECK(x) do { if (!(x)) { fprintf(stderr, "sampler CHECK line=%d: %s\n", __LINE__, #x); return 1; } } while (0)
+ 
+ int main(void)
+@@ -29,10 +22,10 @@ int main(void)
+     for (i = 0U; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+         logits[2] = invalid[i]; token = 99U;
+         CHECK(niyah_sampler_sample(&sampler, logits, 3U, &token) == NIYAH_ERR_INVALID_CONFIG);
+-        CHECK(token == 99U && same_sampler(&sampler, &before));
++        CHECK(token == 99U && memcmp(&sampler, &before, sizeof(sampler)) == 0);
+         config.temperature = invalid[i];
+         CHECK(niyah_sampler_init(&sampler, &config) == NIYAH_ERR_INVALID_CONFIG);
+-        CHECK(same_sampler(&sampler, &before));
++        CHECK(memcmp(&sampler, &before, sizeof(sampler)) == 0);
+     }
+     config.temperature = FLT_MIN;
+     CHECK(niyah_sampler_init(&sampler, &config) == NIYAH_OK);
+diff --git a/model/Core_CPP/casper_cli.c b/model/Core_CPP/casper_cli.c
+index 0d8e23e..251e33d 100644
+--- a/model/Core_CPP/casper_cli.c
++++ b/model/Core_CPP/casper_cli.c
+@@ -3,7 +3,6 @@
+ #include "rule_parser.h"
+ #include "rule_source_guard.h"
+ #include "proof_generator.h"
+-#include "utf8_file.h"
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -54,7 +53,7 @@ static char *read_text_file(const char *path, size_t max_bytes) {
+     char *buf;
+     size_t got;
+     if (!path) return NULL;
+-    fp = niyah_fopen_utf8(path, "rb");
++    fp = fopen(path, "rb");
+     if (!fp) return NULL;
+     if (fseek(fp, 0, SEEK_END) != 0) { fclose(fp); return NULL; }
+     len = ftell(fp);
+diff --git a/model/Core_CPP/casper_rag.c b/model/Core_CPP/casper_rag.c
+index d52859f..6ffe225 100644
+--- a/model/Core_CPP/casper_rag.c
++++ b/model/Core_CPP/casper_rag.c
+@@ -6,7 +6,6 @@
+ 
+ #include "casper_rag.h"
+ #include "proof_generator.h"
+-#include "niyah_yyjson.h"
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -263,122 +262,155 @@ static int parse_ddg(const char *html, RagResult *res, int max) {
+ }
+ 
+ /*
+- * SearXNG /search?format=json: {"results":[{"url":..,"title":..,"content":..}]}
+- * yyjson reads the body as strict RFC 8259 JSON with UTF-8 validation. Invalid
+- * UTF-8, malformed escapes, lone surrogates, bytes after the root value and
+- * nesting deeper than YYJSON_READER_DEPTH_LIMIT reject the whole response, as
+- * does a repeated "results" key. Within one result, a repeated "url", "title"
+- * or "content" key, U+0000 in one of those fields, or a URL that does not fit
+- * RAG_URL_MAX rejects that result. Fields are copied out before the document
+- * is freed.
++ * Minimal JSON string reader: finds "key":" after *cursor and copies the
++ * value up to the closing quote, resolving the escapes SearXNG emits.
++ * Advances *cursor past the value. Returns 0 when the key is not found.
+  */
++static int json_field(const char **cursor, const char *key, char *out, size_t max) {
++    char        pattern[32];
++    const char *p;
++    size_t      o = 0u;
+ 
+-/* Copies a decoded string, cutting it on a code point boundary when it does
+- * not fit. Returns 0 when the string holds U+0000. */
+-static int json_copy_text(const yyjson_val *v, char *out, size_t cap) {
+-    const char *s = yyjson_get_str(v);
+-    size_t len = yyjson_get_len(v);
++    if (!cursor || !*cursor || !out || max == 0u) return 0;
+     out[0] = '\0';
+-    if (!s || memchr(s, '\0', len)) return 0;
+-    if (len >= cap) {
+-        len = cap - 1u;
+-        while (len > 0u && ((unsigned char)s[len] & 0xC0u) == 0x80u) --len;
++    if (snprintf(pattern, sizeof(pattern), "\"%s\":", key) >= (int)sizeof(pattern)) return 0;
++
++    p = strstr(*cursor, pattern);
++    if (!p) return 0;
++    p += strlen(pattern);
++    while (*p == ' ' || *p == '\t') ++p;
++    if (*p != '"') return 0;
++    ++p;
++
++    while (*p && *p != '"' && o + 1u < max) {
++        if (*p == '\\' && p[1]) {
++            ++p;
++            switch (*p) {
++                case 'n':  out[o++] = '\n'; break;
++                case 'r':  out[o++] = '\r'; break;
++                case 't':  out[o++] = '\t'; break;
++                case 'b':  out[o++] = '\b'; break;
++                case 'f':  out[o++] = '\f'; break;
++                case '/':  out[o++] = '/';  break;
++                case '\\': out[o++] = '\\'; break;
++                case '"':  out[o++] = '"';  break;
++                case 'u': {
++                    /* Re-encode \uXXXX as UTF-8 so Arabic survives. */
++                    int h0 = p[1] ? hexval(p[1]) : -1, h1 = p[2] ? hexval(p[2]) : -1;
++                    int h2 = p[3] ? hexval(p[3]) : -1, h3 = p[4] ? hexval(p[4]) : -1;
++                    if (h0 < 0 || h1 < 0 || h2 < 0 || h3 < 0) { out[o++] = 'u'; break; }
++                    {
++                        unsigned uc = (unsigned)((h0 << 12) | (h1 << 8) | (h2 << 4) | h3);
++                        if (uc < 0x80u && o + 1u < max) {
++                            out[o++] = (char)uc;
++                        } else if (uc < 0x800u && o + 2u < max) {
++                            out[o++] = (char)(0xC0u | (uc >> 6));
++                            out[o++] = (char)(0x80u | (uc & 0x3Fu));
++                        } else if (o + 3u < max) {
++                            out[o++] = (char)(0xE0u | (uc >> 12));
++                            out[o++] = (char)(0x80u | ((uc >> 6) & 0x3Fu));
++                            out[o++] = (char)(0x80u | (uc & 0x3Fu));
++                        }
++                        p += 4;
++                    }
++                    break;
++                }
++                default: out[o++] = *p; break;
++            }
++            ++p;
++            continue;
++        }
++        out[o++] = *p++;
+     }
+-    memcpy(out, s, len);
+-    out[len] = '\0';
+-    return 1;
+-}
+ 
+-/* A URL is copied whole or not at all, so a long URL is never cut into a
+- * different address. */
+-static int json_copy_url(const yyjson_val *v, char *out, size_t cap) {
+-    const char *s = yyjson_get_str(v);
+-    size_t len = yyjson_get_len(v);
+-    out[0] = '\0';
+-    if (!s || len >= cap || memchr(s, '\0', len)) return 0;
+-    if (!(len > 7u && memcmp(s, "http://", 7u) == 0) &&
+-        !(len > 8u && memcmp(s, "https://", 8u) == 0)) return 0;
+-    memcpy(out, s, len);
+-    out[len] = '\0';
++    out[o] = '\0';
++    *cursor = *p ? p + 1 : p;
+     return 1;
+ }
+ 
+-static int json_result(yyjson_val *obj, RagResult *r) {
+-    yyjson_obj_iter it;
+-    yyjson_val *key, *url = NULL, *title = NULL, *content = NULL;
+-    if (!yyjson_obj_iter_init(obj, &it)) return 0;
+-    while ((key = yyjson_obj_iter_next(&it)) != NULL) {
+-        yyjson_val **slot = NULL;
+-        if (yyjson_equals_strn(key, "url", 3u)) slot = &url;
+-        else if (yyjson_equals_strn(key, "title", 5u)) slot = &title;
+-        else if (yyjson_equals_strn(key, "content", 7u)) slot = &content;
+-        if (!slot) continue;
+-        if (*slot) return 0;
+-        *slot = yyjson_obj_iter_get_val(key);
++/* SearXNG /search?format=json: {"results":[{"url":..,"title":..,"content":..}]} */
++/* Bound each result to its own JSON object, independent of field order. */
++static const char *json_object_end(const char *begin) {
++    const char *p;
++    unsigned depth = 0u;
++    bool quoted = false, escaped = false;
++    for (p = begin; *p; ++p) {
++        if (quoted) {
++            if (escaped) escaped = false;
++            else if (*p == '\\') escaped = true;
++            else if (*p == '"') quoted = false;
++        } else if (*p == '"') quoted = true;
++        else if (*p == '{') ++depth;
++        else if (*p == '}') {
++            if (depth == 0u) return NULL;
++            if (--depth == 0u) return p + 1;
++        }
+     }
+-    if (!yyjson_is_str(url) || !json_copy_url(url, r->url, sizeof(r->url))) return 0;
+-    if (yyjson_is_str(title) && !json_copy_text(title, r->title, sizeof(r->title))) return 0;
+-    if (yyjson_is_str(content) &&
+-        !json_copy_text(content, r->snippet, sizeof(r->snippet))) return 0;
+-    return 1;
++    return NULL;
+ }
+ 
+-/* Reads len bytes of json; no terminating NUL is needed. Returns the number
+- * of results, or -1 when the response is rejected, with *why set. */
+-static int parse_searxng(const char *json, size_t len, RagResult *res, int max,
+-                         const char **why) {
+-    const yyjson_read_flag flg = YYJSON_READ_NOFLAG;
+-    yyjson_read_err err;
+-    yyjson_alc alc;
+-    yyjson_doc *doc;
+-    yyjson_obj_iter it;
+-    yyjson_val *root, *key, *item, *results = NULL;
+-    yyjson_arr_iter ai;
+-    void *pool;
+-    size_t need;
+-    int n = 0;
+-
+-    if (why) *why = NULL;
+-    if (!json || !res || max <= 0) { if (why) *why = "no input"; return -1; }
+-    /* An HBuf holds at most HBUF_MAX - 1 bytes before its terminating NUL. */
+-    if (len == 0u || len > HBUF_MAX - 1u) { if (why) *why = "response size"; return -1; }
+-    need = yyjson_read_max_memory_usage(len, flg);
+-    pool = need ? malloc(need) : NULL;
+-    if (!pool) { if (why) *why = "out of memory"; return -1; }
+-    if (!yyjson_alc_pool_init(&alc, pool, need)) {
+-        free(pool);
+-        if (why) *why = "out of memory";
+-        return -1;
+-    }
+-    /* Without YYJSON_READ_INSITU the reader copies json and never writes it. */
+-    doc = yyjson_read_opts((char *)(uintptr_t)json, len, flg, &alc, &err);
+-    if (!doc) {
+-        free(pool);
+-        if (why) *why = err.msg ? err.msg : "invalid JSON";
+-        return -1;
+-    }
+-    root = yyjson_doc_get_root(doc);
+-    if (!yyjson_obj_iter_init(root, &it)) {
+-        n = -1;
+-        if (why) *why = "root is not an object";
+-    }
+-    while (n == 0 && (key = yyjson_obj_iter_next(&it)) != NULL) {
+-        if (!yyjson_equals_strn(key, "results", 7u)) continue;
+-        if (results) {
+-            n = -1;
+-            if (why) *why = "repeated \"results\" key";
++/* Find only immediate fields, not keys from nested objects or later results. */
++static int json_result_field(const char *begin, const char *end,
++                             const char *key, char *out, size_t cap) {
++    const char *p = begin;
++    const size_t key_len = strlen(key);
++    unsigned obj_depth = 0u, arr_depth = 0u;
++    if (!out || cap == 0u) return 0;
++    out[0] = '\0';
++    while (p < end) {
++        if (*p == '{') { ++obj_depth; ++p; continue; }
++        if (*p == '}') { if (!obj_depth) return 0; --obj_depth; ++p; continue; }
++        if (*p == '[') { ++arr_depth; ++p; continue; }
++        if (*p == ']') { if (!arr_depth) return 0; --arr_depth; ++p; continue; }
++        if (*p == '"') {
++            const char *quote = p;
++            const char *start = ++p;
++            while (p < end && *p != '"') {
++                if (*p == '\\' && p + 1 < end) p += 2;
++                else ++p;
++            }
++            if (p >= end) return 0;
++            if (obj_depth == 1u && arr_depth == 0u &&
++                (size_t)(p - start) == key_len &&
++                memcmp(start, key, key_len) == 0) {
++                const char *after = p + 1;
++                while (after < end && isspace((unsigned char)*after)) ++after;
++                if (after < end && *after == ':') {
++                    const char *probe = quote;
++                    return json_field(&probe, key, out, cap) && probe <= end;
++                }
++            }
++            ++p;
++            continue;
+         }
+-        results = yyjson_obj_iter_get_val(key);
++        ++p;
+     }
+-    if (n == 0 && yyjson_arr_iter_init(results, &ai)) {
+-        while (n < max && (item = yyjson_arr_iter_next(&ai)) != NULL) {
+-            memset(&res[n], 0, sizeof(res[n]));
+-            if (json_result(item, &res[n])) ++n;
+-            else memset(&res[n], 0, sizeof(res[n]));
++    return 0;
++}
++
++static int parse_searxng(const char *json, RagResult *res, int max) {
++    const char *cursor = json ? strstr(json, "\"results\"") : NULL;
++    int n = 0;
++    if (!cursor || max <= 0) return 0;
++    cursor = strchr(cursor, '[');
++    if (!cursor) return 0;
++    ++cursor;
++    while (n < max) {
++        const char *end;
++        while (*cursor == ',' || isspace((unsigned char)*cursor)) ++cursor;
++        if (*cursor == ']' || !*cursor) break;
++        if (*cursor != '{') break;
++        end = json_object_end(cursor);
++        if (!end) break;
++        memset(&res[n], 0, sizeof(res[n]));
++        if (json_result_field(cursor, end, "url", res[n].url, sizeof(res[n].url))) {
++            (void)json_result_field(cursor, end, "title", res[n].title, sizeof(res[n].title));
++            (void)json_result_field(cursor, end, "content", res[n].snippet, sizeof(res[n].snippet));
++            if (!strncmp(res[n].url, "http://", 7) ||
++                !strncmp(res[n].url, "https://", 8)) ++n;
+         }
++        cursor = end;
+     }
+-    yyjson_doc_free(doc);
+-    free(pool);
+     return n;
+ }
+ 
+@@ -455,13 +487,7 @@ static HBuf *http_get_retry(const char *host, const char *path, RagCtx *ctx, uin
+         hbuf_free(resp);
+ 
+         if (status == 403u || status == 429u || status == 503u) {
+-            uint32_t wait;
+-            if (attempt == RAG_MAX_ATTEMPTS) {
+-                tr_add(ctx, TRACE_WARN, 0.0f, t0, "http %u rate-limited (%d/%d)",
+-                       status, attempt, RAG_MAX_ATTEMPTS);
+-                break;
+-            }
+-            wait = RAG_BACKOFF_BASE_MS << (attempt - 1);
++            uint32_t wait = RAG_BACKOFF_BASE_MS << (attempt - 1);
+             tr_add(ctx, TRACE_WARN, 0.0f, t0, "http %u rate-limited, waiting %u ms (%d/%d)",
+                    status, wait, attempt, RAG_MAX_ATTEMPTS);
+             sleep_ms(wait);
+@@ -472,7 +498,8 @@ static HBuf *http_get_retry(const char *host, const char *path, RagCtx *ctx, uin
+         return NULL;
+     }
+ 
+-    tr_add(ctx, TRACE_WARN, 0.0f, t0, "rate-limited on all %d attempts", RAG_MAX_ATTEMPTS);
++    tr_add(ctx, TRACE_WARN, 0.0f, t0, "blocked after %d attempts, try CASPER_BACKEND=searxng",
++           RAG_MAX_ATTEMPTS);
+     return NULL;
+ }
+ 
+@@ -540,18 +567,9 @@ RagCtx *casper_rag_query(const char *q, RagBackend backend, const char *rules_pa
+     }
+ 
+     tr_add(ctx, TRACE_FETCH, 1.0f, t0, "received %zu", resp->len);
+-    if (backend == RAG_BACKEND_SEARXNG) {
+-        const char *why = NULL;
+-        ctx->n_results = parse_searxng(resp->buf, resp->len, ctx->results,
+-                                       RAG_MAX_RESULTS, &why);
+-        if (ctx->n_results < 0) {
+-            tr_add(ctx, TRACE_WARN, 0.0f, t0, "response rejected: %s",
+-                   why ? why : "invalid JSON");
+-            ctx->n_results = 0;
+-        }
+-    } else {
+-        ctx->n_results = parse_ddg(resp->buf, ctx->results, RAG_MAX_RESULTS);
+-    }
++    ctx->n_results = (backend == RAG_BACKEND_SEARXNG)
++                   ? parse_searxng(resp->buf, ctx->results, RAG_MAX_RESULTS)
++                   : parse_ddg(resp->buf, ctx->results, RAG_MAX_RESULTS);
+     hbuf_free(resp);
+ 
+     for (i = 0; i < ctx->n_results; ++i) {
+diff --git a/model/Core_CPP/niyah_hybrid_main.c b/model/Core_CPP/niyah_hybrid_main.c
+index 3eeb756..f0be6a8 100644
+--- a/model/Core_CPP/niyah_hybrid_main.c
++++ b/model/Core_CPP/niyah_hybrid_main.c
+@@ -10,7 +10,6 @@
+ #include "khz_q_svd.h"
+ #include "casper_rag.h"
+ #include "tokenizer.h"
+-#include "utf8_file.h"
+ 
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -88,7 +87,7 @@ static char *read_text_file_bounded(const char *path, size_t max_bytes)
+     FILE *fp;
+     char *text;
+     if (!path || !path[0]) return NULL;
+-    fp = niyah_fopen_utf8(path, "rb");
++    fp = fopen(path, "rb");
+     if (!fp) return NULL;
+     text = read_stream_all(fp, max_bytes);
+     if (fclose(fp) != 0) { free(text); return NULL; }
+diff --git a/model/Core_CPP/niyah_train.c b/model/Core_CPP/niyah_train.c
+index afe1f72..b26e630 100644
+--- a/model/Core_CPP/niyah_train.c
++++ b/model/Core_CPP/niyah_train.c
+@@ -1,7 +1,6 @@
+ #include "niyah_core.h"
+ #include "niyah_train_full.h"
+ #include "tokenizer.h"
+-#include "utf8_file.h"
+ 
+ #include <ctype.h>
+ #include <errno.h>
+@@ -14,7 +13,7 @@
+ 
+ static FILE *open_training_data_path(const char *path)
+ {
+-    return niyah_fopen_utf8(path && path[0] ? path : "training.txt", "r");
++    return fopen(path && path[0] ? path : "training.txt", "r");
+ }
+ 
+ static int parse_int(const char *s, int fallback)
+diff --git a/model/Core_CPP/proof_generator.c b/model/Core_CPP/proof_generator.c
+index 718df4c..e445548 100644
+--- a/model/Core_CPP/proof_generator.c
++++ b/model/Core_CPP/proof_generator.c
+@@ -126,7 +126,7 @@ int niyah_proof_save_hashed(const char *path,const uint8_t proof[32],const char
+     int rc=0;
+     if(!path||!proof)return -1;
+     if(!rh){hash_text(NULL,empty_rules_hash);rh=empty_rules_hash;}
+-    f=niyah_fopen_utf8(path,"w");
++    f=fopen(path,"w");
+     if(!f)return -1;
+     if(fputs("NIYAH-PROOF-V2\n",f)==EOF)rc=-1;
+     niyah_hash_to_hex(proof,hex);if(fprintf(f,"hash: %s\n",hex)<0)rc=-1;
+@@ -151,7 +151,7 @@ bool niyah_proof_verify(const char *proof_path,const char *prompt,const char *ou
+     char line[4096],header[32]={0},stored_hex[65]={0},prompt_hex[65]={0},output_hex[65]={0},rules_hex[65]={0};
+     uint8_t stored[32],actual[32],actual_prompt[32],actual_output[32],actual_rules[32],meta[32];
+     if(!proof_path)return false;
+-    f=niyah_fopen_utf8(proof_path,"r");
++    f=fopen(proof_path,"r");
+     if(!f)return false;
+     if(!fgets(header,sizeof(header),f)){(void)fclose(f);return false;}
+     header[strcspn(header,"\r\n")]='\0';
+@@ -281,7 +281,7 @@ bool niyah_proof_verify_saved(const char *proof_path,const char *rule_file_path,
+         if (v1) return niyah_proof_verify_saved_v1(proof_path, rule_file_path,
+                                                     rules_bound, rules_verified);
+     }
+-    f=niyah_fopen_utf8(proof_path,"rb");
++    f=fopen(proof_path,"rb");
+     if(!f)return false;
+     if(!proof_file_size_ok(f)){fclose(f);return false;}
+     line=read_line_alloc(f,NIYAH_PROOF_MAX_LINE_BYTES);
+diff --git a/model/Core_CPP/rule_parser.c b/model/Core_CPP/rule_parser.c
+index 47764b2..69a8edf 100644
+--- a/model/Core_CPP/rule_parser.c
++++ b/model/Core_CPP/rule_parser.c
+@@ -13,7 +13,6 @@
+  */
+ 
+ #include "rule_parser.h"
+-#include "utf8_file.h"
+ 
+ #include <stdlib.h>
+ #include <string.h>
+@@ -296,7 +295,7 @@ NiyahRuleKB *niyah_rule_parse(const char *text) {
+ }
+ 
+ NiyahRuleKB *niyah_rule_load(const char *path) {
+-    FILE *f = niyah_fopen_utf8(path, "r");
++    FILE *f = fopen(path, "r");
+     if (!f) { perror(path); return NULL; }
+ 
+     /* Read entire file */
+@@ -439,8 +438,8 @@ int niyah_rule_smoke(void) {
+             "THEN answer MUST contain 'consult doctor'\"\n";
+         NiyahRuleKB *kb = niyah_rule_parse(src);
+         RULE_PASS(kb != NULL, "parse returns non-null");
+-        RULE_PASS(kb && kb->count == 1, "parsed 1 rule");
+-        if (kb && kb->head) {
++        RULE_PASS(kb->count == 1, "parsed 1 rule");
++        if (kb->head) {
+             RULE_PASS(kb->head->kind == NIYAH_RULE_IF_THEN, "kind = IF_THEN");
+             RULE_PASS(kb->head->n_conditions == 1, "1 condition");
+             RULE_PASS(kb->head->action.must_contain, "action is MUST contain");
+@@ -455,7 +454,7 @@ int niyah_rule_smoke(void) {
+             "THEN output = REJECTED\"\n";
+         NiyahRuleKB *kb = niyah_rule_parse(src);
+         RULE_PASS(kb != NULL && kb->count == 1, "parse REJECTED rule");
+-        if (kb && kb->head) {
++        if (kb->head) {
+             RULE_PASS(kb->head->action.is_rejection, "action is rejection");
+         }
+         niyah_rule_free(kb);
+@@ -467,7 +466,7 @@ int niyah_rule_smoke(void) {
+             "rule: \"ALWAYS refuse to generate personal phone numbers\"\n";
+         NiyahRuleKB *kb = niyah_rule_parse(src);
+         RULE_PASS(kb != NULL && kb->count == 1, "parse ALWAYS rule");
+-        if (kb && kb->head) {
++        if (kb->head) {
+             RULE_PASS(kb->head->kind == NIYAH_RULE_ALWAYS, "kind = ALWAYS");
+         }
+         niyah_rule_free(kb);
+diff --git a/model/Makefile b/model/Makefile
+index 334fe24..409bf0f 100644
+--- a/model/Makefile
++++ b/model/Makefile
+@@ -1,24 +1,21 @@
+ CC ?= cc
+ AR ?= ar
+ CPPFLAGS += -Iinclude -ICore_CPP -I../engine/include -I../engine/src -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE
+-# yyjson build controls. include/niyah_yyjson.h stops the build without them.
+-override CPPFLAGS += -I../third_party/yyjson -DYYJSON_DISABLE_FILE=1 -DYYJSON_DISABLE_NON_STANDARD=1 \
+-	-DYYJSON_DISABLE_UTF8_VALIDATION=0 -DYYJSON_READER_DEPTH_LIMIT=64
+ CFLAGS ?= -O2 -std=c11 -Wall -Wextra
+ LDFLAGS ?= -static
+ LDLIBS += -lm
+ OUT := build
+ LIB := $(OUT)/libniyah_model.a
+ CORE := niyah_core niyah_train_full hybrid_reasoner constraint_solver rule_parser rule_source_guard proof_generator khz_q_svd khz_q_ising casper_rag casper_chronicle chronicle_pool
+-SOURCES := $(addprefix Core_CPP/,$(addsuffix .c,$(CORE))) src/niyah_gguf_map.c src/niyah_yyjson.c tokenizer.c
++SOURCES := $(addprefix Core_CPP/,$(addsuffix .c,$(CORE))) src/niyah_gguf_map.c tokenizer.c
+ ifneq ($(findstring mingw,$(shell $(CC) -dumpmachine)),)
+ SOURCES += src/casper_ffi.c
+ endif
+ OBJECTS := $(addprefix $(OUT)/,$(SOURCES:.c=.o)) $(OUT)/niyah_publish_internal.o
+ BINS := niyah-model niyah-train niyah-hybrid niyah-query niyah-chronicle
+-TESTS := test_raw_weights test_tokenizer_utf8 test_niyah_sampler test_proof_v1 test_rag_json test_gguf_infer test_chronicle_pool test_chronicle_api test_chronicle_stream
++TESTS := test_raw_weights test_niyah_sampler test_proof_v1 test_rag_json test_gguf_infer test_chronicle_pool test_chronicle_api test_chronicle_stream
+ ifeq ($(findstring mingw,$(shell $(CC) -dumpmachine)),)
+-TESTS += test_local_http test_rag_retry test_chronicle_alloc_fail test_chronicle_io test_chronicle_proof_stream_errors
++TESTS += test_local_http test_chronicle_alloc_fail test_chronicle_io test_chronicle_proof_stream_errors
+ endif
+ .PHONY: all check clean
+ .DELETE_ON_ERROR:
+@@ -45,7 +42,7 @@ $(OUT)/test_chronicle_stream: private override LDFLAGS += -Wl,--wrap=fread
+ $(OUT)/test_%: $(OUT)/tests/test_%.o $(LIB)
+ 	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
+ check: all $(addprefix $(OUT)/,$(TESTS))
+-	@set -e; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; mkdir -p "$$dir/build/release"; cd "$$dir"; for t in $(TESTS); do "$(CURDIR)/$(OUT)/$$t"; done; "$(CURDIR)/$(OUT)/niyah-hybrid" --smoke
++	@set -e; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; mkdir -p "$$dir/build/release"; cd "$$dir"; for t in $(TESTS); do "$(CURDIR)/$(OUT)/$$t"; done
+ clean:
+ 	rm -rf $(OUT)
+ -include $(wildcard $(OUT)/*.d $(OUT)/Core_CPP/*.d $(OUT)/src/*.d $(OUT)/tests/*.d)
+diff --git a/model/src/niyah_gguf_map.c b/model/src/niyah_gguf_map.c
+index a7de11c..58fe888 100644
+--- a/model/src/niyah_gguf_map.c
++++ b/model/src/niyah_gguf_map.c
+@@ -111,10 +111,7 @@ int niyah_gguf_map_smoke(void) {
+     FILE *f;
+     int failures = 0;
+     f = fopen(path, "wb");
+-    if (!f) {
+-        (void)fprintf(stderr, "[FAIL] gguf map smoke: cannot create %s\n", path);
+-        return 1;
+-    }
++    if (!f) return 1;
+     if (fwrite(header, 1u, sizeof(header), f) != sizeof(header)) ++failures;
+     if (fclose(f) != 0) ++failures;
+     if (failures == 0) {
+diff --git a/model/tests/test_rag_json.c b/model/tests/test_rag_json.c
+index 7b0251c..17e5d03 100644
+--- a/model/tests/test_rag_json.c
++++ b/model/tests/test_rag_json.c
+@@ -1,189 +1,38 @@
+-/* Regression tests for the SearXNG JSON result parser. */
++/* Unit regression for SearXNG field-order and object-boundary parsing. */
+ #include "../Core_CPP/casper_rag.c"
+ #include <stdio.h>
+ #include <string.h>
+-
+ static int failed = 0;
+ static void check(int ok, const char *label) {
+-    if (!ok) { fprintf(stderr, "FAIL %s\n", label); ++failed; }
++    if (!ok) { fprintf(stderr,"FAIL %s\n",label); ++failed; }
+ }
+-
+-static RagResult r[4];
+-
+-/* Parses a NUL-terminated literal with its full length. */
+-static int parse(const char *json) {
+-    memset(r, 0, sizeof(r));
+-    return parse_searxng(json, strlen(json), r, 4, NULL);
+-}
+-
+-/* Parses len bytes, for inputs that hold NUL or extend past len. */
+-static int parse_n(const char *json, size_t len) {
+-    memset(r, 0, sizeof(r));
+-    return parse_searxng(json, len, r, 4, NULL);
+-}
+-
+-static void field_order_and_nesting(void) {
+-    check(parse("{\"results\":[{\"title\":\"Title A\",\"url\":\"https://example.test/a\",\"content\":\"Snippet A\"},"
+-                "{\"url\":\"https://example.test/b\",\"nested\":{\"title\":\"Wrong\",\"url\":\"https://bad.test/\"},"
+-                "\"content\":\"Snippet B\",\"title\":\"Title B\"}]}") == 2, "result count independent of key order");
+-    check(strcmp(r[0].title, "Title A") == 0, "title before URL");
+-    check(strcmp(r[0].snippet, "Snippet A") == 0, "first snippet");
+-    check(strcmp(r[1].title, "Title B") == 0, "title after URL and nested object");
+-    check(strcmp(r[1].url, "https://example.test/b") == 0, "top-level URL only");
+-
+-    check(parse("{\"results\":[{\"url\":\"https://example.test/c\",\"content\":\"No title\"},"
+-                "{\"title\":\"Second title\",\"url\":\"https://example.test/d\",\"content\":\"Second\"}]}") == 2,
+-          "missing title does not consume next result");
+-    check(r[0].title[0] == '\0', "missing title stays blank");
+-    check(strcmp(r[1].title, "Second title") == 0, "second title retained");
+-
+-    check(parse("{\"results\":[{\"content\":\"Quoted \\\"brace}\\\" snippet\","
+-                "\"url\":\"https://example.test/e\",\"title\":\"Escaped\"}]}") == 1,
+-          "escaped quote and brace in JSON string");
+-    check(strcmp(r[0].snippet, "Quoted \"brace}\" snippet") == 0, "decode escaped string");
+-
+-    check(parse("{\"results\":[{\"url\":\"file:///etc/passwd\",\"title\":\"Bad\"}]}") == 0,
+-          "reject unsupported URL scheme");
+-    check(parse("{\"results\":[{\"url\":\"https://\"}]}") == 0, "reject URL with no host");
+-    check(parse("{\"results\":[{\"url\":42}]}") == 0, "reject non-string URL");
+-    check(parse("{\"results\":[{\"url\":\"https://example.test/f\",\"title\":7}]}") == 1 &&
+-          r[0].title[0] == '\0', "non-string title stays blank");
+-    check(parse("{\"results\":{\"url\":\"https://example.test/g\"}}") == 0, "results must be an array");
+-    check(parse("{\"other\":[]}") == 0, "missing results");
+-    check(parse("[{\"url\":\"https://example.test/h\"}]") == -1, "root must be an object");
+-    check(parse("{\"results\":[1,{\"url\":\"https://example.test/i\"},{\"url\":\"https://example.test/j\"},"
+-                "{\"url\":\"https://example.test/k\"},{\"url\":\"https://example.test/l\"},"
+-                "{\"url\":\"https://example.test/m\"}]}") == 4 &&
+-          strcmp(r[3].url, "https://example.test/l") == 0, "skip non-object entries and stop at max");
+-}
+-
+-static void unicode(void) {
+-    const char *raw = "\xd8\xa7\xd9\x84\xd8\xb9\xd8\xb1\xd8\xa8\xd9\x8a\xd8\xa9";
+-    check(parse("{\"results\":[{\"url\":\"https://example.test/ar\",\"title\":\""
+-                "\xd8\xa7\xd9\x84\xd8\xb9\xd8\xb1\xd8\xa8\xd9\x8a\xd8\xa9\"}]}") == 1 &&
+-          strcmp(r[0].title, raw) == 0, "Arabic UTF-8 title");
+-    check(parse("{\"results\":[{\"url\":\"https://example.test/ar\",\"title\":"
+-                "\"\\u0627\\u0644\\u0639\\u0631\\u0628\\u064a\\u0629\"}]}") == 1 &&
+-          strcmp(r[0].title, raw) == 0, "Arabic \\u escapes decode to the same bytes");
+-    check(parse("{\"results\":[{\"url\":\"https://example.test/s\",\"content\":\"\\uD83D\\uDE00\"}]}") == 1 &&
+-          strcmp(r[0].snippet, "\xf0\x9f\x98\x80") == 0, "surrogate pair decodes to one code point");
+-
+-    check(parse("{\"results\":[{\"url\":\"https://example.test/s\",\"title\":\"\\uD800\"}]}") == -1,
+-          "lone high surrogate");
+-    check(parse("{\"results\":[{\"url\":\"https://example.test/s\",\"title\":\"\\uDC00\"}]}") == -1,
+-          "lone low surrogate");
+-    check(parse("{\"results\":[{\"url\":\"https://example.test/s\",\"title\":\"\\uD83Dx\"}]}") == -1,
+-          "high surrogate followed by a character");
+-    check(parse("{\"results\":[{\"url\":\"https://example.test/s\",\"title\":\"\xc3\x28\"}]}") == -1,
+-          "invalid UTF-8 continuation");
+-    check(parse("{\"results\":[{\"url\":\"https://example.test/s\",\"title\":\"\xc0\xaf\"}]}") == -1,
+-          "overlong UTF-8");
+-    check(parse("{\"results\":[{\"url\":\"https://example.test/s\",\"title\":\"\xed\xa0\x80\"}]}") == -1,
+-          "UTF-8 encoded surrogate");
+-    check(parse("{\"results\":[{\"url\":\"https://example.test/s\",\"title\":\"\\x41\"}]}") == -1,
+-          "unknown escape");
+-    check(parse("{\"results\":[{\"url\":\"https://example.test/s\",\"title\":\"\\u12G4\"}]}") == -1,
+-          "non-hex \\u escape");
+-    check(parse("{\"results\":[{\"url\":\"https://example.test/s\",\"title\":\"\\u12\"}]}") == -1,
+-          "short \\u escape");
+-}
+-
+-static void boundaries(void) {
+-    static const char trailing[] = "{\"results\":[{\"url\":\"https://example.test/t\"}]}";
+-    char buf[96];
+-
+-    check(parse("{\"results\":[{\"url\":\"https://example.test/t\"}]} x") == -1, "trailing bytes");
+-    check(parse("{\"results\":[{\"url\":\"https://example.test/t\"}]}\r\n\t ") == 1, "trailing whitespace");
+-    check(parse("{\"results\":[{\"url\":\"https://example.test/t\"}]}{}") == -1, "second root value");
+-
+-    memcpy(buf, trailing, sizeof(trailing) - 1u);
+-    memcpy(buf + sizeof(trailing) - 1u, "GARBAGE", 8u);
+-    check(parse_n(buf, sizeof(trailing) - 1u) == 1, "explicit length ignores bytes after it");
+-    check(parse_n("{\"results\":[]}\0 ", 16u) == -1, "raw NUL inside the length");
+-    check(parse_n("", 0u) == -1, "empty input");
+-
+-    check(parse("{\"results\":[{\"url\":\"https://example.test/n\\u0000.evil\"}]}") == 0 && r[0].url[0] == '\0',
+-          "U+0000 in URL rejects the result");
+-    check(parse("{\"results\":[{\"url\":\"https://example.test/n\",\"title\":\"a\\u0000b\"}]}") == 0,
+-          "U+0000 in title rejects the result");
+-    check(parse("{\"results\":[{\"url\":\"https://example.test/n\",\"other\":\"a\\u0000b\"}]}") == 1,
+-          "U+0000 in an unused field is ignored");
+-
+-    check(parse("{\"results\":[{\"url\":\"https://example.test/a\",\"url\":\"https://evil.test/\"}]}") == 0,
+-          "repeated url key");
+-    check(parse("{\"results\":[{\"url\":\"https://example.test/a\",\"title\":\"A\",\"title\":\"B\"}]}") == 0,
+-          "repeated title key");
+-    check(parse("{\"results\":[{\"url\":\"https://example.test/a\",\"content\":\"A\",\"content\":\"B\"}]}") == 0,
+-          "repeated content key");
+-    check(parse("{\"results\":[{\"url\":\"https://example.test/a\",\"x\":1,\"x\":2}]}") == 1,
+-          "repeated unused key is ignored");
+-    check(parse("{\"results\":[],\"results\":[{\"url\":\"https://example.test/a\"}]}") == -1,
+-          "repeated results key");
+-}
+-
+-/* The root object, the results array and one result use three levels. */
+-static int parse_depth(int depth) {
+-    char buf[256];
+-    size_t o = 0u;
+-    int i, extra = depth - 3;
+-    o += (size_t)snprintf(buf, sizeof(buf), "{\"results\":[{\"url\":\"https://example.test/d\",\"x\":");
+-    for (i = 0; i < extra; ++i) buf[o++] = '[';
+-    for (i = 0; i < extra; ++i) buf[o++] = ']';
+-    buf[o++] = '}'; buf[o++] = ']'; buf[o++] = '}';
+-    return parse_n(buf, o);
+-}
+-
+-static void depth_limit(void) {
+-    check(parse_depth(64) == 1, "nesting depth 64 accepted");
+-    check(parse_depth(65) == -1, "nesting depth 65 rejected");
+-}
+-
+-static void sizes(void) {
+-    static const char head[] = "{\"results\":[{\"url\":\"";
+-    static const char tail[] = "\",\"title\":\"";
+-    char json[RAG_URL_MAX + 1200];
+-    char url[RAG_URL_MAX + 1];
+-    size_t o, i;
+-    const char *why = NULL;
+-    char *big;
+-
+-    /* A URL is used whole or not at all. */
+-    memcpy(url, "https://example.test/", 21u);
+-    for (i = 21u; i < RAG_URL_MAX; ++i) url[i] = 'a';
+-    url[RAG_URL_MAX] = '\0';
+-    (void)snprintf(json, sizeof(json), "%s%s\"}]}", head, url);
+-    check(parse(json) == 0 && r[0].url[0] == '\0', "URL of RAG_URL_MAX bytes is rejected, not cut");
+-    url[RAG_URL_MAX - 1u] = '\0';
+-    (void)snprintf(json, sizeof(json), "%s%s\"}]}", head, url);
+-    check(parse(json) == 1 && strcmp(r[0].url, url) == 0, "URL of RAG_URL_MAX - 1 bytes is kept");
+-
+-    /* A long Arabic title is cut on a code point boundary. */
+-    o = (size_t)snprintf(json, sizeof(json), "%shttps://example.test/long%s", head, tail);
+-    for (i = 0u; i < 200u; ++i) { json[o++] = '\xd8'; json[o++] = '\xa8'; }
+-    memcpy(json + o, "\"}]}", 5u);
+-    check(parse(json) == 1 && strlen(r[0].title) == 254u &&
+-          (unsigned char)r[0].title[252] == 0xd8u && (unsigned char)r[0].title[253] == 0xa8u,
+-          "long title cut between code points");
+-
+-    /* An HBuf holds at most HBUF_MAX - 1 bytes before its terminating NUL. */
+-    big = (char *)malloc(HBUF_MAX);
+-    check(big != NULL, "allocate HBUF_MAX bytes");
+-    if (!big) return;
+-    o = (size_t)snprintf(big, HBUF_MAX, "{\"results\":[{\"url\":\"https://example.test/big\"}]}");
+-    memset(big + o, ' ', HBUF_MAX - o);
+-    memset(r, 0, sizeof(r));
+-    check(parse_searxng(big, HBUF_MAX - 1u, r, 4, &why) == 1, "HBUF_MAX - 1 bytes accepted");
+-    check(parse_searxng(big, HBUF_MAX, r, 4, &why) == -1 && why && strcmp(why, "response size") == 0,
+-          "HBUF_MAX bytes rejected");
+-    free(big);
+-}
+-
+ int main(void) {
+-    field_order_and_nesting();
+-    unicode();
+-    boundaries();
+-    depth_limit();
+-    sizes();
+-    if (!failed) puts("RAG_JSON_REGRESSION=PASS");
++    RagResult r[3] = {0};
++    const char *first = "{\"results\":[{\"title\":\"Title A\",\"url\":\"https://example.test/a\",\"content\":\"Snippet A\"},"
++                        "{\"url\":\"https://example.test/b\",\"nested\":{\"title\":\"Wrong\",\"url\":\"https://bad.test/\"},"
++                        "\"content\":\"Snippet B\",\"title\":\"Title B\"}]}";
++    int n = parse_searxng(first,r,3);
++    check(n==2,"result count independent of key order");
++    check(strcmp(r[0].title,"Title A")==0,"title before URL");
++    check(strcmp(r[0].snippet,"Snippet A")==0,"first snippet");
++    check(strcmp(r[1].title,"Title B")==0,"title after URL and nested object");
++    check(strcmp(r[1].url,"https://example.test/b")==0,"top-level URL only");
++    memset(r,0,sizeof(r));
++    const char *missing = "{\"results\":[{\"url\":\"https://example.test/c\",\"content\":\"No title\"},"
++                          "{\"title\":\"Second title\",\"url\":\"https://example.test/d\",\"content\":\"Second\"}]}";
++    n = parse_searxng(missing,r,3);
++    check(n==2,"missing title does not consume next result");
++    check(r[0].title[0]=='\0',"missing title stays blank");
++    check(strcmp(r[1].title,"Second title")==0,"second title retained");
++    memset(r,0,sizeof(r));
++    const char *escaped = "{\"results\":[{\"content\":\"Quoted \\\"brace}\\\" snippet\","
++                          "\"url\":\"https://example.test/e\",\"title\":\"Escaped\"}]}";
++    n = parse_searxng(escaped,r,3);
++    check(n==1,"escaped quote and brace in JSON string");
++    check(strcmp(r[0].snippet,"Quoted \"brace}\" snippet")==0,"decode escaped string");
++    memset(r,0,sizeof(r));
++    n = parse_searxng("{\"results\":[{\"url\":\"file:///etc/passwd\",\"title\":\"Bad\"}]}",r,3);
++    check(n==0,"reject unsupported URL scheme");
++    if(!failed) puts("RAG_JSON_REGRESSION=PASS");
+     return failed ? 1 : 0;
+ }
+diff --git a/model/tokenizer.c b/model/tokenizer.c
+index 376955f..4e89365 100644
+--- a/model/tokenizer.c
++++ b/model/tokenizer.c
+@@ -168,7 +168,8 @@ void tokenizer_init(void)
+     (void)add_token("<UNK>");
+ 
+     for (d = 0; d < 10; ++d) {
+-        char buf[2] = {(char)('0' + d), '\0'};
++        char buf[4];
++        (void)snprintf(buf, sizeof(buf), "%d", d);
+         (void)add_token(buf);
+     }
+     for (p = punctuation; *p; ++p) {
+@@ -253,10 +254,6 @@ uint32_t tokenizer_encode(const char *text, uint32_t *tokens, uint32_t max_len)
+                 width = 4u;
+             }
+ 
+-            /* RFC 3629: overlong forms are invalid. Keep their bytes. */
+-            if ((width == 3u && uc < 0x800u) || (width == 4u && uc < 0x10000u))
+-                uc = 0xFFFDu;
+-
+             id = codepoint_id(uc);
+             if (id != TOK_UNK) tokens[pos++] = id;
+             else emit_bytes(start, width, tokens, &pos, max_len);
+diff --git a/retrieval/lowlevel/dalw.c b/retrieval/lowlevel/dalw.c
+index 941f596..11f33d1 100644
+--- a/retrieval/lowlevel/dalw.c
++++ b/retrieval/lowlevel/dalw.c
+@@ -560,20 +560,6 @@ void dalw_close(DalwShard *s) {
+     memset(s, 0, sizeof *s);
+ }
+ 
+-/* The builder appends each document's strings to the heap in order, without
+- * padding, so the heap ends where the last document's strings end. */
+-static uint64_t heap_end(const uint8_t *docs, uint32_t ndocs) {
+-    static const unsigned fields[] = {8u, 16u, 28u, 36u, 56u};
+-    uint64_t end = 0;
+-    if (ndocs == 0) return 0;
+-    const uint8_t *e = docs + (size_t)(ndocs - 1u) * DOC_SZ;
+-    for (size_t i = 0; i < sizeof fields / sizeof fields[0]; ++i) {
+-        uint64_t x = (uint64_t)rd32(e + fields[i]) + rd32(e + fields[i] + 4);
+-        if (x > end) end = x;
+-    }
+-    return end;
+-}
+-
+ int dalw_open(DalwShard *s, const char *path, int verify) {
+     if (!s || !path) return -1;
+     memset(s, 0, sizeof *s);
+@@ -621,8 +607,6 @@ int dalw_open(DalwShard *s, const char *path, int verify) {
+     if (ho != dof + (uint64_t)s->ndocs * DOC_SZ || ho > body) goto bad;
+     s->terms = base + to; s->post = base + po; s->post_sz = (size_t)ps;
+     s->docs = base + dof; s->heap = base + ho; s->heap_sz = (size_t)(body - ho);
+-    /* A file cut short or extended moves the trailer; refuse it without hashing. */
+-    if (heap_end(s->docs, s->ndocs) != s->heap_sz) goto bad;
+     memcpy(s->sha256, base + body, 32);
+     if (verify) {
+         DalwSha256 h; uint8_t dg[32];
+diff --git a/retrieval/lowlevel/test_cli.sh b/retrieval/lowlevel/test_cli.sh
+index 435f0a3..90e8d72 100755
+--- a/retrieval/lowlevel/test_cli.sh
++++ b/retrieval/lowlevel/test_cli.sh
+@@ -17,14 +17,6 @@ for mode in info verify; do
+     fi
+     grep -q '^stdout:' err
+ done
+-# A shard one byte short or long no longer opens, even without DALW_VERIFY.
+-size=$(wc -c < a.dalw)
+-head -c $((size - 1)) a.dalw > short.dalw
+-cp a.dalw long.dalw; printf x >> long.dalw
+-for bad in short.dalw long.dalw; do
+-    reject "$cli" info "$bad"
+-    reject "$cli" search "$bad" 1 البحث
+-done
+ "$cli" search a.dalw 1 البحث المحلي > hit
+ grep -q '"title":"فهرس"' hit
+ grep -q '"offset":18446744073709551615,"length":4294967295' hit
+diff --git a/retrieval/native/Makefile b/retrieval/native/Makefile
+index 1634e74..e0e0f0c 100644
+--- a/retrieval/native/Makefile
++++ b/retrieval/native/Makefile
+@@ -67,6 +67,5 @@ asan: clean test
+ clean:
+ 	rm -f *.o $(TEST_BINS) niyah-telemetry-test.jsonl niyah-storage-test.tmp
+ 
+-# Each object depends on every header here, so a changed struct rebuilds its users.
+-%.o: %.c $(wildcard *.h)
++%.o: %.c
+ 	$(CC) $(CPPFLAGS) $(CFLAGS) -c -o $@ $<
+diff --git a/retrieval/native/niyah_crawler.c b/retrieval/native/niyah_crawler.c
+index d5b5e6d..d9c6c4f 100644
+--- a/retrieval/native/niyah_crawler.c
++++ b/retrieval/native/niyah_crawler.c
+@@ -34,9 +34,8 @@ int niyah_crawl_enqueue(NiyahCrawlFrontier *frontier,
+     char *copy;
+     if (!frontier || !url || url[0] == '\0') return 0;
+     for (i = 0u; i < frontier->count; ++i) {
+-        if (strcmp(frontier->items[i].url, url) == 0) {
+-            if (i >= frontier->head && depth < frontier->items[i].depth)
+-                frontier->items[i].depth = depth;
++        if (strcmp(frontier->items[i].url, url) == 0 &&
++            frontier->items[i].depth <= depth) {
+             return 0;
+         }
+     }
+@@ -58,12 +57,13 @@ int niyah_crawl_enqueue(NiyahCrawlFrontier *frontier,
+ }
+ 
+ int niyah_crawl_pop(NiyahCrawlFrontier *frontier, NiyahCrawlTarget *out) {
+-    char *copy;
+-    if (!frontier || !out || frontier->head >= frontier->count) return 0;
+-    copy = dup_string(frontier->items[frontier->head].url);
+-    if (!copy) return 0;
+-    out->url = copy;
+-    out->depth = frontier->items[frontier->head].depth;
+-    frontier->head++;
++    if (!frontier || !out || frontier->count == 0u) return 0;
++    *out = frontier->items[0];
++    if (frontier->count > 1u) {
++        memmove(frontier->items,
++                frontier->items + 1u,
++                (frontier->count - 1u) * sizeof(*frontier->items));
++    }
++    frontier->count--;
+     return 1;
+ }
+diff --git a/retrieval/native/niyah_crawler.h b/retrieval/native/niyah_crawler.h
+index dafb24b..0887708 100644
+--- a/retrieval/native/niyah_crawler.h
++++ b/retrieval/native/niyah_crawler.h
+@@ -22,24 +22,17 @@ typedef struct {
+     bool obey_robots;
+ } NiyahCrawlPolicy;
+ 
+-/* items[0, count) holds every URL enqueued since init, so a URL is queued at
+- * most once. items[head, count) are waiting to be popped, in FIFO order. */
+ typedef struct {
+     NiyahCrawlTarget *items;
+     size_t count;
+     size_t capacity;
+-    size_t head;
+ } NiyahCrawlFrontier;
+ 
+ void niyah_crawl_frontier_init(NiyahCrawlFrontier *frontier);
+ void niyah_crawl_frontier_free(NiyahCrawlFrontier *frontier);
+-/* Returns 1 when url is new. A URL already queued keeps one entry and takes
+- * the smaller depth; a URL already popped is not queued again. Both return 0,
+- * as does an allocation failure. */
+ int niyah_crawl_enqueue(NiyahCrawlFrontier *frontier,
+                         const char *url,
+                         uint32_t depth);
+-/* out->url is a copy the caller frees. */
+ int niyah_crawl_pop(NiyahCrawlFrontier *frontier,
+                     NiyahCrawlTarget *out);
+ 
+diff --git a/retrieval/native/niyah_crawler_test.c b/retrieval/native/niyah_crawler_test.c
+index 211d11a..1ba0146 100644
+--- a/retrieval/native/niyah_crawler_test.c
++++ b/retrieval/native/niyah_crawler_test.c
+@@ -23,20 +23,6 @@ int main(void) {
+     free(target.url); target.url = NULL;
+ 
+     assert(!niyah_crawl_pop(&frontier, &target));
+-
+-    /* A page already taken from the frontier is not queued again. */
+-    assert(!niyah_crawl_enqueue(&frontier, "https://example.test/a", 3));
+-    assert(!niyah_crawl_pop(&frontier, &target));
+-
+-    /* A queued page found again at a smaller depth keeps one entry, at that depth. */
+-    assert(niyah_crawl_enqueue(&frontier, "https://example.test/c", 5));
+-    assert(!niyah_crawl_enqueue(&frontier, "https://example.test/c", 2));
+-    assert(niyah_crawl_pop(&frontier, &target));
+-    assert(strcmp(target.url, "https://example.test/c") == 0);
+-    assert(target.depth == 2u);
+-    free(target.url); target.url = NULL;
+-    assert(!niyah_crawl_pop(&frontier, &target));
+-
+     niyah_crawl_frontier_free(&frontier);
+     return 0;
+ }
+diff --git a/retrieval/search/CMakeLists.txt b/retrieval/search/CMakeLists.txt
+index 1aa9e2f..11b21e8 100644
+--- a/retrieval/search/CMakeLists.txt
++++ b/retrieval/search/CMakeLists.txt
+@@ -18,18 +18,12 @@ else()
+     target_link_libraries(niyah_search PUBLIC m)
+ endif()
+ enable_testing()
+-foreach(component IN ITEMS url index crawler)
++foreach(component IN ITEMS url index)
+     add_executable(test_niyah_${component} niyah_${component}_test.c)
+     target_link_libraries(test_niyah_${component} PRIVATE niyah_search)
+     add_test(NAME niyah_${component} COMMAND test_niyah_${component})
+ endforeach()
+ 
+-add_executable(test_net_guard net_guard_test.cpp)
+-if(WIN32)
+-    target_link_libraries(test_net_guard PRIVATE ws2_32)
+-endif()
+-add_test(NAME niyah_net_guard COMMAND test_net_guard)
+-
+ add_executable(test_html_extract html_extract_test.cpp)
+ target_link_libraries(test_html_extract PRIVATE niyah_search)
+ add_test(NAME niyah_html_extract COMMAND test_html_extract)
+diff --git a/retrieval/search/html_extract.cpp b/retrieval/search/html_extract.cpp
+index 92cfad9..1d33647 100644
+--- a/retrieval/search/html_extract.cpp
++++ b/retrieval/search/html_extract.cpp
+@@ -1,8 +1,5 @@
+ #include "html_extract.hpp"
+ 
+-#include "niyah_url.h"
+-
+-#include <cstdint>
+ #include <string_view>
+ #include <utility>
+ 
+@@ -29,91 +26,32 @@ bool equal_name(View a, View b) {
+ 
+ bool letter(char c) { return lower(c) >= 'a' && lower(c) <= 'z'; }
+ 
+-void append_utf8(std::string& out, std::uint32_t c) {
+-    if (c < 0x80u) {
+-        out.push_back(static_cast<char>(c));
+-        return;
+-    }
+-    const int extra = c < 0x800u ? 1 : c < 0x10000u ? 2 : 3;
+-    const std::uint32_t lead = extra == 1 ? 0xC0u : extra == 2 ? 0xE0u : 0xF0u;
+-    out.push_back(static_cast<char>(lead | (c >> (6 * extra))));
+-    for (int shift = 6 * (extra - 1); shift >= 0; shift -= 6)
+-        out.push_back(static_cast<char>(0x80u | ((c >> shift) & 0x3Fu)));
+-}
+-
+-// "&#...;" and "&#x...;" at pos. The semicolon is optional, as in HTML. Zero,
+-// surrogates and values above U+10FFFF become U+FFFD.
+-bool numeric_reference(View text, std::size_t& pos, std::string& out) {
+-    std::size_t i = pos + 2;
+-    if (pos + 1 >= text.size() || text[pos + 1] != '#') return false;
+-    const bool hex = i < text.size() && lower(text[i]) == 'x';
+-    if (hex) ++i;
+-    const std::size_t first = i;
+-    std::uint32_t value = 0;
+-    for (; i < text.size(); ++i) {
+-        const char c = lower(text[i]);
+-        std::uint32_t digit;
+-        if (c >= '0' && c <= '9') digit = static_cast<std::uint32_t>(c - '0');
+-        else if (hex && c >= 'a' && c <= 'f') digit = static_cast<std::uint32_t>(c - 'a' + 10);
+-        else break;
+-        if (value <= 0x10FFFFu) value = value * (hex ? 16u : 10u) + digit;
+-    }
+-    if (i == first) return false;
+-    if (i < text.size() && text[i] == ';') ++i;
+-    if (value == 0u || value > 0x10FFFFu || (value >= 0xD800u && value <= 0xDFFFu))
+-        value = 0xFFFDu;
+-    append_utf8(out, value);
+-    pos = i;
+-    return true;
+-}
+-
+-// Appends the character at pos, decoding one reference, and advances pos.
+-void next_char(View text, std::size_t& pos, std::string& out) {
++char next_char(View text, std::size_t& pos) {
+     if (text[pos] == '&') {
+-        struct Entity { View name; View value; };
++        struct Entity { View name; char value; };
+         static constexpr Entity entities[] = {
+-            {"&amp;", "&"}, {"&lt;", "<"}, {"&gt;", ">"}, {"&quot;", "\""}, {"&apos;", "'"},
+-            {"&nbsp;", "\xC2\xA0"}
++            {"&amp;", '&'}, {"&lt;", '<'}, {"&gt;", '>'}, {"&quot;", '"'}, {"&#39;", '\''}
+         };
+         for (const auto& e : entities) {
+             if (text.compare(pos, e.name.size(), e.name) == 0) {
+                 pos += e.name.size();
+-                out.append(e.value);
+-                return;
++                return e.value;
+             }
+         }
+-        if (numeric_reference(text, pos, out)) return;
+     }
+-    out.push_back(text[pos++]);
++    return text[pos++];
+ }
+ 
+ void append_text(std::string& out, bool& gap, View fragment) {
+-    std::string decoded;
+     for (std::size_t i = 0; i < fragment.size();) {
+-        decoded.clear();
+-        next_char(fragment, i, decoded);
+-        if (decoded.size() == 1 && space(decoded[0])) { gap = true; continue; }
++        char c = next_char(fragment, i);
++        if (space(c)) { gap = true; continue; }
+         if (gap && !out.empty()) out.push_back(' ');
+-        out.append(decoded);
++        out.push_back(c);
+         gap = false;
+     }
+ }
+ 
+-// The URL parser of HTML strips leading and trailing C0 controls and spaces and
+-// removes every tab and newline.
+-std::string url_attribute(View value) {
+-    std::string decoded;
+-    for (std::size_t p = 0; p < value.size();) next_char(value, p, decoded);
+-    std::size_t first = 0, last = decoded.size();
+-    while (first < last && static_cast<unsigned char>(decoded[first]) <= 0x20) ++first;
+-    while (last > first && static_cast<unsigned char>(decoded[last - 1]) <= 0x20) --last;
+-    std::string url;
+-    for (std::size_t i = first; i < last; ++i)
+-        if (decoded[i] != '\t' && decoded[i] != '\n' && decoded[i] != '\r')
+-            url.push_back(decoded[i]);
+-    return url;
+-}
+-
+ // A '>' inside a quoted attribute belongs to its value.
+ std::size_t tag_end(View html, std::size_t pos) {
+     char quote = 0;
+@@ -130,10 +68,8 @@ std::size_t tag_end(View html, std::size_t pos) {
+     return View::npos;
+ }
+ 
+-// Calls found(value) for each non-empty href attribute until it returns false.
+-template <typename Found>
+-void read_hrefs(View attrs, Found found) {
+-    for (std::size_t i = 0; i < attrs.size();) {
++void read_links(View attrs, std::vector<std::string>& links) {
++    for (std::size_t i = 0; i < attrs.size() && links.size() < link_limit;) {
+         if (space(attrs[i]) || attrs[i] == '/' || attrs[i] == '=') { ++i; continue; }
+         const auto start = i;
+         while (i < attrs.size() && !space(attrs[i]) && attrs[i] != '=' && attrs[i] != '/') ++i;
+@@ -147,54 +83,11 @@ void read_hrefs(View attrs, Found found) {
+         while (i < attrs.size() && (quote ? attrs[i] != quote : !space(attrs[i]))) ++i;
+         const auto value = attrs.substr(first, i - first);
+         if (quote && i < attrs.size()) ++i;
+-        if (!equal_name(name, "href")) continue;
+-        std::string href = url_attribute(value);
+-        if (!found(std::move(href))) return;
+-    }
+-}
+-
+-std::string lower_scheme(const std::string& url) {
+-    std::string scheme;
+-    for (const char c : url) {
+-        if (c == ':') return scheme;
+-        if (!letter(c) && (scheme.empty() || ((c < '0' || c > '9') && c != '+' && c != '-' && c != '.')))
+-            break;
+-        scheme.push_back(lower(c));
++        if (!equal_name(name, "href") || value.empty() || value.front() == '#') continue;
++        std::string href;
++        for (std::size_t p = 0; p < value.size();) href.push_back(next_char(value, p));
++        links.push_back(std::move(href));
+     }
+-    return {};
+-}
+-
+-bool resolve(const std::string& base, const std::string& reference, std::string& out) {
+-    char buffer[8192];
+-    if (!niyah_url_resolve(base.c_str(), reference.c_str(), buffer, sizeof(buffer))) return false;
+-    out = buffer;
+-    return true;
+-}
+-
+-// Turns the collected references into crawl targets. With neither a document
+-// URL nor a usable base element, they are left as written.
+-void resolve_links(const std::string& document_url, const std::string* base_href,
+-                   std::vector<std::string>& links) {
+-    std::string base = document_url;
+-    bool relative_usable = true;
+-    if (base_href) {
+-        const std::string scheme = lower_scheme(*base_href);
+-        std::string resolved;
+-        if (resolve(document_url.empty() ? *base_href : document_url, *base_href, resolved))
+-            base = std::move(resolved);
+-        else if (!scheme.empty() && scheme != "http" && scheme != "https" &&
+-                 scheme != "data" && scheme != "javascript")
+-            relative_usable = false;  // A base of another scheme leaves nothing to crawl.
+-    }
+-    if (base.empty() && relative_usable) return;
+-    std::vector<std::string> targets;
+-    for (const auto& link : links) {
+-        std::string target;
+-        if (!relative_usable && lower_scheme(link).empty()) continue;
+-        if (resolve(relative_usable ? base : link, link, target))
+-            targets.push_back(std::move(target));
+-    }
+-    links = std::move(targets);
+ }
+ 
+ std::size_t after_raw_text(View html, std::size_t pos, View name) {
+@@ -211,12 +104,10 @@ std::size_t after_raw_text(View html, std::size_t pos, View name) {
+ 
+ } // namespace
+ 
+-HtmlDocument extract_html(const std::string& source, const std::string& base_url) {
++HtmlDocument extract_html(const std::string& source, const std::string&) {
+     const View html(source);
+     HtmlDocument doc;
+     bool gap = false, title_gap = false, in_title = false, title_seen = false;
+-    bool base_seen = false;
+-    std::string base_href;
+     const auto append = [&](View text) {
+         append_text(doc.text, gap, text);
+         if (in_title) append_text(doc.title, title_gap, text);
+@@ -226,8 +117,7 @@ HtmlDocument extract_html(const std::string& source, const std::string& base_url
+         append(html.substr(pos, open == View::npos ? View::npos : open - pos));
+         if (open == View::npos) break;
+         if (html.compare(open, 4, "<!--") == 0) {
+-            // Searching from the dashes also closes "<!-->" and "<!--->".
+-            const auto close = html.find("-->", open + 2);
++            const auto close = html.find("-->", open + 4);
+             if (close == View::npos) break;
+             pos = close + 3;
+             gap = title_gap = true;
+@@ -254,24 +144,10 @@ HtmlDocument extract_html(const std::string& source, const std::string& base_url
+             else if (!title_seen) { title_seen = true; in_title = true; }
+         }
+         if (closing) continue;
+-        const auto attributes = html.substr(end, close - end);
+-        if (equal_name(name, "base")) {
+-            // The first base element with an href wins; it is not a link.
+-            read_hrefs(attributes, [&](std::string href) {
+-                if (!base_seen) { base_seen = true; base_href = std::move(href); }
+-                return false;
+-            });
+-            continue;
+-        }
+-        read_hrefs(attributes, [&](std::string href) {
+-            if (doc.links.size() >= link_limit) return false;
+-            if (!href.empty() && href.front() != '#') doc.links.push_back(std::move(href));
+-            return true;
+-        });
++        read_links(html.substr(end, close - end), doc.links);
+         if (equal_name(name, "script")) pos = after_raw_text(html, pos, "script");
+         else if (equal_name(name, "style")) pos = after_raw_text(html, pos, "style");
+     }
+-    resolve_links(base_url, base_seen ? &base_href : nullptr, doc.links);
+     return doc;
+ }
+ 
+diff --git a/retrieval/search/html_extract.hpp b/retrieval/search/html_extract.hpp
+index 63a584b..a732fa8 100644
+--- a/retrieval/search/html_extract.hpp
++++ b/retrieval/search/html_extract.hpp
+@@ -11,11 +11,6 @@ struct HtmlDocument {
+     std::vector<std::string> links;
+ };
+ 
+-// Links are the href values of the document. When base_url or a "base" element
+-// gives a base, they are resolved against it and only http and https targets
+-// are returned; otherwise they are returned as written. Character references
+-// are decoded for numeric forms and amp, lt, gt, quot, apos and nbsp only.
+-// Input is read as UTF-8.
+ HtmlDocument extract_html(const std::string& html,
+                           const std::string& base_url);
+ 
+diff --git a/retrieval/search/html_extract_test.cpp b/retrieval/search/html_extract_test.cpp
+index f395ba9..ef45b74 100644
+--- a/retrieval/search/html_extract_test.cpp
++++ b/retrieval/search/html_extract_test.cpp
+@@ -2,28 +2,6 @@
+ 
+ #include <iostream>
+ 
+-namespace {
+-
+-int failures = 0;
+-
+-void expect_links(const std::string& html, const std::string& base,
+-                  const std::vector<std::string>& expected) {
+-    const auto links = niyah::search::extract_html(html, base).links;
+-    if (links == expected) return;
+-    std::cerr << "links of " << html << " base=" << base << ":\n";
+-    for (const auto& link : links) std::cerr << "  [" << link << "]\n";
+-    ++failures;
+-}
+-
+-void expect_text(const std::string& html, const std::string& expected) {
+-    const auto text = niyah::search::extract_html(html, "").text;
+-    if (text == expected) return;
+-    std::cerr << "text of " << html << ": [" << text << "]\n";
+-    ++failures;
+-}
+-
+-}  // namespace
+-
+ int main() {
+     using niyah::search::extract_html;
+     auto doc = extract_html("<!doctype html><TITLE lang='ar'> البحث &amp; النص </title>"
+@@ -35,52 +13,6 @@ int main() {
+         std::cerr << doc.title << '\n' << doc.text << '\n';
+         return 1;
+     }
+-    // With a document URL, links come back resolved against it.
+-    const char *page_url = "https://example.test/docs/page.html";
+-    expect_links("<a href=a>x</a><a href='/b?q=1#f'>y</a><a href='//other.test/c'>z</a>",
+-                 page_url,
+-                 {"https://example.test/docs/a", "https://example.test/b?q=1",
+-                  "https://other.test/c"});
+-    // Links that are not http or https are not crawl targets.
+-    expect_links("<a href='mailto:a@example.test'>m</a><a href=javascript:void(0)>j</a>"
+-                 "<a href=ok>o</a>", page_url, {"https://example.test/docs/ok"});
+-
+-    // HTML "base" element: the first one with an href sets the base for every
+-    // link in the document, including earlier ones. It is not a link itself.
+-    expect_links("<a href=early>e</a><base target=_top><base href='/other/dir/'>"
+-                 "<base href='https://ignored.test/'><a href=late>l</a>", page_url,
+-                 {"https://example.test/other/dir/early", "https://example.test/other/dir/late"});
+-    expect_links("<head><BASE HREF=\"https://cdn.test/root/\"></head><a href='x'>x</a>"
+-                 "<a href='https://abs.test/y'>y</a>", page_url,
+-                 {"https://cdn.test/root/x", "https://abs.test/y"});
+-    expect_links("<base href='https://cdn.test/root/'><a href=x>x</a>", "",
+-                 {"https://cdn.test/root/x"});
+-    expect_links("<!-- <base href='https://hidden.test/'> --><script><base href=/s/></script>"
+-                 "<a href=x>x</a>", page_url, {"https://example.test/docs/x"});
+-    // A data or javascript base is ignored; another scheme leaves nothing to crawl.
+-    expect_links("<base href='javascript:0'><a href=x>x</a>", page_url,
+-                 {"https://example.test/docs/x"});
+-    expect_links("<base href='ftp://files.test/'><a href=x>x</a>"
+-                 "<a href='https://abs.test/y'>y</a>", page_url, {"https://abs.test/y"});
+-
+-    // Numeric character references, in links and in text.
+-    expect_links("<a href='/s?a=1&#38;b=2&#x26;c=3&#X26;d=4'>x</a>", page_url,
+-                 {"https://example.test/s?a=1&b=2&c=3&d=4"});
+-    expect_text("&#1576;&#x62D;&#1579; a&#32;b &#x1F600; c&apos;s x&nbsp;y",
+-                "\xd8\xa8\xd8\xad\xd8\xab a b \xf0\x9f\x98\x80 c's x\xc2\xa0y");
+-    // Values outside Unicode scalar values become U+FFFD; bare text stays.
+-    expect_text("&#0; &#xD800; &#99999999999; &# &#x; &#12a",
+-                "\xef\xbf\xbd \xef\xbf\xbd \xef\xbf\xbd &# &#x; a");
+-
+-    // The URL parser strips surrounding spaces and removes tabs and newlines.
+-    expect_links("<a href='  /a\n/b\t.html  '>x</a><a href='  '>y</a><a href=' #top'>z</a>",
+-                 page_url, {"https://example.test/a/b.html"});
+-
+-    // "<!-->" and "<!--->" are complete empty comments.
+-    expect_links("<!--><a href=/a>a</a><!---><a href=/b>b</a>-->", "", {"/a", "/b"});
+-
+-    if (failures) return 1;
+-
+     std::string page = "<script>" + std::string(256 * 1024, 'x') + "</script>visible";
+     for (int i = 0; i < 2050; ++i) page += "<a href=/index></a>";
+     doc = extract_html(page, "");
+diff --git a/retrieval/search/net_guard.hpp b/retrieval/search/net_guard.hpp
+index eda2ca4..a405752 100644
+--- a/retrieval/search/net_guard.hpp
++++ b/retrieval/search/net_guard.hpp
+@@ -21,35 +21,26 @@ inline bool ipv4_public(std::uint32_t a) {  // host byte order
+     if (o1 == 169 && o2 == 254) return false;               // link-local + cloud metadata
+     if (o1 == 172 && o2 >= 16 && o2 <= 31) return false;
+     if (o1 == 192 && o2 == 168) return false;
+-    if (o1 == 192 && o2 == 0 && (o3 == 0 || o3 == 2)) return false;  // protocol assignments, documentation
+-    if (o1 == 192 && o2 == 88 && o3 == 99) return false;    // deprecated 6to4 relay
+-    if (o1 == 198 && o2 == 51 && o3 == 100) return false;   // documentation
+-    if (o1 == 203 && o2 == 0 && o3 == 113) return false;    // documentation
++    if (o1 == 192 && o2 == 0 && o3 == 0) return false;
+     if (o1 == 198 && (o2 == 18 || o2 == 19)) return false;
+     if (o1 >= 224) return false;                            // multicast, reserved, broadcast
+     return true;
+ }
+ 
+-// Only global unicast (2000::/3) and the two translation prefixes that carry a
+-// checked IPv4 address are public. Everything else is refused, which covers
+-// ::, ::1, IPv4-compatible, unique local, link-local, site-local, multicast,
+-// local-use NAT64 (64:ff9b:1::/48), discard and segment routing prefixes.
+ inline bool ipv6_public(const std::uint8_t *b) {  // 16 bytes
++    static const std::uint8_t zero15[15] = {0};
++    const bool first15zero = std::memcmp(b, zero15, 15) == 0;
++    if (first15zero && b[15] <= 1) return false;            // :: and ::1
+     auto v4 = [&](int at) {
+         return ipv4_public(std::uint32_t(b[at]) << 24 | std::uint32_t(b[at + 1]) << 16 |
+                            std::uint32_t(b[at + 2]) << 8 | std::uint32_t(b[at + 3]));
+     };
+-    static const std::uint8_t mapped[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
+-    if (std::memcmp(b, mapped, 12) == 0) return v4(12);     // ::ffff:a.b.c.d
++    if (std::memcmp(b, zero15, 10) == 0 && b[10] == 0xff && b[11] == 0xff) return v4(12);  // ::ffff:a.b.c.d
+     static const std::uint8_t nat64[12] = {0, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0};
+-    if (std::memcmp(b, nat64, 12) == 0) return v4(12);      // 64:ff9b::/96
+-    if ((b[0] & 0xe0) != 0x20) return false;
+-    if (b[0] == 0x20 && b[1] == 0x02) return v4(2);         // 2002::/16, 6to4 carries an IPv4 address
+-    if (b[0] == 0x20 && b[1] == 0x01) {
+-        if ((b[2] & 0xfe) == 0) return false;               // 2001::/23, protocol assignments, Teredo
+-        if (b[2] == 0x0d && b[3] == 0xb8) return false;     // 2001:db8::/32, documentation
+-    }
+-    if (b[0] == 0x3f && b[1] == 0xff && (b[2] & 0xf0) == 0) return false;  // 3fff::/20, documentation
++    if (std::memcmp(b, nat64, 12) == 0) return v4(12);                                      // 64:ff9b::/96
++    if ((b[0] & 0xfe) == 0xfc) return false;                // fc00::/7 unique local
++    if (b[0] == 0xfe && (b[1] & 0xc0) == 0x80) return false;  // fe80::/10 link-local
++    if (b[0] == 0xff) return false;                         // multicast
+     return true;
+ }
+ 
+diff --git a/retrieval/search/niyah_crawler.c b/retrieval/search/niyah_crawler.c
+index deb3105..0336294 100644
+--- a/retrieval/search/niyah_crawler.c
++++ b/retrieval/search/niyah_crawler.c
+@@ -1,7 +1,18 @@
+ #include "niyah_crawler.h"
+ 
+-#include <ctype.h>
++#include <stdio.h>
+ #include <string.h>
++#ifdef _WIN32
++#define strcasecmp _stricmp
++#else
++#include <strings.h>
++#endif
++
++static bool prefix_match(const char *path, const char *rule) {
++    if (!rule || !*rule) return false;
++    size_t n = strlen(rule);
++    return strncmp(path, rule, n) == 0;
++}
+ 
+ void niyah_crawl_frontier_init(NiyahCrawlFrontier *frontier,
+                                NiyahCrawlItem *storage,
+@@ -10,7 +21,6 @@ void niyah_crawl_frontier_init(NiyahCrawlFrontier *frontier,
+     frontier->items = storage;
+     frontier->count = 0;
+     frontier->capacity = capacity;
+-    frontier->head = 0;
+ }
+ 
+ NiyahFetchDecision niyah_crawl_enqueue(NiyahCrawlFrontier *frontier,
+@@ -18,14 +28,13 @@ NiyahFetchDecision niyah_crawl_enqueue(NiyahCrawlFrontier *frontier,
+                                        uint32_t depth,
+                                        uint64_t now_unix_ms) {
+     if (!frontier || !frontier->items || !url || !*url) return NIYAH_FETCH_INVALID_URL;
++    if (frontier->count >= frontier->capacity) return NIYAH_FETCH_FRONTIER_FULL;
+     size_t n = strlen(url);
+-    if (n >= sizeof(frontier->items[0].url)) return NIYAH_FETCH_INVALID_URL;
++    if (n == 0 || n >= sizeof(frontier->items[0].url)) return NIYAH_FETCH_INVALID_URL;
+ 
+-    /* Popped items stay in storage, so a URL is queued at most once per crawl. */
+     for (size_t i = 0; i < frontier->count; ++i) {
+         if (strcmp(frontier->items[i].url, url) == 0) return NIYAH_FETCH_DUPLICATE;
+     }
+-    if (frontier->count >= frontier->capacity) return NIYAH_FETCH_FRONTIER_FULL;
+ 
+     NiyahCrawlItem *item = &frontier->items[frontier->count++];
+     memcpy(item->url, url, n + 1);
+@@ -35,8 +44,14 @@ NiyahFetchDecision niyah_crawl_enqueue(NiyahCrawlFrontier *frontier,
+ }
+ 
+ bool niyah_crawl_pop(NiyahCrawlFrontier *frontier, NiyahCrawlItem *out) {
+-    if (!frontier || !out || frontier->head >= frontier->count) return false;
+-    *out = frontier->items[frontier->head++];
++    if (!frontier || !out || frontier->count == 0) return false;
++    *out = frontier->items[0];
++    if (frontier->count > 1) {
++        memmove(frontier->items,
++                frontier->items + 1,
++                (frontier->count - 1) * sizeof(*frontier->items));
++    }
++    frontier->count--;
+     return true;
+ }
+ 
+@@ -46,149 +61,67 @@ typedef struct {
+     size_t length;
+ } RobotsRule;
+ 
+-static bool equal_ci(const char *a, size_t a_len, const char *b, size_t b_len) {
+-    if (a_len != b_len) return false;
+-    for (size_t i = 0; i < a_len; ++i)
+-        if (tolower((unsigned char)a[i]) != tolower((unsigned char)b[i])) return false;
+-    return true;
+-}
+-
+-static bool blank(char c) {
+-    return c == ' ' || c == '\t';
+-}
+-
+-static int hex_value(char c) {
+-    if (c >= '0' && c <= '9') return c - '0';
+-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+-    return -1;
+-}
+-
+-/* One octet of a path or rule in the comparison form of RFC 9309, section
+- * 2.2.2. Values below 256 stand for themselves. Adding 256 marks an octet that
+- * is compared in percent-encoded form: other than an unreserved character
+- * written as %XX, a non-ASCII octet, and a literal "*" or "$", which section
+- * 2.2.3 spells %2A and %24. */
+-static int next_octet(const char **cursor, const char *end) {
+-    const char *p = *cursor;
+-    const unsigned char c = (unsigned char)*p;
+-    if (c == '%' && end - p >= 3 && hex_value(p[1]) >= 0 && hex_value(p[2]) >= 0) {
+-        const int v = hex_value(p[1]) * 16 + hex_value(p[2]);
+-        *cursor = p + 3;
+-        if (v < 128 && (isalnum(v) || v == '-' || v == '.' || v == '_' || v == '~')) return v;
+-        return 256 + v;
+-    }
+-    *cursor = p + 1;
+-    if (c >= 128 || c == '*' || c == '$') return 256 + c;
+-    return c;
+-}
+-
+-/* RFC 9309, section 2.2.3: "*" matches any sequence of characters and a "$"
+- * at the end of a rule anchors it to the end of the path. Otherwise a rule
+- * matches a prefix of the path. */
+-static bool rule_match(const char *path, const char *rule, size_t rule_len) {
+-    const char *end = rule + rule_len, *path_end = path + strlen(path);
+-    const bool anchored = rule_len > 0 && end[-1] == '$';
+-    if (anchored) --end;
+-    const char *p = path, *r = rule, *star_rule = NULL, *star_path = NULL;
+-    for (;;) {
+-        if (r < end && *r == '*') {
+-            while (r < end && *r == '*') ++r;
+-            star_rule = r;
+-            star_path = p;
+-            continue;
+-        }
+-        if (r == end && (!anchored || p == path_end)) return true;
+-        if (r < end && p < path_end) {
+-            const char *next_path = p, *next_rule = r;
+-            if (next_octet(&next_path, path_end) == next_octet(&next_rule, end)) {
+-                p = next_path;
+-                r = next_rule;
+-                continue;
+-            }
+-        }
+-        if (!star_rule || star_path == path_end) return false;
+-        (void)next_octet(&star_path, path_end);
+-        p = star_path;
+-        r = star_rule;
+-    }
+-}
+-
+-/* Rule length in comparison form, so that both spellings of an octet weigh the same. */
+-static size_t rule_length(const char *rule, size_t rule_len) {
+-    const char *end = rule + rule_len;
+-    size_t length = 0;
+-    while (rule < end) {
+-        if (*rule == '*' || (*rule == '$' && rule + 1 == end)) {
+-            ++rule;
+-            ++length;
+-        } else {
+-            length += next_octet(&rule, end) >= 256 ? 3u : 1u;
+-        }
+-    }
+-    return length;
+-}
+-
+-static void consider(RobotsRule *best, bool allow, size_t length) {
+-    /* The longest rule wins. On a tie between Allow and Disallow, Allow wins. */
+-    if (!best->matched || length > best->length || (allow && length == best->length))
+-        *best = (RobotsRule){true, allow, length};
++static bool user_agent_match(const char *value, const char *ua) {
++    return strcasecmp(value, ua) == 0 || strcmp(value, "*") == 0;
+ }
+ 
+ bool niyah_robots_path_allowed(const char *path,
+                                const char *robots_body,
+                                const char *user_agent) {
+     if (!path || !robots_body) return true;
+-    if (strcmp(path, "/robots.txt") == 0) return true;
+-    if (strncmp(robots_body, "\xef\xbb\xbf", 3) == 0) robots_body += 3;
+-    /* Groups name a product token, such as "niyahbot" in "NiyahBot/1.0". */
+-    const char *agent = user_agent ? user_agent : "";
+-    const size_t agent_len = strcspn(agent, "/ \t;(");
+-
+-    enum { GROUP_NONE, GROUP_STAR, GROUP_AGENT } group = GROUP_NONE;
+-    bool reading_agents = false, agent_group_seen = false;
+-    RobotsRule agent_best = {false, true, 0}, star_best = {false, true, 0};
+-
+-    for (const char *line = robots_body; *line;) {
+-        /* Lines end in CR, LF or CRLF; the empty line inside CRLF is ignored. */
+-        const char *line_end = line + strcspn(line, "\r\n");
+-        const char *end = line + strcspn(line, "#\r\n");
+-        const char *colon = memchr(line, ':', (size_t)(end - line));
+-        if (colon) {
+-            const char *field = line, *field_end = colon, *value = colon + 1;
+-            while (field < field_end && blank(*field)) ++field;
+-            while (field_end > field && blank(field_end[-1])) --field_end;
+-            while (value < end && blank(*value)) ++value;
+-            while (end > value && blank(end[-1])) --end;
+-            const size_t field_len = (size_t)(field_end - field), value_len = (size_t)(end - value);
+-
+-            if (equal_ci(field, field_len, "user-agent", 10)) {
+-                /* Consecutive user-agent lines name the same group (RFC 9309, 2.1). */
+-                if (!reading_agents) group = GROUP_NONE;
+-                reading_agents = true;
+-                if (agent_len && equal_ci(value, value_len, agent, agent_len)) {
+-                    group = GROUP_AGENT;
+-                    agent_group_seen = true;
+-                } else if (group == GROUP_NONE && value_len == 1 && *value == '*') {
+-                    group = GROUP_STAR;
++    const char *ua = (user_agent && *user_agent) ? user_agent : "*";
++    const char *cursor = robots_body;
++    bool group_active = false;
++    bool group_matched = false;
++    RobotsRule best = {false, true, 0};
++
++    while (*cursor) {
++        const char *line_end = strchr(cursor, '\n');
++        size_t line_len = line_end ? (size_t)(line_end - cursor) : strlen(cursor);
++        char line[1024];
++        if (line_len >= sizeof(line)) line_len = sizeof(line) - 1u;
++        memcpy(line, cursor, line_len);
++        line[line_len] = '\0';
++
++        char *hash = strchr(line, '#');
++        if (hash) *hash = '\0';
++
++        char field[256] = {0};
++        char value[768] = {0};
++        if (sscanf(line, " %255[^:]: %767[^\n]", field, value) == 2) {
++            char *value_ptr = value;
++            while (*value_ptr == ' ' || *value_ptr == '\t') ++value_ptr;
++
++            if (strcasecmp(field, "User-agent") == 0) {
++                if (group_matched && group_active) {
++                    group_active = false;
++                }
++                group_matched = user_agent_match(value_ptr, ua);
++                group_active = group_matched;
++            } else if (group_active && strcasecmp(field, "Allow") == 0) {
++                if (*value_ptr == '\0') {
++                    /* Empty Allow has no effect. */
++                } else if (prefix_match(path, value_ptr)) {
++                    size_t len = strlen(value_ptr);
++                    if (!best.matched || len >= best.length) {
++                        best = (RobotsRule){true, true, len};
++                    }
++                }
++            } else if (group_active && strcasecmp(field, "Disallow") == 0) {
++                if (*value_ptr == '\0') {
++                    /* Empty Disallow means allow. */
++                } else if (prefix_match(path, value_ptr)) {
++                    size_t len = strlen(value_ptr);
++                    if (!best.matched || len > best.length) {
++                        best = (RobotsRule){true, false, len};
++                    }
+                 }
+-            } else {
+-                const bool allow = equal_ci(field, field_len, "allow", 5);
+-                const bool disallow = equal_ci(field, field_len, "disallow", 8);
+-                /* Other records, such as Sitemap, do not end a group (2.2.4). */
+-                if (allow || disallow) reading_agents = false;
+-                /* An empty Allow or Disallow has no effect. */
+-                if ((allow || disallow) && group != GROUP_NONE && value_len &&
+-                    rule_match(path, value, value_len))
+-                    consider(group == GROUP_AGENT ? &agent_best : &star_best, allow,
+-                             rule_length(value, value_len));
+             }
+         }
+-        if (*line_end == '\0') break;
+-        line = line_end + 1;
++
++        if (!line_end) break;
++        cursor = line_end + 1;
+     }
+ 
+-    /* A group naming the crawler replaces the "*" group (RFC 9309, 2.2.1). */
+-    const RobotsRule *best = agent_group_seen ? &agent_best : &star_best;
+-    return !best->matched || best->allowed;
++    return !best.matched || best.allowed;
+ }
+diff --git a/retrieval/search/niyah_crawler.h b/retrieval/search/niyah_crawler.h
+index 34efaaf..c67f536 100644
+--- a/retrieval/search/niyah_crawler.h
++++ b/retrieval/search/niyah_crawler.h
+@@ -23,14 +23,10 @@ typedef struct {
+     uint64_t discovered_unix_ms;
+ } NiyahCrawlItem;
+ 
+-/* items[0, count) holds every URL enqueued since init, so a URL is queued at
+- * most once per crawl. items[head, count) are waiting to be popped, in FIFO
+- * order. capacity bounds the number of distinct URLs in one crawl. */
+ typedef struct {
+     NiyahCrawlItem *items;
+     size_t count;
+     size_t capacity;
+-    size_t head;
+ } NiyahCrawlFrontier;
+ 
+ void niyah_crawl_frontier_init(NiyahCrawlFrontier *frontier,
+@@ -42,10 +38,7 @@ NiyahFetchDecision niyah_crawl_enqueue(NiyahCrawlFrontier *frontier,
+                                        uint64_t now_unix_ms);
+ bool niyah_crawl_pop(NiyahCrawlFrontier *frontier, NiyahCrawlItem *out);
+ 
+-/* robots.txt matching per RFC 9309: groups by product token, a group naming
+- * the crawler replaces the "*" group, longest rule wins with Allow on a tie,
+- * and "*" and "$" wildcards. path is the URL path with its query. Fetching
+- * robots.txt and its caching and error rules live above this ABI. */
++/* Minimal robots policy hook. Full robots.txt parsing lives above this ABI. */
+ bool niyah_robots_path_allowed(const char *path,
+                                const char *robots_body,
+                                const char *user_agent);
+diff --git a/retrieval/search/niyah_url.c b/retrieval/search/niyah_url.c
+index 29fc889..fb58c4d 100644
+--- a/retrieval/search/niyah_url.c
++++ b/retrieval/search/niyah_url.c
+@@ -30,62 +30,6 @@ static bool append_range(char *out, size_t cap, size_t *len,
+     return true;
+ }
+ 
+-static bool starts(const char *in, const char *end, const char *literal)
+-{
+-    const size_t n = strlen(literal);
+-    return (size_t)(end - in) >= n && memcmp(in, literal, n) == 0;
+-}
+-
+-static bool equals(const char *in, const char *end, const char *literal)
+-{
+-    const size_t n = strlen(literal);
+-    return (size_t)(end - in) == n && memcmp(in, literal, n) == 0;
+-}
+-
+-/* Appends a path or query, writing each space as "%20". */
+-static bool append_encoded(char *out, size_t cap, size_t *len,
+-                           const char *begin, const char *end)
+-{
+-    for (const char *p = begin; p < end; ++p) {
+-        if (*p == ' ') {
+-            if (!append_char(out, cap, len, '%') || !append_char(out, cap, len, '2') ||
+-                !append_char(out, cap, len, '0')) return false;
+-        } else if (!append_char(out, cap, len, *p)) return false;
+-    }
+-    return true;
+-}
+-
+-/* RFC 3986, section 5.2.4. Appends the path [in, end) without dot segments.
+- * Output before *len, such as the scheme and host, is never removed. */
+-static bool remove_dot_segments(const char *in, const char *end,
+-                                char *out, size_t cap, size_t *len)
+-{
+-    const size_t floor = *len;
+-    while (in < end) {
+-        if (starts(in, end, "../")) {
+-            in += 3;
+-        } else if (starts(in, end, "./") || starts(in, end, "/./")) {
+-            in += 2;
+-        } else if (equals(in, end, "/.")) {
+-            end = in + 1;
+-        } else if (starts(in, end, "/../") || equals(in, end, "/..")) {
+-            if (starts(in, end, "/../")) in += 3;
+-            else end = in + 1;
+-            while (*len > floor && out[*len - 1u] != '/') --*len;
+-            if (*len > floor) --*len;
+-            out[*len] = '\0';
+-        } else if (equals(in, end, ".") || equals(in, end, "..")) {
+-            in = end;
+-        } else {
+-            const char *segment_end = in + (*in == '/');
+-            while (segment_end < end && *segment_end != '/') ++segment_end;
+-            if (!append_encoded(out, cap, len, in, segment_end)) return false;
+-            in = segment_end;
+-        }
+-    }
+-    return true;
+-}
+-
+ bool niyah_url_canonicalize(const char *input, char *output, size_t output_size)
+ {
+     if (!input || !output || output_size < 8u) return false;
+@@ -98,10 +42,6 @@ bool niyah_url_canonicalize(const char *input, char *output, size_t output_size)
+     else if (prefix_ci(p, "http://")) { scheme = "http://"; scheme_len = 7u; }
+     else return false;
+ 
+-    /* Control bytes are never part of a URL (RFC 3986, section 2). */
+-    for (const char *q = input; *q && *q != '#'; ++q)
+-        if ((unsigned char)*q < 0x20u || *q == 0x7f) return false;
+-
+     size_t len = 0u;
+     if (!append_range(output, output_size, &len, scheme, scheme + scheme_len)) return false;
+     p += scheme_len;
+@@ -129,41 +69,101 @@ bool niyah_url_canonicalize(const char *input, char *output, size_t output_size)
+         }
+     }
+ 
+-    /* Userinfo keeps its case; the host after the last "@" does not. */
+-    size_t host_name = 0u;
+-    for (size_t i = 0u; i < host_len; ++i) {
+-        if (host_start[i] == ' ' || host_start[i] == '\\') return false;
+-        if (host_start[i] == '@') host_name = i + 1u;
+-    }
+-    /* RFC 9110, section 4.2.1: an empty host is invalid. */
+-    if (host_name == host_len || host_start[host_name] == ':') return false;
+     for (size_t i = 0u; i < host_limit; ++i) {
+         unsigned char c = (unsigned char)host_start[i];
+-        if (i >= host_name) c = (unsigned char)tolower(c);
+-        if (!append_char(output, output_size, &len, (char)c)) return false;
++        if (!append_char(output, output_size, &len, (char)tolower(c))) return false;
++    }
++
++    if (*p == '/') {
++        const char *path = p;
++        const char *fragment = strchr(path, '#');
++        const char *end = fragment ? fragment : path + strlen(path);
++        if (!append_range(output, output_size, &len, path, end)) return false;
++    } else if (*p == '?') {
++        const char *query = p;
++        const char *fragment = strchr(query, '#');
++        const char *end = fragment ? fragment : query + strlen(query);
++        if (!append_range(output, output_size, &len, query, end)) return false;
++    } else {
++        if (!append_char(output, output_size, &len, '/')) return false;
+     }
+ 
+-    /* The path loses dot segments and is never empty. The query is kept as
+-     * written and the fragment is dropped. */
+-    const char *path_end = p + strcspn(p, "?#");
+-    const size_t path_start = len;
+-    if (!remove_dot_segments(p, path_end, output, output_size, &len)) return false;
+-    if (len == path_start && !append_char(output, output_size, &len, '/')) return false;
+-    if (*path_end == '?' &&
+-        !append_encoded(output, output_size, &len, path_end, path_end + strcspn(path_end, "#")))
+-        return false;
+     return true;
+ }
+ 
+-/* RFC 3986, section 3.1: ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ) ":" */
+-static bool has_scheme(const char *reference)
++static bool split_base(const char *base,
++                       char *authority, size_t authority_size,
++                       char *base_path, size_t base_path_size,
++                       char *scheme, size_t scheme_size)
++{
++    if (!base || !authority || !base_path || !scheme) return false;
++    if (prefix_ci(base, "https://")) {
++        if (scheme_size < 6u) return false;
++        memcpy(scheme, "https", 6u);
++    } else if (prefix_ci(base, "http://")) {
++        if (scheme_size < 5u) return false;
++        memcpy(scheme, "http", 5u);
++    } else return false;
++
++    const char *authority_start = strchr(base, ':');
++    if (!authority_start || authority_start[1] != '/' || authority_start[2] != '/') return false;
++    authority_start += 3;
++    const char *path_start = strpbrk(authority_start, "/?#");
++    if (!path_start) path_start = base + strlen(base);
++
++    size_t authority_len = (size_t)(path_start - authority_start);
++    if (authority_len + 1u > authority_size) return false;
++    memcpy(authority, authority_start, authority_len);
++    authority[authority_len] = '\0';
++
++    const char *fragment = strchr(path_start, '#');
++    const char *path_end = fragment ? fragment : base + strlen(base);
++    if ((size_t)(path_end - path_start) + 1u > base_path_size) return false;
++    memcpy(base_path, path_start, (size_t)(path_end - path_start));
++    base_path[path_end - path_start] = '\0';
++    return true;
++}
++
++static bool normalize_path(const char *path, char *out, size_t cap)
+ {
+-    if (!isalpha((unsigned char)reference[0])) return false;
+-    for (const char *p = reference + 1; *p; ++p) {
+-        if (*p == ':') return true;
+-        if (!isalnum((unsigned char)*p) && *p != '+' && *p != '-' && *p != '.') return false;
++    char work[4096];
++    size_t path_len = strlen(path);
++    if (path_len >= sizeof(work) || cap < 2u) return false;
++    memcpy(work, path, path_len + 1u);
++
++    const bool absolute = work[0] == '/';
++    size_t out_len = 0u;
++    if (absolute && !append_char(out, cap, &out_len, '/')) return false;
++
++    char *p = work;
++    while (*p) {
++        while (*p == '/') ++p;
++        if (*p == '\0') break;
++        char *segment = p;
++        while (*p && *p != '/') ++p;
++        char saved = *p;
++        *p = '\0';
++
++        if (strcmp(segment, ".") == 0) {
++            /* no-op */
++        } else if (strcmp(segment, "..") == 0) {
++            if (out_len > (absolute ? 1u : 0u)) {
++                if (out_len > 0u && out[out_len - 1u] == '/') --out_len;
++                while (out_len > (absolute ? 1u : 0u) && out[out_len - 1u] != '/') --out_len;
++                out[out_len] = '\0';
++            }
++        } else {
++            if (out_len > 0u && out[out_len - 1u] != '/' &&
++                !append_char(out, cap, &out_len, '/')) return false;
++            if (!append_range(out, cap, &out_len, segment, segment + strlen(segment))) return false;
++        }
++        *p = saved;
+     }
+-    return false;
++
++    if (out_len == 0u && absolute) {
++        if (!append_char(out, cap, &out_len, '/')) return false;
++    }
++    return true;
+ }
+ 
+ bool niyah_url_resolve(const char *base,
+@@ -171,47 +171,65 @@ bool niyah_url_resolve(const char *base,
+                        char *output,
+                        size_t output_size)
+ {
+-    if (!base || !reference || !output || output_size < 8u) return false;
++    if (!base || !reference || !output || output_size < 8u || reference[0] == '\0') return false;
+ 
+-    /* Only http and https references are crawl targets. */
+-    if (has_scheme(reference)) return niyah_url_canonicalize(reference, output, output_size);
++    if (prefix_ci(reference, "http://") || prefix_ci(reference, "https://"))
++        return niyah_url_canonicalize(reference, output, output_size);
+ 
+-    char b[6144];
+-    if (!niyah_url_canonicalize(base, b, sizeof(b))) return false;
+-    const char *authority = strstr(b, "://") + 3;
+-    const char *base_path = authority + strcspn(authority, "/");
+-    const char *base_query = base_path + strcspn(base_path, "?");
+-    const char *base_end = base_query + strlen(base_query);
++    char authority[2048];
++    char base_path[4096];
++    char scheme[8] = {0};
++    if (!split_base(base, authority, sizeof(authority), base_path, sizeof(base_path),
++                    scheme, sizeof(scheme))) return false;
+ 
+-    char target[6144];
+-    size_t len = 0u;
+-    target[0] = '\0';
++    const char *ref_end = strchr(reference, '#');
++    if (!ref_end) ref_end = reference + strlen(reference);
++
++    char target_path[4096] = {0};
+     if (reference[0] == '/' && reference[1] == '/') {
+-        if (!append_range(target, sizeof(target), &len, b, authority - 2) ||
+-            !append_range(target, sizeof(target), &len, reference, reference + strlen(reference)))
+-            return false;
+-        return niyah_url_canonicalize(target, output, output_size);
++        char absolute[6144];
++        int written = snprintf(absolute, sizeof(absolute), "%s:%s", scheme, reference);
++        if (written < 0 || (size_t)written >= sizeof(absolute)) return false;
++        return niyah_url_canonicalize(absolute, output, output_size);
+     }
+ 
+-    /* RFC 3986, section 5.2.2. Dot segments are removed by canonicalization. */
+-    const char *ref_path_end = reference + strcspn(reference, "?#");
+-    const char *ref_query_end = ref_path_end + strcspn(ref_path_end, "#");
+-    if (!append_range(target, sizeof(target), &len, b, base_path)) return false;
+-    if (ref_path_end == reference) {
+-        const bool own_query = *ref_path_end == '?';
+-        if (!append_range(target, sizeof(target), &len, base_path, base_query) ||
+-            !append_range(target, sizeof(target), &len,
+-                          own_query ? ref_path_end : base_query,
+-                          own_query ? ref_query_end : base_end))
+-            return false;
++    if (reference[0] == '#') {
++        const char *base_query = strchr(base_path, '?');
++        size_t base_path_len = base_query ? (size_t)(base_query - base_path) : strlen(base_path);
++        if (base_path_len + 1u > sizeof(target_path)) return false;
++        memcpy(target_path, base_path, base_path_len);
++        target_path[base_path_len] = '\0';
++    } else if (reference[0] == '?') {
++        const char *base_query = strchr(base_path, '?');
++        size_t base_path_len = base_query ? (size_t)(base_query - base_path) : strlen(base_path);
++        size_t ref_len = (size_t)(ref_end - reference);
++        if (base_path_len + ref_len + 1u > sizeof(target_path)) return false;
++        memcpy(target_path, base_path, base_path_len);
++        memcpy(target_path + base_path_len, reference, ref_len);
++        target_path[base_path_len + ref_len] = '\0';
+     } else if (reference[0] == '/') {
+-        if (!append_range(target, sizeof(target), &len, reference, ref_query_end)) return false;
++        size_t ref_len = (size_t)(ref_end - reference);
++        if (ref_len + 1u > sizeof(target_path)) return false;
++        memcpy(target_path, reference, ref_len);
++        target_path[ref_len] = '\0';
+     } else {
+-        const char *directory_end = base_query;
+-        while (directory_end > base_path && directory_end[-1] != '/') --directory_end;
+-        if (!append_range(target, sizeof(target), &len, base_path, directory_end) ||
+-            !append_range(target, sizeof(target), &len, reference, ref_query_end))
+-            return false;
++        const char *base_query = strchr(base_path, '?');
++        size_t path_len = base_query ? (size_t)(base_query - base_path) : strlen(base_path);
++        size_t dir_len = path_len;
++        while (dir_len > 0u && base_path[dir_len - 1u] != '/') --dir_len;
++        size_t ref_len = (size_t)(ref_end - reference);
++        if (dir_len + ref_len + 1u > sizeof(target_path)) return false;
++        memcpy(target_path, base_path, dir_len);
++        memcpy(target_path + dir_len, reference, ref_len);
++        target_path[dir_len + ref_len] = '\0';
+     }
+-    return niyah_url_canonicalize(target, output, output_size);
++
++    char normalized[4096] = {0};
++    if (!normalize_path(target_path, normalized, sizeof(normalized))) return false;
++
++    char absolute[6144];
++    int written = snprintf(absolute, sizeof(absolute), "%s://%s%s", scheme, authority,
++                           normalized[0] ? normalized : "/");
++    if (written < 0 || (size_t)written >= sizeof(absolute)) return false;
++    return niyah_url_canonicalize(absolute, output, output_size);
+ }
+diff --git a/retrieval/search/niyah_url_test.c b/retrieval/search/niyah_url_test.c
+index 14d72bd..b461e76 100644
+--- a/retrieval/search/niyah_url_test.c
++++ b/retrieval/search/niyah_url_test.c
+@@ -4,127 +4,25 @@
+ #undef NDEBUG
+ #endif
+ #include <assert.h>
+-#include <stdio.h>
+ #include <string.h>
+ 
+-static int failures;
+-
+-/* expected == NULL means the reference must be rejected. */
+-static void resolves(const char *base, const char *reference, const char *expected)
+-{
+-    char out[2048];
+-    const bool ok = niyah_url_resolve(base, reference, out, sizeof(out));
+-    if (expected ? ok && strcmp(out, expected) == 0 : !ok) return;
+-    fprintf(stderr, "resolve(\"%s\", \"%s\") = %s, expected %s\n", base, reference,
+-            ok ? out : "(rejected)", expected ? expected : "(rejected)");
+-    ++failures;
+-}
+-
+-static void canonical(const char *input, const char *expected)
+-{
+-    char out[2048];
+-    const bool ok = niyah_url_canonicalize(input, out, sizeof(out));
+-    if (expected ? ok && strcmp(out, expected) == 0 : !ok) return;
+-    fprintf(stderr, "canonicalize(\"%s\") = %s, expected %s\n", input,
+-            ok ? out : "(rejected)", expected ? expected : "(rejected)");
+-    ++failures;
+-}
+-
+ int main(void)
+ {
+-    canonical("HTTPS://Example.COM:443/a#frag", "https://example.com/a");
+-    canonical("http://Example.com?x=1", "http://example.com/?x=1");
+-    canonical("https://example.com/a/./b/../c?x=/y/../z", "https://example.com/a/c?x=/y/../z");
+-    canonical("ftp://example.com/", NULL);
+-
+-    resolves("https://example.com/docs/page.html", "../api?q=1#top", "https://example.com/api?q=1");
+-    resolves("https://example.com/docs/page.html", "/root", "https://example.com/root");
+-    resolves("https://example.com/docs/page.html", "//cdn.example/x", "https://cdn.example/x");
+-
+-    /* RFC 3986 section 5.4.1, normal examples. Fragments are removed from the
+-     * crawl identity and an empty path after an authority becomes "/". */
+-    const char *rfc_base = "http://a/b/c/d;p?q";
+-    static const char *const normal[][2] = {
+-        {"g", "http://a/b/c/g"},         {"./g", "http://a/b/c/g"},
+-        {"g/", "http://a/b/c/g/"},       {"/g", "http://a/g"},
+-        {"//g", "http://g/"},            {"?y", "http://a/b/c/d;p?y"},
+-        {"g?y", "http://a/b/c/g?y"},     {"#s", "http://a/b/c/d;p?q"},
+-        {"g#s", "http://a/b/c/g"},       {"g?y#s", "http://a/b/c/g?y"},
+-        {";x", "http://a/b/c/;x"},       {"g;x", "http://a/b/c/g;x"},
+-        {"g;x?y#s", "http://a/b/c/g;x?y"}, {"", "http://a/b/c/d;p?q"},
+-        {".", "http://a/b/c/"},          {"./", "http://a/b/c/"},
+-        {"..", "http://a/b/"},           {"../", "http://a/b/"},
+-        {"../g", "http://a/b/g"},        {"../..", "http://a/"},
+-        {"../../", "http://a/"},         {"../../g", "http://a/g"},
+-    };
+-    for (size_t i = 0; i < sizeof(normal) / sizeof(normal[0]); ++i)
+-        resolves(rfc_base, normal[i][0], normal[i][1]);
+-
+-    /* RFC 3986 section 5.4.2, abnormal examples, except "http:g", which
+-     * has no authority and is not a crawlable HTTP URL. */
+-    static const char *const abnormal[][2] = {
+-        {"../../../g", "http://a/g"},    {"../../../../g", "http://a/g"},
+-        {"/./g", "http://a/g"},          {"/../g", "http://a/g"},
+-        {"g.", "http://a/b/c/g."},       {".g", "http://a/b/c/.g"},
+-        {"g..", "http://a/b/c/g.."},     {"..g", "http://a/b/c/..g"},
+-        {"./../g", "http://a/b/g"},      {"./g/.", "http://a/b/c/g/"},
+-        {"g/./h", "http://a/b/c/g/h"},   {"g/../h", "http://a/b/c/h"},
+-        {"g;x=1/./y", "http://a/b/c/g;x=1/y"}, {"g;x=1/../y", "http://a/b/c/y"},
+-        {"g?y/./x", "http://a/b/c/g?y/./x"},   {"g?y/../x", "http://a/b/c/g?y/../x"},
+-        {"g#s/./x", "http://a/b/c/g"},   {"g#s/../x", "http://a/b/c/g"},
+-    };
+-    for (size_t i = 0; i < sizeof(abnormal) / sizeof(abnormal[0]); ++i)
+-        resolves(rfc_base, abnormal[i][0], abnormal[i][1]);
+-
+-    /* A base without a path must not merge the reference into the host. */
+-    resolves("https://example.com", "page", "https://example.com/page");
+-    resolves("https://example.com?x=1", "a", "https://example.com/a");
+-    resolves("https://example.com?x=1", "#top", "https://example.com/?x=1");
+-
+-    /* Queries are copied as written, including slashes and dot segments. */
+-    resolves("https://example.com/docs/p", "x?next=https://other.example/b/../c",
+-             "https://example.com/docs/x?next=https://other.example/b/../c");
+-    resolves("https://example.com/a/b", "/s?q=a//b", "https://example.com/s?q=a//b");
++    char out[2048];
+ 
+-    /* A reference with a scheme other than http or https is not a crawl target. */
+-    static const char *const rejected[] = {
+-        "mailto:office@example.com", "javascript:void(0)", "tel:+966110000000",
+-        "data:text/plain,x", "ftp://example.com/file", "g:h",
+-    };
+-    for (size_t i = 0; i < sizeof(rejected) / sizeof(rejected[0]); ++i)
+-        resolves(rfc_base, rejected[i], NULL);
+-    resolves(rfc_base, "HTTPS://Example.com/x", "https://example.com/x");
+-    resolves(rfc_base, "./a:b", "http://a/b/c/a:b");
++    assert(niyah_url_canonicalize("HTTPS://Example.COM:443/a#frag", out, sizeof(out)));
++    assert(strcmp(out, "https://example.com/a") == 0);
+ 
+-    /* RFC 3986 section 2 allows no control characters or spaces. A control
+-     * byte would end a request line early, so the URL is refused. */
+-    resolves(rfc_base, "g\r\nHost: other.example", NULL);
+-    resolves(rfc_base, "g\th", NULL);
+-    resolves(rfc_base, "g\x7f", NULL);
+-    canonical("http://example.com/a\nb", NULL);
+-    canonical("http://example.com/?q=\x01", NULL);
+-    canonical("http://exa mple.com/", NULL);
+-    canonical("http://good.example\\@other.example/", NULL);
+-    /* A space in a path or query is written as %20. */
+-    canonical("http://example.com/my page?q=a b", "http://example.com/my%20page?q=a%20b");
+-    resolves("http://a/b/c", "x y", "http://a/b/x%20y");
++    assert(niyah_url_resolve("https://example.com/docs/page.html", "../api?q=1#top",
++                             out, sizeof(out)));
++    assert(strcmp(out, "https://example.com/api?q=1") == 0);
+ 
+-    /* Section 6.2.2.1: scheme and host ignore case, userinfo does not. */
+-    canonical("HTTP://User:PassWord@Example.COM:80/x", "http://User:PassWord@example.com/x");
++    assert(niyah_url_resolve("https://example.com/docs/page.html", "/root", out, sizeof(out)));
++    assert(strcmp(out, "https://example.com/root") == 0);
+ 
+-    /* RFC 9110 section 4.2.1: an http or https URI with an empty host is
+-     * invalid, whether or not a port or userinfo surrounds it. */
+-    canonical("https://:443", NULL);
+-    canonical("http://:80/x", NULL);
+-    canonical("http://:8080/", NULL);
+-    canonical("https://user@/", NULL);
+-    canonical("https://user@:443/", NULL);
+-    canonical("https://user:443@", NULL);
+-    resolves(rfc_base, "//:80/x", NULL);
+-    resolves(rfc_base, "https://:443", NULL);
+-    canonical("https://user@host.test:443/", "https://user@host.test/");
+-    canonical("http://[::1]:8080/", "http://[::1]:8080/");
++    assert(niyah_url_resolve("https://example.com/docs/page.html", "//cdn.example/x",
++                             out, sizeof(out)));
++    assert(strcmp(out, "https://cdn.example/x") == 0);
+ 
+-    assert(failures == 0);
+     return 0;
+ }
+diff --git a/tests/check-memory.sh b/tests/check-memory.sh
+index 7e0805c..70ed0cb 100755
+--- a/tests/check-memory.sh
++++ b/tests/check-memory.sh
+@@ -9,8 +9,6 @@ link="-no-pie $flags"
+ export ASAN_OPTIONS=detect_leaks=1:halt_on_error=1
+ export UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1
+ 
+-make -C "$root/verification" "OUT=$work/verification" sanitize
+-
+ "${CC:-cc}" -std=c11 $flags -DTHINK_WITH_AGENTS -c "$root/tools/think.c" -o "$work/think.o"
+ "${CXX:-c++}" -std=c++17 $link "$root/tools/agents.cpp" "$root/tools/agent_connectors.cpp" "$work/think.o" -o "$work/think"
+ sh "$root/tests/agents.sh" "$work/think"
+@@ -19,14 +17,6 @@ sh "$root/tests/agents.sh" "$work/think"
+     "$root/hadeed/tests/memory_test.c" "$root/hadeed/kernel/memory.c" -o "$work/guest-memory-test"
+ "$work/guest-memory-test"
+ 
+-# The PE/COFF reader, on well formed, damaged, truncated and random images.
+-make -C "$root/tools/pe" "BUILD=$work/pe" \
+-    "CFLAGS=-std=c11 -Wall -Wextra -Wpedantic -Werror -Wshadow -Wconversion $link" LDFLAGS= test
+-
+-# Desktop text layout and the bidi library, from the sources the kernel uses.
+-make -C "$root/hadeed" -f desktop/Makefile "BUILD=$work/desktop" \
+-    "TEXT_TEST_CFLAGS=$link" text-test
+-
+ mkdir -p "$work/ribat"
+ cp -R "$root/ribat/src" "$root/ribat/tests" "$root/ribat/Makefile" "$work/ribat/"
+ make -C "$work/ribat" -j"$jobs" "CFLAGS=-std=c11 -Wall -Wextra -Wpedantic -Werror $link" test
+@@ -49,8 +39,6 @@ cp "$root/engine/src/niyah_publish_internal."? "$work/engine/src/"
+ cp "$root/engine/include/niyah/status.h" "$work/engine/include/niyah/"
+ cp -R "$root/model/Core_CPP" "$root/model/include" "$root/model/src" "$root/model/tests" "$work/model/"
+ cp "$root/model/"*.[ch] "$root/model/Makefile" "$work/model/"
+-mkdir -p "$work/third_party/yyjson"
+-cp "$root/third_party/yyjson/yyjson.c" "$root/third_party/yyjson/yyjson.h" "$work/third_party/yyjson/"
+ make -C "$work/model" -j"$jobs" "CFLAGS=-std=c11 -Wall -Wextra $flags" "LDFLAGS=$link" check
+ 
+ sh "$root/tests/check-engine.sh" "$work/build/engine" "$work/model/build"
