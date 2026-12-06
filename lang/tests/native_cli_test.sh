@@ -6,6 +6,12 @@ trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 NIYAHC=${NIYAHC:-./niyahc}
 NIYAHRUN=${NIYAHRUN:-./niyahrun}
 NATIVE_RESULT_PROBE=${NATIVE_RESULT_PROBE:-./tests/native_result_probe}
+NIYAH_PIE=${NIYAH_PIE:-0}
+case "$NIYAH_PIE" in 0|1) ;; *) exit 2;; esac
+compile_native() {
+    if test "$NIYAH_PIE" = 1; then "$NIYAHC" --pie "$@"
+    else "$NIYAHC" "$@"; fi
+}
 cases=0
 failures=0
 native_ok() {
@@ -24,7 +30,7 @@ native_ok() {
         cat "$tmp/oracle" "$tmp/err" >&2
         exit 1
     fi
-    if ! "$NIYAHC" -o "$exe" "$src" > "$tmp/compiler-out" 2> "$tmp/compiler-err"; then
+    if ! compile_native -o "$exe" "$src" > "$tmp/compiler-out" 2> "$tmp/compiler-err"; then
         echo "FAIL compiler execution $name" >&2
         cat "$tmp/compiler-out" "$tmp/compiler-err" >&2
         exit 1
@@ -63,7 +69,7 @@ native_bad() {
     test "$oracle_code" -eq 3
     test ! -s "$tmp/oracle"
     test -s "$tmp/oracle-error"
-    if ! "$NIYAHC" -o "$exe" "$src" > "$tmp/compiler-out" 2> "$tmp/compiler-err"; then
+    if ! compile_native -o "$exe" "$src" > "$tmp/compiler-out" 2> "$tmp/compiler-err"; then
         echo "FAIL compiler execution $name" >&2
         cat "$tmp/compiler-out" "$tmp/compiler-err" >&2
         exit 1
@@ -80,7 +86,7 @@ compile_bad() {
     name=$1 want=$2 source=$3
     printf '%s\n' "$source" > "$tmp/invalid.nya"
     got=0
-    "$NIYAHC" -o "$tmp/must-not-exist" "$tmp/invalid.nya" > "$tmp/out" 2> "$tmp/err" || got=$?
+    compile_native -o "$tmp/must-not-exist" "$tmp/invalid.nya" > "$tmp/out" 2> "$tmp/err" || got=$?
     if test "$got" -ne "$want" || test -e "$tmp/must-not-exist" || test ! -s "$tmp/err"; then
         echo "FAIL compile $name: exit=$got expected=$want without artifact" >&2
         cat "$tmp/out" "$tmp/err" >&2
@@ -215,37 +221,52 @@ compile_bad main_result 4 'دالة رئيسية() -> منطقي { أرجع ١ =
 # A successful result is an actual static ELF64 file with no dynamic loader.
 readelf -h "$tmp/case-1.elf" > "$tmp/header"
 grep -Fq 'ELF64' "$tmp/header"
-grep -Fq 'EXEC' "$tmp/header"
-readelf -l "$tmp/case-1.elf" > "$tmp/segments"
+if test "$NIYAH_PIE" = 1; then
+    grep -Eq 'Type: *DYN' "$tmp/header"
+    readelf -d "$tmp/case-1.elf" > "$tmp/dynamic"
+    grep -Fq 'There is no dynamic section' "$tmp/dynamic"
+    readelf -r "$tmp/case-1.elf" > "$tmp/relocs"
+    grep -Fq 'There are no relocations' "$tmp/relocs"
+else
+    grep -Eq 'Type: *EXEC' "$tmp/header"
+fi
+readelf -W -l "$tmp/case-1.elf" > "$tmp/segments"
 grep -Fq 'LOAD' "$tmp/segments"
 if grep -Fq 'INTERP' "$tmp/segments"; then echo 'FAIL dynamic loader dependency' >&2; exit 1; fi
+# Both modes use exactly two page-aligned LOAD segments, RX and RW, and NX stack.
+awk '
+$1=="LOAD" { loads++; if ($0 ~ / R E /) rx++; if ($0 ~ / RW /) rw++ }
+$1=="GNU_STACK" && $0 ~ / RW / { nx++ }
+END { exit !(loads==2 && rx==1 && rw==1 && nx==1) }
+' "$tmp/segments"
+
 # Exact recompilation must not depend on destination path or wall-clock time.
-"$NIYAHC" "$tmp/case-1.nya" -o "$tmp/repeat.elf"
+compile_native "$tmp/case-1.nya" -o "$tmp/repeat.elf"
 cmp "$tmp/case-1.elf" "$tmp/repeat.elf"
 # Publishing must preserve existing output files, symlinks and directories.
 printf 'preserve-this-output\n' > "$tmp/existing"
 cp "$tmp/existing" "$tmp/sentinel"
 status=0
-"$NIYAHC" -o "$tmp/existing" "$tmp/case-1.nya" > "$tmp/out" 2> "$tmp/err" || status=$?
+compile_native -o "$tmp/existing" "$tmp/case-1.nya" > "$tmp/out" 2> "$tmp/err" || status=$?
 test "$status" -eq 1
 cmp "$tmp/existing" "$tmp/sentinel"
 ln -s "$tmp/existing" "$tmp/output-link"
 status=0
-"$NIYAHC" -o "$tmp/output-link" "$tmp/case-1.nya" > "$tmp/out" 2> "$tmp/err" || status=$?
+compile_native -o "$tmp/output-link" "$tmp/case-1.nya" > "$tmp/out" 2> "$tmp/err" || status=$?
 test "$status" -eq 1
 test -L "$tmp/output-link"
 cmp "$tmp/existing" "$tmp/sentinel"
 mkdir "$tmp/output-dir"
 status=0
-"$NIYAHC" -o "$tmp/output-dir" "$tmp/case-1.nya" > "$tmp/out" 2> "$tmp/err" || status=$?
+compile_native -o "$tmp/output-dir" "$tmp/case-1.nya" > "$tmp/out" 2> "$tmp/err" || status=$?
 test "$status" -eq 1
 test -d "$tmp/output-dir"
 status=0
-"$NIYAHC" -o "$tmp/missing-parent/out" "$tmp/case-1.nya" > "$tmp/out" 2> "$tmp/err" || status=$?
+compile_native -o "$tmp/missing-parent/out" "$tmp/case-1.nya" > "$tmp/out" 2> "$tmp/err" || status=$?
 test "$status" -eq 1
 test ! -e "$tmp/missing-parent/out"
 # Test default output and the explicit option terminator in an isolated cwd.
 case "$NIYAHC" in /*) compiler=$NIYAHC;; *) compiler="$(pwd)/$NIYAHC";; esac
-(cd "$tmp" && "$compiler" -- "$tmp/case-1.nya")
+(cd "$tmp" && NIYAHC="$compiler" compile_native -- "$tmp/case-1.nya")
 cmp "$tmp/case-1.elf" "$tmp/a.out"
-echo "NATIVE_CLI_TEST_PASS: $cases full-i64 native/oracle comparisons plus exit-status checks, $failures guarded runtime failures, semantic/IO/no-overwrite/ELF checks"
+echo "NATIVE_CLI_TEST_PASS: $cases full-i64 native/oracle comparisons plus exit-status checks, $failures guarded runtime failures, semantic/IO/no-overwrite/ELF checks (PIE=$NIYAH_PIE)"

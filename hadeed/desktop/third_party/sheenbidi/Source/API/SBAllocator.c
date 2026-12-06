@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+/* Changed for NATIVE: compiler warnings fixed in this file. */
 
 #include <stddef.h>
 #include <stdlib.h>
@@ -171,16 +172,19 @@ static void NativeResetScratch(void *info)
 
 static void *NativeAllocateBlock(SBUInteger size, void *info)
 {
+    (void)info;
     return malloc(size);
 }
 
 static void *NativeReallocateBlock(void *pointer, SBUInteger size, void *info)
 {
+    (void)info;
     return realloc(pointer, size);
 }
 
 static void NativeDeallocateBlock(void *pointer, void *info)
 {
+    (void)info;
     free(pointer);
 }
 

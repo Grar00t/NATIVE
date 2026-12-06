@@ -53,7 +53,9 @@ check-i8: $(BIN)/i8-gemm-check
 
 QKV_BUILD ?= build/qkv
 QKV_LDFLAGS ?= -static
-QKV_EXPORT_FLAGS := -nostdlib -static -no-pie -Wl,-z,noexecstack -Wa,--defsym,SAMPLE_LEN=0,--defsym,EXPORT_WEIGHTS=1
+# QKV fixtures use GNU as --defsym syntax. Keep the hosted C checker on CC.
+QKV_AS_FLAGS := $(if $(findstring clang,$(shell $(CC) --version 2>/dev/null | head -n 1)),-fno-integrated-as)
+QKV_EXPORT_FLAGS := $(QKV_AS_FLAGS) -nostdlib -static -Wl,-no-pie,-z,noexecstack -Wa,--defsym,SAMPLE_LEN=0,--defsym,EXPORT_WEIGHTS=1
 QKV_LIVE := $(addprefix $(QKV_BUILD)/current/,initial step trained)
 QKV_FIXED := $(addprefix $(QKV_BUILD)/reference/,initial step trained)
 QKV_RATE := $(addprefix $(QKV_BUILD)/schedule/,epoch1 epoch2)
@@ -76,7 +78,7 @@ $(QKV_LIVE): private QKV_DIR := .
 $(QKV_FIXED): private QKV_DIR := tests/qkv
 $(QKV_LIVE): data/corpus.txt data/heldout.txt
 $(QKV_FIXED): tests/qkv/data/corpus.txt tests/qkv/data/heldout.txt
-$(QKV_MODELS): src/attention_lm.s
+$(QKV_MODELS): src/attention_lm.s Makefile
 	@mkdir -p "$(@D)"
 	cd "$(QKV_DIR)" && $(CC) $(QKV_EXPORT_FLAGS) $(QKV_EPOCHS) -o "$(abspath $@)" "$(abspath src/attention_lm.s)"
 

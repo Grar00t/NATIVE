@@ -59,7 +59,8 @@ test: all tests/lexer_test tests/lexer_recovery_test tests/morph_test tests/pars
 	sh tests/parser_cli_test.sh
 	sh tests/check_cli_test.sh
 	sh tests/run_cli_test.sh
-	sh tests/native_cli_test.sh
+	NIYAH_PIE=0 sh tests/native_cli_test.sh
+	NIYAH_PIE=1 sh tests/native_cli_test.sh
 	sh tests/native_result_mutation_test.sh
 	./niyahparse --ast examples/مرحبا.نيّة > tests/parse/مرحبا.actual
 	cmp tests/parse/مرحبا.expected tests/parse/مرحبا.actual
