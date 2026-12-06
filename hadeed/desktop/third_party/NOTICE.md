@@ -6,12 +6,15 @@
 - Pinned revision: `e2a3edb585ea643717f4f0d7f927ee83c9ec472c`.
 - Upstream file: `olive.c`.
 - Local file: `hadeed/desktop/third_party/olive.c`.
-- SHA-256: `14887c5f712082ad02d173c45a01f55a5a7813dab1894cea37083f7712517b3d`.
+- Upstream SHA-256: `14887c5f712082ad02d173c45a01f55a5a7813dab1894cea37083f7712517b3d`.
+- Local SHA-256: `f5f9d83c4b516a42f9e006608ab79772d851b0982b84a8e18087daff38c4835d`.
 - Copyright 2022 Alexey Kutepov <reximkut@gmail.com>.
 - License: MIT. The complete copyright and permission notice is retained at
   the beginning of `olive.c`.
 
-The imported file is byte-identical to the pinned upstream file. Hadeed calls
+The local file differs from upstream in two places, noted at its head: the
+built-in bitmap font is removed, and `olivec_triangle3z` stores depth through
+a union instead of a pointer cast. Both remove compiler warnings. Hadeed calls
 its integer drawing and color-blending paths. Input devices, framebuffer
 mapping, text layout and the event loop are supplied by Hadeed.
 
@@ -19,11 +22,18 @@ mapping, text layout and the event loop are supplied by Hadeed.
 
 - Upstream: <https://github.com/Tehreer/SheenBidi>, release v3.0.0.
 - Pinned revision: `cfe430e7375a7845b679adae9d51dac6deaa8858`.
-- Local directory: `sheenbidi/` (`LICENSE`, `Headers/`, `Source/`), unchanged.
+- Local directory: `sheenbidi/` (`LICENSE`, `Headers/`, `Source/`). Five source
+  files carry a change notice; upstream and local hashes are in
+  `docs/imports.tsv`:
+  `API/SBAllocator.c` marks the unused callback context; `API/SBParagraph.c`
+  drops a variable read only by an assertion; `Core/List.c` sorts the range
+  its arguments name instead of the whole list; `Core/Object.c` discards an
+  unused result explicitly; `UBA/IsolatingRun.c` marks an intended fall through.
 - License: Apache-2.0, in `sheenbidi/LICENSE`.
 
-The build compiles it with `malloc`, `realloc` and `free` renamed to the text
-arena on the compiler command line.
+The build compiles each source file under the project warning rules, with
+`malloc`, `realloc` and `free` renamed to the text arena on the compiler
+command line.
 
 ## Fonts
 

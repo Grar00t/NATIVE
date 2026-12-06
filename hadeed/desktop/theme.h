@@ -3,7 +3,7 @@
  * The desktop theme: palette, metrics, widgets and wallpaper. Integer drawing
  * on an Olive.c canvas. Include after olive.c.
  *
- * Four colours are also sampled by desktop/check.py at fixed positions: the sky
+ * Four colours are also sampled by desktop/check.cpp at fixed positions: the sky
  * at (20,200), the title bar 12 rows below the window top, the window body, and
  * the taskbar 18 rows below its top. */
 #ifndef HADEED_THEME_H

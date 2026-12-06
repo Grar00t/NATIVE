@@ -53,7 +53,7 @@ static int read32(Reader *r, uint64_t offset, uint32_t *out)
 static void *take(Reader *r, size_t count, size_t each)
 {
     PeArena *a = r->arena;
-    const size_t align = sizeof(uint64_t);
+    const size_t align = 64u;
     /* Align the address, since the caller's base may have any alignment. */
     const size_t past = (size_t)((uintptr_t)(a->base + a->used) % align);
     const size_t pad = past ? align - past : 0;
@@ -68,13 +68,14 @@ static void *take(Reader *r, size_t count, size_t each)
     return a->base + start;
 }
 
-/* File offset of [rva, rva + length). The range must lie in the headers or in
- * the file backed part of one section. */
-static int map_rva(Reader *r, uint64_t rva, uint64_t length, uint64_t *offset)
+/* One contiguous file-backed span starting at rva. Adjacent RVA spans need
+ * not be adjacent in the input file. */
+static int map_span(Reader *r, uint64_t rva, uint64_t *offset, uint64_t *available)
 {
     const PeImage *image = r->image;
-    if (rva < image->header_size && length <= image->header_size - rva && have(r, rva, length)) {
+    if (rva < image->header_size) {
         *offset = rva;
+        *available = image->header_size - rva;
         return 1;
     }
     for (size_t i = 0; i < image->section_count; ++i) {
@@ -85,16 +86,70 @@ static int map_rva(Reader *r, uint64_t rva, uint64_t length, uint64_t *offset)
                                     ? s->virtual_size : s->raw_size;
         if (rva < s->rva || rva - s->rva >= backed) continue;
         const uint64_t within = rva - s->rva;
-        if (length > backed - within) break;
-        if (!have(r, (uint64_t)s->raw_offset + within, length)) {
-            fail(r, PE_TRUNCATED, "section data past the end of the file");
-            return 0;
-        }
         *offset = (uint64_t)s->raw_offset + within;
+        *available = backed - within;
         return 1;
     }
     fail(r, PE_MALFORMED, "address outside the file backed image");
     return 0;
+}
+
+/* Existing contiguous-file callers retain their single-span contract. */
+static int map_rva(Reader *r, uint64_t rva, uint64_t length, uint64_t *offset)
+{
+    uint64_t available;
+    if (!map_span(r, rva, offset, &available)) return 0;
+    if (length > available)
+        return fail(r, PE_MALFORMED, "address outside the file backed image");
+    if (!have(r, *offset, length))
+        return fail(r, PE_TRUNCATED, "section data past the end of the file");
+    return 1;
+}
+
+/* Validate complete directory/table extents without requiring one section.
+ * Each iteration consumes the remaining range or a nonempty backed span. */
+static int backed_range(Reader *r, uint64_t rva, uint64_t length)
+{
+    if (length > UINT64_MAX - rva)
+        return fail(r, PE_MALFORMED, "image address range overflows");
+    while (length) {
+        uint64_t offset, available;
+        if (!map_span(r, rva, &offset, &available)) return 0;
+        const uint64_t chunk = length < available ? length : available;
+        if (!have(r, offset, chunk))
+            return fail(r, PE_TRUNCATED, "section data past the end of the file");
+        rva += chunk;
+        length -= chunk;
+    }
+    return 1;
+}
+
+/* Import fields and thunks may themselves straddle adjacent backed spans. */
+static int read_rva_le(Reader *r, uint64_t rva, unsigned bytes, uint64_t *out)
+{
+    uint64_t value = 0;
+    unsigned used = 0;
+    if (bytes > sizeof value || bytes > UINT64_MAX - rva)
+        return fail(r, PE_MALFORMED, "invalid image field range");
+    while (used < bytes) {
+        uint64_t offset, available, part;
+        if (!map_span(r, rva + used, &offset, &available)) return 0;
+        const unsigned chunk = available < bytes - used
+                                   ? (unsigned)available : bytes - used;
+        if (!read_le(r, offset, chunk, &part)) return 0;
+        value |= part << (used * 8u);
+        used += chunk;
+    }
+    *out = value;
+    return 1;
+}
+
+static int read_rva32(Reader *r, uint64_t rva, uint32_t *out)
+{
+    uint64_t value;
+    if (!read_rva_le(r, rva, 4u, &value)) return 0;
+    *out = (uint32_t)value;
+    return 1;
 }
 
 /* A zero terminated name at rva, copied into the arena. */
@@ -129,8 +184,7 @@ static const char *name_at(Reader *r, uint64_t rva)
 static int read_thunk(Reader *r, uint64_t rva, uint64_t *value)
 {
     const unsigned width = r->image->is_64 ? 8u : 4u;
-    uint64_t offset;
-    return map_rva(r, rva, width, &offset) && read_le(r, offset, width, value);
+    return read_rva_le(r, rva, width, value);
 }
 
 static int read_library(Reader *r, uint32_t lookup_rva, PeImport *import, size_t *total)
@@ -144,6 +198,12 @@ static int read_library(Reader *r, uint32_t lookup_rva, PeImport *import, size_t
         if (!value) break;
         if (*total + count >= PE_MAX_SYMBOLS) return fail(r, PE_LIMIT, "too many imports");
     }
+    /* A separate lookup table does not make an unmapped address table valid.
+     * Bound IAT entries are addresses, not name RVAs: validate their extent
+     * and terminator without trying to interpret those addresses. */
+    if (!backed_range(r, import->address_table_rva, ((uint64_t)count + 1u) * width) ||
+        !read_thunk(r, (uint64_t)import->address_table_rva + count * width, &value)) return 0;
+    if (value) return fail(r, PE_MALFORMED, "unterminated import address table");
     PeSymbol *symbols = take(r, count, sizeof *symbols);
     if (!symbols) return 0;
     for (size_t i = 0; i < count; ++i) {
@@ -168,25 +228,30 @@ static int read_library(Reader *r, uint32_t lookup_rva, PeImport *import, size_t
 
 static int read_imports(Reader *r, uint32_t rva, uint32_t size)
 {
-    if (!rva) return 1;
-    if (!size) return fail(r, PE_MALFORMED, "empty import directory");
+    if (!rva && !size) return 1;
+    if (!rva || !size) return fail(r, PE_MALFORMED, "incomplete import directory");
+    if (!backed_range(r, rva, size)) return 0;
     size_t count = 0, total = 0;
     for (;; ++count) {
-        uint64_t offset;
-        uint32_t name, address;
-        if (!map_rva(r, (uint64_t)rva + count * 20u, 20, &offset) ||
-            !read32(r, offset + 12u, &name) || !read32(r, offset + 16u, &address)) return 0;
-        if (!name && !address) break;
+        const uint64_t within = (uint64_t)count * 20u;
+        if (within > size || size - within < 20u)
+            return fail(r, PE_MALFORMED, "unterminated import directory");
+        const uint64_t at = (uint64_t)rva + within;
+        uint32_t lookup, stamp, forwarder, name, address;
+        if (!read_rva32(r, at, &lookup) || !read_rva32(r, at + 4u, &stamp) ||
+            !read_rva32(r, at + 8u, &forwarder) ||
+            !read_rva32(r, at + 12u, &name) || !read_rva32(r, at + 16u, &address)) return 0;
+        if (!(lookup | stamp | forwarder | name | address)) break;
         if (!name || !address) return fail(r, PE_MALFORMED, "incomplete import descriptor");
         if (count >= PE_MAX_IMPORT_LIBRARIES) return fail(r, PE_LIMIT, "too many libraries");
     }
     PeImport *imports = take(r, count, sizeof *imports);
     if (!imports) return 0;
     for (size_t i = 0; i < count; ++i) {
-        uint64_t offset;
+        const uint64_t at = (uint64_t)rva + i * 20u;
         uint32_t lookup, name, address;
-        if (!map_rva(r, (uint64_t)rva + i * 20u, 20, &offset) || !read32(r, offset, &lookup) ||
-            !read32(r, offset + 12u, &name) || !read32(r, offset + 16u, &address)) return 0;
+        if (!read_rva32(r, at, &lookup) || !read_rva32(r, at + 12u, &name) ||
+            !read_rva32(r, at + 16u, &address)) return 0;
         imports[i].library = name_at(r, name);
         imports[i].address_table_rva = address;
         /* Without a lookup table the address table holds the same entries. */
@@ -289,18 +354,31 @@ static int read_image(Reader *r)
     if (!power_of_two(image->section_alignment) || !power_of_two(image->file_alignment) ||
         image->file_alignment > image->section_alignment)
         return fail(r, PE_MALFORMED, "bad section or file alignment");
+    /* x86 images with sub-page sections use equal file/section alignment;
+     * ordinary page-aligned images use 512..65536-byte file alignment. */
+    if ((image->machine == 0x014cu || image->machine == 0x8664u) &&
+        (image->file_alignment > 0x10000u ||
+         (image->section_alignment < 0x1000u
+              ? image->file_alignment != image->section_alignment
+              : image->file_alignment < 0x200u)))
+        return fail(r, PE_MALFORMED, "bad x86 file alignment");
     if (!image->image_size || image->header_size > image->image_size ||
         image->header_size > r->size)
         return fail(r, PE_MALFORMED, "bad image or header size");
+    if ((image->image_size & (image->section_alignment - 1u)) ||
+        (image->header_size & (image->file_alignment - 1u)))
+        return fail(r, PE_MALFORMED, "image or header size is not aligned");
     if (image->entry_rva >= image->image_size)
         return fail(r, PE_MALFORMED, "entry point outside the image");
     if (directories > 16u || directories > (optional_size - fixed) / 8u)
         return fail(r, PE_MALFORMED, "data directories do not fit the optional header");
 
     if (count > PE_MAX_SECTIONS) return fail(r, PE_LIMIT, "too many sections");
+    const uint64_t table = optional + optional_size;
+    if (table + (uint64_t)count * 40u > image->header_size)
+        return fail(r, PE_MALFORMED, "section table outside the headers");
     PeSection *sections = take(r, count, sizeof *sections);
     if (!sections) return 0;
-    const uint64_t table = optional + optional_size;
     uint64_t previous_end = 0;
     for (size_t i = 0; i < count; ++i) {
         const uint64_t at = table + i * 40u;
@@ -315,6 +393,11 @@ static int read_image(Reader *r)
             !read32(r, at + 36u, &s->characteristics)) return 0;
         if (s->raw_size && !have(r, s->raw_offset, s->raw_size))
             return fail(r, PE_TRUNCATED, "section data past the end of the file");
+        if (s->raw_size && ((s->raw_offset | s->raw_size) & (image->file_alignment - 1u)))
+            return fail(r, PE_MALFORMED, "section file data is not aligned");
+        if (s->raw_size && (image->machine == 0x014cu || image->machine == 0x8664u) &&
+            image->section_alignment < 0x1000u && s->raw_offset != s->rva)
+            return fail(r, PE_MALFORMED, "sub-page section offset differs from its address");
         const uint64_t span = s->virtual_size ? s->virtual_size : s->raw_size;
         /* Sections ascend without overlap and stay inside the image. */
         if (s->rva < previous_end || s->rva < image->header_size ||
@@ -344,7 +427,11 @@ PeStatus pe_parse(const uint8_t *data, size_t size, PeArena *arena, PeImage *ima
         if (error) *error = "missing argument";
         return PE_MALFORMED;
     }
-    if (!read_image(&r)) memset(image, 0, sizeof *image);
+    const size_t arena_save = arena->used;
+    if (!read_image(&r)) {
+        arena->used = arena_save;
+        memset(image, 0, sizeof *image);
+    }
     if (error) *error = r.error;
     return r.status;
 }
