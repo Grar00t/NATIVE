@@ -1232,3 +1232,26 @@ if(NIYAH_BUILD_TESTS)
     endif()
     add_test(NAME niyah_shared_guard_test COMMAND niyah_shared_guard_test)
 endif()
+
+add_executable(native_verify tools/native_verify.c)
+target_include_directories(native_verify PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_link_libraries(native_verify PRIVATE niyah)
+if(MSVC)
+    target_compile_options(native_verify PRIVATE /W4 /WX)
+else()
+    target_compile_options(native_verify PRIVATE -Wall -Wextra -Werror -pedantic -Wvla)
+endif()
+
+add_test(NAME native_verify_parse_error_test
+         COMMAND native_verify "${CMAKE_CURRENT_BINARY_DIR}/nonexistent_receipt.json")
+set_tests_properties(native_verify_parse_error_test PROPERTIES WILL_FAIL TRUE)
+
+add_test(NAME native_verify_matrix_test
+    COMMAND "${CMAKE_COMMAND}"
+        "-DVERIFIER=$<TARGET_FILE:native_verify>"
+        "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/verify_matrix"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/run_verify_matrix.cmake"
+)
