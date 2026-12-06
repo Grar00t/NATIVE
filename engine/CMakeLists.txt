@@ -1178,6 +1178,13 @@ if(NIYAH_BUILD_TESTS)
         add_test(NAME niyah_pair_output_paths_test COMMAND niyah_pair_output_paths_test)
     endif()
 
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME niyah_data_curation_test
+            COMMAND ${Python3_EXECUTABLE} -I -B -m unittest discover -s . -p "test_*.py"
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/tools/data_curation)
+    endif()
+
     add_executable(niyah_sha256_test tests/test_sha256.c src/niyah_sha256.c)
     target_include_directories(niyah_sha256_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     if(MSVC)
