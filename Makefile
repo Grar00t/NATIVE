@@ -185,3 +185,9 @@ verify-nexus:
 .PHONY: verify-nexus-mutants
 verify-nexus-mutants:
 	$(MAKE) -C asm verify-nexus-mutants
+
+# Rule T1: the nexus verifiers built with GNU as and with clang must be
+# identical files. Needs clang.
+.PHONY: verify-nexus-toolchains
+verify-nexus-toolchains:
+	$(MAKE) -C asm verify-nexus-toolchains
