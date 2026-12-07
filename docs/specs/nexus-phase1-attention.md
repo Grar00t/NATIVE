@@ -189,11 +189,13 @@ Required mutants: each must make `verify-nexus` fail, under both assemblers.
 - Rounding constant removed in step 2 or step 6.
 
 Toolchain rule T1 (`make verify-nexus-toolchains`): every section in every
-verifier source starts with `.balign 64`. Link with one `ld -static -nostdlib
---build-id=none -z noexecstack` command, not the compiler driver. Build with
-GNU as and with clang, then `cmp` the ELF files. Measured on `nexus_verify`
-with this rule: identical, SHA-256 `e1bf77cc…` for both. The pinned
-`tile_kernels.s` needs a recorded local edit in `docs/imports.tsv` to comply.
+verifier source starts with `.balign 64`, and branches inside a file target
+local `.L` labels (LLVM keeps a rel32 branch to a global symbol that GNU as
+relaxes to rel8). Objects come from `$(CC) -c` and are linked by one `ld
+-static -nostdlib --build-id=none -z noexecstack` command, not the compiler
+driver. The target builds with GNU as and with clang and compares the ELF
+files with `cmp`. `tile_kernels.s` carries this as a recorded local change;
+its upstream hash is kept in `docs/imports.tsv`.
 
 ## 8. Milestones
 
