@@ -29,3 +29,6 @@ retrieval/lowlevel/dist/
 retrieval/ui/**/bin/
 retrieval/ui/**/obj/
 retrieval/lowlevel/.dalw-cli-link
+
+# Proprietary SDK lives in the private niyah-edge repo; never commit it here
+/sdk/edge/
