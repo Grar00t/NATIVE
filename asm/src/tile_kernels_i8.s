@@ -8,6 +8,7 @@
 .balign 64
 nx_avx2_packed: .skip 2048
 .section .text
+.balign 64
 .global nx_gemm_scalar_i8,nx_gemm_avx2_i8
 # Scalar oracle: movsx, imul and add, one output at a time.
 nx_gemm_scalar_i8:
