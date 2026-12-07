@@ -8,7 +8,7 @@ IR := $(BIN)/tensor
 ASM_TOOLS := trigram attention_lm continual_lora exactcalc tile_allocator nexus_audit
 .PHONY: all clean
 .DELETE_ON_ERROR:
-all: $(addprefix $(BIN)/,$(ASM_TOOLS)) $(BIN)/tile_probe $(BIN)/morph-tokenizer $(IR)/project
+all: $(addprefix $(BIN)/,$(ASM_TOOLS)) $(BIN)/tile_probe $(BIN)/nexus_verify $(BIN)/morph-tokenizer $(IR)/project
 
 $(BIN) $(IR):
 	mkdir -p $@
@@ -22,6 +22,15 @@ $(BIN)/nexus_audit: $(BIN)/exactcalc
 
 $(BIN)/tile_probe: src/tile_probe.s src/tile_kernels.s | $(BIN)
 	$(CC) $(NATIVE_FLAGS) -o $@ $^
+
+$(BIN)/nexus_verify: src/nexus_verify.s src/tile_kernels.s src/tile_kernels_i8.s | $(BIN)
+	$(CC) $(NATIVE_FLAGS) -o $@ $^
+
+# Exit 77 means AVX2 or AMX is unavailable and every path that ran matched.
+# NEXUS_REQUIRE_AMX=1 makes that a failure on the AMX target machine.
+.PHONY: verify-nexus
+verify-nexus: $(BIN)/nexus_verify
+	@rc=0; $(BIN)/nexus_verify || rc=$$?; test $$rc -eq 0 || { test $$rc -eq 77 && test "$(NEXUS_REQUIRE_AMX)" != 1; }
 
 $(BIN)/morph-tokenizer: $(MORPH)/start.s $(MORPH)/tokenizer.c $(MORPH)/vocab.h $(LANG_SRC)/morph.c $(LANG_SRC)/morph.h $(LANG_SRC)/lexer.h | $(BIN)
 	$(CC) $(FREESTANDING) $(NATIVE_FLAGS) -I$(LANG_SRC) -o $@ $(MORPH)/start.s $(MORPH)/tokenizer.c $(LANG_SRC)/morph.c
