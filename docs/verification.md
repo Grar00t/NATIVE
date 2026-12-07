@@ -5,6 +5,7 @@ Run from the repository root on x86-64 Linux or WSL.
 | Command | Checks |
 |---|---|
 | `make check-host` | Engine, model training and loading, language interpreter and compiler, integer matrix kernels, search APIs and static ELF linkage |
+| `make verify-nexus` | Signed INT8 16x64 by 64x16 matrix product on three paths: a scalar oracle, AVX2 `vpmaddwd` and AMX `TDPBSSD`. Seven fixed inputs check the oracle against a known result, then 4,096 fixed-seed inputs must match bit for bit. A missing AVX2 or AMX path is reported and exits 77, which the target accepts unless `NEXUS_REQUIRE_AMX=1`. `make check-host` runs it |
 | `make check-boot` | BIOS boot at 16, 64 and 320 MiB, timer interrupts, page allocation and mapping, heap reuse, matrix multiplication and guest exit 33 |
 | `make test-qkv-gradients` | C11 finite differences for all three attention projections, finite 240-epoch checkpoints, and the second training step on a one-example corpus |
 | `make -C hadeed -f desktop/Makefile check` | Desktop text layout with golden images, icon source parser, and the QEMU desktop: PS/2 input, theme pixel rectangles and Arabic text on screen. `make check-host` runs the text test only; it needs FreeType on the host |

@@ -172,3 +172,10 @@ check-native-sources:
 	sh tests/check-native-sources-test.sh
 
 check-host: check-native-sources
+
+# INT8 tile GEMM: scalar oracle, AVX2 verification path and AMX target must
+# match bit for bit. NEXUS_REQUIRE_AMX=1 fails when AMX is unavailable.
+.PHONY: verify-nexus
+check-host: verify-nexus
+verify-nexus:
+	$(MAKE) -C asm verify-nexus
