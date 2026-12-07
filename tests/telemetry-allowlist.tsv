@@ -55,3 +55,4 @@ engine/tools/data_curation/test_streams_near.py	host	a44debf01bb7c750	Private IP
 engine/tools/data_curation/validate_receipt.py	host	11f6a6856de42d03	Python slice syntax [::2]/[1::2] matched as IPv6; no address.
 engine/tools/data_curation/validate_receipt.py	net	a2cc8c678fcac4ef	sqlite3.connect on a read-only temporary copy of index.sqlite; no socket.
 engine/tools/validate_onion_manifest.py	net	af3c59fe666f869f	urllib.parse.urlsplit validates manifest URL strings; nothing is fetched.
+engine/phalanx_gate.cu	ident	6c140ceca97470cc	negated mention in file header: "No cuBLAS, framework, network, ... or telemetry."

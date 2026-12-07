@@ -1245,6 +1245,38 @@ NiyahStatus niyah_checkpoint_load_with_tokenizer(
         out_optimizer_config, 1);
 }
 
+/* Header-only view: validates the full checkpoint stream (structure and
+ * digest) without allocating, and returns its model configuration. */
+NiyahStatus niyah_checkpoint_peek_config(const char *path,
+                                         NiyahModelConfig *out_config)
+{
+    static const uint32_t versions[2] = {
+        NIYAH_CHECKPOINT_VERSION_V2, NIYAH_CHECKPOINT_VERSION_V1
+    };
+    NiyahCheckpointScan scan;
+    NiyahStatus status = NIYAH_ERR_UNSUPPORTED_VERSION;
+    size_t i;
+
+    if (path == NULL || out_config == NULL) {
+        return NIYAH_ERR_INVALID_ARGUMENT;
+    }
+    for (i = 0U; i < 2U && status == NIYAH_ERR_UNSUPPORTED_VERSION; ++i) {
+        FILE *file = niyah_checkpoint_fopen(path, "rb");
+        if (file == NULL) {
+            return NIYAH_ERR_IO;
+        }
+        memset(&scan, 0, sizeof(scan));
+        status = niyah_scan_checkpoint(file, versions[i], NULL, NULL, &scan);
+        if (fclose(file) != 0 && status == NIYAH_OK) {
+            status = NIYAH_ERR_IO;
+        }
+    }
+    if (status == NIYAH_OK) {
+        *out_config = scan.header.config;
+    }
+    return status;
+}
+
 NiyahStatus niyah_checkpoint_load_model_with_tokenizer(
     const char *path,
     const NiyahTokenizer *tokenizer,
