@@ -179,3 +179,9 @@ check-host: check-native-sources
 check-host: verify-nexus
 verify-nexus:
 	$(MAKE) -C asm verify-nexus
+
+# Each mutant in asm/tests/nexus-mutants.sh must make its verifier fail under
+# GNU as and clang. Needs clang and a host with AVX2 and AMX.
+.PHONY: verify-nexus-mutants
+verify-nexus-mutants:
+	$(MAKE) -C asm verify-nexus-mutants
