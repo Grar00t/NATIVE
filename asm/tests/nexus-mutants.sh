@@ -16,6 +16,7 @@ sources() {
     case $1 in
         gemm) echo "nexus_verify.s nexus_report.s tile_kernels.s tile_kernels_i8.s" ;;
         qk) echo "nexus_verify_qk.s nexus_report.s tile_kernels.s attn_qk.s" ;;
+        softmax) echo "nexus_verify_softmax.s nexus_report.s tile_kernels.s attn_softmax.s" ;;
     esac
 }
 
@@ -28,7 +29,7 @@ build() {
 }
 
 for cc in $ccs; do
-    for v in gemm qk; do
+    for v in gemm qk softmax; do
         build "$v" "$cc" src "$tmp/base"
         rc=0; "$tmp/base" > /dev/null || rc=$?
         if [ "$rc" -eq 77 ]; then echo "nexus-mutants: $v verifier lacks AVX2 or AMX under $cc"; exit 77; fi
@@ -59,7 +60,29 @@ qk@attn_qk.s@s/tdpbssd tmm3,tmm4,tmm6/tdpbssd tmm3,tmm4,tmm5/@AMX Q.K multiplies
 qk@attn_qk.s@/^\.Lqkx_one:/,/^\.Lqkx_done:/s/tdpbssd tmm0,tmm4,tmm5/tdpbsud tmm0,tmm4,tmm5/@AMX Q.K tail reads K unsigned
 qk@attn_qk.s@/^\.Lqkx_one:/,/^\.Lqkx_done:/s/add rdx,64/add rdx,128/@AMX Q.K tail skips a block of S
 qk@attn_qk.s@s/add rsi,4096/add rsi,3072/@AMX Q.K advances K by three blocks
-qk@attn_qk.s@/^nx_qk_amx_i8:/,/^ mov r8d,ecx/s/test ecx,15/test ecx,7/@AMX Q.K accepts T = 8 and 24'
+qk@attn_qk.s@/^nx_qk_amx_i8:/,/^ mov r8d,ecx/s/test ecx,15/test ecx,7/@AMX Q.K accepts T = 8 and 24
+softmax@attn_softmax.s@/^ cmova eax,r14d$/d@scalar softmax drops the TCLAMP clamp
+softmax@attn_softmax.s@/vpminud ymm1,ymm1,ymm14/d@AVX2 softmax drops the TCLAMP clamp
+softmax@attn_softmax.s@s/cmova eax,r14d/cmovg eax,r14d/@scalar softmax clamps m - s as signed
+softmax@attn_softmax.s@s/vpsrld ymm1,ymm1,19/vpsrad ymm1,ymm1,19/@AVX2 softmax shifts step 2 arithmetically
+softmax@attn_softmax.s@/^\.Lsms_e:/,/ret/{/add eax,0x40000/d}@scalar softmax drops the step 2 rounding
+softmax@attn_softmax.s@/vpaddq ymm1,ymm1,ymm7/d@AVX2 softmax drops the p rounding on odd keys
+softmax@attn_softmax.s@/^nx_softmax_scalar_p16:/,/^\.Lsms_e:/s/movabs rax,0x1fffe000000000/movabs rax,0x1fffc000000000/@scalar softmax computes R from 65534
+softmax@attn_softmax.s@s/^ xor r11d,r11d$/ mov r11d,-1/@scalar softmax computes R from sum - 1
+softmax@attn_softmax.s@s/^\.long 4194304,4182963,/.long 4194304,4182964,/@LUT[1] off by one
+softmax@attn_softmax.s@s/lea ebx,\[r15+rbp+1\]/lea ebx,[r15+rbp]/@scalar softmax hides the diagonal key
+softmax@attn_softmax.s@s/lea r11d,\[r8+rbx+1\]/lea r11d,[r8+rbx+2]/@AVX2 softmax shows one key past the diagonal
+softmax@attn_softmax.s@s/sub eax,16/sub eax,15/@softmax accepts q0 = T - 15
+softmax@attn_softmax.s@s/jae \.Lsm_bad/ja .Lsm_bad/@softmax accepts M = 2^30
+softmax@attn_softmax.s@s/vpgatherdd ymm4,\[r9+ymm1\*4\],ymm3/vpgatherdd ymm4,[r9+ymm1*2],ymm3/@AVX2 softmax gathers with scale 2
+softmax@attn_softmax.s@s/vpsrld ymm2,ymm1,8/vpsrld ymm2,ymm1,7/@AVX2 softmax shifts e by v >> 7
+softmax@attn_softmax.s@/vpand ymm4,ymm4,ymm3/d@AVX2 softmax keeps e of masked keys
+softmax@attn_softmax.s@/vpsllq ymm1,ymm1,32/d@AVX2 softmax drops the odd-key placement
+softmax@attn_softmax.s@s/vpackusdw/vpackssdw/@AVX2 softmax packs p with signed saturation
+softmax@attn_softmax.s@s/cmovg r8d,eax/cmova r8d,eax/@scalar softmax takes an unsigned maximum
+softmax@attn_softmax.s@s/vpmaxsd ymm0,ymm0,ymm1/vpmaxud ymm0,ymm0,ymm1/@AVX2 softmax takes an unsigned maximum
+softmax@attn_softmax.s@s/lea rsi,\[rsi+r12\*2\]/lea rsi,[rsi+r12*4]/@scalar softmax uses P row stride 4T
+softmax@attn_softmax.s@/^nx_softmax_avx2_p16:/,/^\.Lsma_row:/s/lea eax,\[rax+r11-1\]/lea eax,[rax-1]/@AVX2 softmax rounds TCLAMP down'
 
 caught=0
 survived=0

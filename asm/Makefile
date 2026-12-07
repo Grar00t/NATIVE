@@ -8,7 +8,7 @@ IR := $(BIN)/tensor
 ASM_TOOLS := trigram attention_lm continual_lora exactcalc tile_allocator nexus_audit
 .PHONY: all clean
 .DELETE_ON_ERROR:
-NEXUS_NAMES := nexus_verify nexus_verify_qk
+NEXUS_NAMES := nexus_verify nexus_verify_qk nexus_verify_softmax
 NEXUS_VERIFIERS := $(addprefix $(BIN)/,$(NEXUS_NAMES))
 all: $(addprefix $(BIN)/,$(ASM_TOOLS)) $(BIN)/tile_probe $(NEXUS_VERIFIERS) $(BIN)/morph-tokenizer $(IR)/project
 
@@ -43,7 +43,11 @@ $(BIN)/nexus_verify: $(addprefix $(NEXUS_OBJ)/,nexus_verify.o nexus_report.o til
 $(BIN)/nexus_verify_qk: $(addprefix $(NEXUS_OBJ)/,nexus_verify_qk.o nexus_report.o tile_kernels.o attn_qk.o)
 	$(NEXUS_LD) -o $@ $^
 
-# Exit 77 means AVX2 or AMX is unavailable and every path that ran matched.
+$(BIN)/nexus_verify_softmax: $(addprefix $(NEXUS_OBJ)/,nexus_verify_softmax.o nexus_report.o tile_kernels.o attn_softmax.o)
+	$(NEXUS_LD) -o $@ $^
+
+# Exit 77 means AVX2 or AMX is unavailable and every path that ran matched
+# (the softmax verifier needs AVX2 only).
 # NEXUS_REQUIRE_AMX=1 makes that a failure on the AMX target machine.
 .PHONY: verify-nexus
 verify-nexus: $(NEXUS_VERIFIERS)

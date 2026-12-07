@@ -60,7 +60,8 @@ count=0
 for exe in build/think build/engine/niyah build/engine/niyah-train build/engine/niyah_probe \
            lang/niyahlex lang/niyahparse lang/niyahrun lang/niyahc lang/niyahc-tile \
            asm/build/trigram asm/build/attention_lm asm/build/exactcalc asm/build/nexus_audit \
-           asm/build/continual_lora asm/build/tile_probe asm/build/nexus_verify asm/build/nexus_verify_qk asm/build/tile_allocator \
+           asm/build/continual_lora asm/build/tile_probe asm/build/nexus_verify asm/build/nexus_verify_qk \
+           asm/build/nexus_verify_softmax asm/build/tile_allocator \
            asm/build/morph-tokenizer asm/build/tensor/project hadeed/build/kernel.elf \
            model/build/niyah-model model/build/niyah-train model/build/niyah-hybrid \
            model/build/niyah-query model/build/niyah-chronicle retrieval/lowlevel/dalw-cli \
