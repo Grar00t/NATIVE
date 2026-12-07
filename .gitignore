@@ -29,3 +29,6 @@ retrieval/lowlevel/dist/
 retrieval/ui/**/bin/
 retrieval/ui/**/obj/
 retrieval/lowlevel/.dalw-cli-link
+
+# LibNiyah_Edge (proprietary) lives in a separate private repository.
+/sdk/edge/

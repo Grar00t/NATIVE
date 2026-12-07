@@ -36,6 +36,11 @@ NiyahStatus niyah_checkpoint_load_with_tokenizer(
     NiyahAdamWState *out_optimizer_state,
     NiyahAdamWConfig *out_optimizer_config);
 
+/* Validates a checkpoint and returns its model configuration without
+ * allocating or loading weights. */
+NiyahStatus niyah_checkpoint_peek_config(const char *path,
+                                         NiyahModelConfig *out_config);
+
 NiyahStatus niyah_checkpoint_load_model_with_tokenizer(
     const char *path,
     const NiyahTokenizer *tokenizer,
