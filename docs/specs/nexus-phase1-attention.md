@@ -1,8 +1,11 @@
 # Nexus Phase 1a: INT8 attention kernels (draft spec v0.1)
 
-Status: proposal for review. Nothing here is implemented yet. Every number in
-section 9 was measured on 2026-12-07 with scratch prototypes on an AMX-INT8
-host; section 10 is an estimate to be replaced by measurement.
+Status: the section 11 decisions were accepted on 2026-12-07. Milestone 1
+(K2) is implemented in `asm/src/attn_qk.s` and verified by
+`asm/src/nexus_verify_qk.s` and `make verify-nexus-mutants`; K1, K3, K4 and
+K5 are not implemented yet. Every number in section 9 was measured on
+2026-12-07 with scratch prototypes on an AMX-INT8 host; section 10 is an
+estimate to be replaced by measurement.
 
 ## 1. Decisions
 
@@ -233,7 +236,7 @@ elements with a gather per 8 lanes is expected to take several times longer.
 If measurement confirms this, softmax rather than the GEMMs is the stage to
 optimize: an AVX-512 path with `vpermi2w` lookups, or a fused online softmax.
 
-## 11. Open decisions
+## 11. Decisions (accepted 2026-12-07)
 
 1. Accept integer attention (section 1) as the Phase 1 numeric model. The
    FP32 engine remains the reference model and is compared by tolerance only.
