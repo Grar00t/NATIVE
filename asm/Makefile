@@ -8,7 +8,8 @@ IR := $(BIN)/tensor
 ASM_TOOLS := trigram attention_lm continual_lora exactcalc tile_allocator nexus_audit
 .PHONY: all clean
 .DELETE_ON_ERROR:
-NEXUS_VERIFIERS := $(BIN)/nexus_verify $(BIN)/nexus_verify_qk
+NEXUS_NAMES := nexus_verify nexus_verify_qk
+NEXUS_VERIFIERS := $(addprefix $(BIN)/,$(NEXUS_NAMES))
 all: $(addprefix $(BIN)/,$(ASM_TOOLS)) $(BIN)/tile_probe $(NEXUS_VERIFIERS) $(BIN)/morph-tokenizer $(IR)/project
 
 $(BIN) $(IR):
@@ -24,11 +25,23 @@ $(BIN)/nexus_audit: $(BIN)/exactcalc
 $(BIN)/tile_probe: src/tile_probe.s src/tile_kernels.s | $(BIN)
 	$(CC) $(NATIVE_FLAGS) -o $@ $^
 
-$(BIN)/nexus_verify: src/nexus_verify.s src/nexus_report.s src/tile_kernels.s src/tile_kernels_i8.s | $(BIN)
-	$(CC) $(NATIVE_FLAGS) -o $@ $^
+# The nexus verifiers are assembled by $(CC) and linked by one ld command, so
+# CC=gcc (GNU as) and CC=clang (LLVM) give identical files: rule T1 of
+# docs/specs/nexus-phase1-attention.md, checked by verify-nexus-toolchains.
+NEXUS_LD := ld -static -nostdlib --build-id=none -z noexecstack
+NEXUS_OBJ := $(BIN)/nexus
 
-$(BIN)/nexus_verify_qk: src/nexus_verify_qk.s src/nexus_report.s src/tile_kernels.s src/attn_qk.s | $(BIN)
-	$(CC) $(NATIVE_FLAGS) -o $@ $^
+$(NEXUS_OBJ):
+	mkdir -p $@
+
+$(NEXUS_OBJ)/%.o: src/%.s | $(NEXUS_OBJ)
+	$(CC) -c -o $@ $<
+
+$(BIN)/nexus_verify: $(addprefix $(NEXUS_OBJ)/,nexus_verify.o nexus_report.o tile_kernels.o tile_kernels_i8.o)
+	$(NEXUS_LD) -o $@ $^
+
+$(BIN)/nexus_verify_qk: $(addprefix $(NEXUS_OBJ)/,nexus_verify_qk.o nexus_report.o tile_kernels.o attn_qk.o)
+	$(NEXUS_LD) -o $@ $^
 
 # Exit 77 means AVX2 or AMX is unavailable and every path that ran matched.
 # NEXUS_REQUIRE_AMX=1 makes that a failure on the AMX target machine.
@@ -42,6 +55,15 @@ verify-nexus: $(NEXUS_VERIFIERS)
 .PHONY: verify-nexus-mutants
 verify-nexus-mutants:
 	sh tests/nexus-mutants.sh
+
+NEXUS_GNU_CC ?= gcc
+NEXUS_LLVM_CC ?= clang
+.PHONY: verify-nexus-toolchains
+verify-nexus-toolchains:
+	rm -rf $(BIN)/t1
+	$(MAKE) --no-print-directory BIN=$(BIN)/t1/gnu CC=$(NEXUS_GNU_CC) $(addprefix $(BIN)/t1/gnu/,$(NEXUS_NAMES))
+	$(MAKE) --no-print-directory BIN=$(BIN)/t1/llvm CC=$(NEXUS_LLVM_CC) $(addprefix $(BIN)/t1/llvm/,$(NEXUS_NAMES))
+	@for v in $(NEXUS_NAMES); do cmp $(BIN)/t1/gnu/$$v $(BIN)/t1/llvm/$$v || exit 1; sha256sum $(BIN)/t1/gnu/$$v; done
 
 $(BIN)/morph-tokenizer: $(MORPH)/start.s $(MORPH)/tokenizer.c $(MORPH)/vocab.h $(LANG_SRC)/morph.c $(LANG_SRC)/morph.h $(LANG_SRC)/lexer.h | $(BIN)
 	$(CC) $(FREESTANDING) $(NATIVE_FLAGS) -I$(LANG_SRC) -o $@ $(MORPH)/start.s $(MORPH)/tokenizer.c $(LANG_SRC)/morph.c
