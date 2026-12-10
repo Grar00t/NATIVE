@@ -48,11 +48,4 @@ model/tests/test_rag_retry.c	host	3de4efc1f9a90206	Local loopback test fixture.
 model/tests/test_rag_retry.c	net	909445bee346dfad	Local loopback test socket/listen fixture.
 third_party/yyjson/yyjson.c	host	5fe55bc70516cd79	Vendored third-party yyjson source comments/URLs.
 third_party/yyjson/yyjson.h	host	5587a8447391ef5a	Vendored third-party yyjson header RFC/spec URLs.
-engine/tools/data_curation/curate.py	net	c93ef739444bc234	sqlite3.connect on a local index.sqlite file; no socket.
-engine/tools/data_curation/test_curate.py	net	948b01c2875ab0b5	sqlite3.connect on a local test index file; no socket.
-engine/tools/data_curation/test_receipt_prompts.py	net	1f4d328b8ed39a90	sqlite3.connect on local and :memory: test databases; no socket.
-engine/tools/data_curation/test_streams_near.py	host	a44debf01bb7c750	Private IPv4 literals used as redaction test data; never contacted.
-engine/tools/data_curation/validate_receipt.py	host	11f6a6856de42d03	Python slice syntax [::2]/[1::2] matched as IPv6; no address.
-engine/tools/data_curation/validate_receipt.py	net	a2cc8c678fcac4ef	sqlite3.connect on a read-only temporary copy of index.sqlite; no socket.
-engine/tools/validate_onion_manifest.py	net	af3c59fe666f869f	urllib.parse.urlsplit validates manifest URL strings; nothing is fetched.
 engine/phalanx_gate.cu	ident	6c140ceca97470cc	negated mention in file header: "No cuBLAS, framework, network, ... or telemetry."
