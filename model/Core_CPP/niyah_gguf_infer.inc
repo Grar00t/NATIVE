@@ -25,6 +25,7 @@ typedef struct {
 typedef struct {
     GGWeight q, k, v, o, gate, up, down, att_norm, ffn_norm, q_norm, k_norm;
     GGWeight post_att_norm, post_ff_norm;
+    GGWeight q_bias, k_bias, v_bias;
 } GGBlock;
 
 struct NiyahGGUFRunner {
@@ -158,35 +159,35 @@ static int gg_meta(NiyahGGUFRunner *m, GGReader *r, uint32_t *alignment,
         if (strstr(key, ".rope.scaling.") != NULL) return 0;
         if (gg_number(r, type, &num) && isfinite(num) && num >= 0.0) {
             if (strcmp(key, "general.alignment") == 0 && num <= 4096.0) *alignment = (uint32_t)num;
-            if (gg_key_arch(key, "llama", "block_count") || gg_key_arch(key, "qwen3", "block_count") ||
+            if (gg_key_arch(key, "llama", "block_count") || gg_key_arch(key, "qwen3", "block_count") || gg_key_arch(key, "qwen2", "block_count") ||
                 gg_key_arch(key, "gemma3", "block_count"))
                 m->n_layers = (uint32_t)num;
-            if (gg_key_arch(key, "llama", "embedding_length") || gg_key_arch(key, "qwen3", "embedding_length") ||
+            if (gg_key_arch(key, "llama", "embedding_length") || gg_key_arch(key, "qwen3", "embedding_length") || gg_key_arch(key, "qwen2", "embedding_length") ||
                 gg_key_arch(key, "gemma3", "embedding_length"))
                 m->d = (uint32_t)num;
-            if (gg_key_arch(key, "llama", "attention.head_count") || gg_key_arch(key, "qwen3", "attention.head_count") ||
+            if (gg_key_arch(key, "llama", "attention.head_count") || gg_key_arch(key, "qwen3", "attention.head_count") || gg_key_arch(key, "qwen2", "attention.head_count") ||
                 gg_key_arch(key, "gemma3", "attention.head_count"))
                 m->nh = (uint32_t)num;
-            if (gg_key_arch(key, "llama", "attention.head_count_kv") || gg_key_arch(key, "qwen3", "attention.head_count_kv") ||
+            if (gg_key_arch(key, "llama", "attention.head_count_kv") || gg_key_arch(key, "qwen3", "attention.head_count_kv") || gg_key_arch(key, "qwen2", "attention.head_count_kv") ||
                 gg_key_arch(key, "gemma3", "attention.head_count_kv"))
                 m->nkv = (uint32_t)num;
-            if (gg_key_arch(key, "llama", "feed_forward_length") || gg_key_arch(key, "qwen3", "feed_forward_length") ||
+            if (gg_key_arch(key, "llama", "feed_forward_length") || gg_key_arch(key, "qwen3", "feed_forward_length") || gg_key_arch(key, "qwen2", "feed_forward_length") ||
                 gg_key_arch(key, "gemma3", "feed_forward_length"))
                 *meta_ff = (uint32_t)num;
-            if (gg_key_arch(key, "llama", "context_length") || gg_key_arch(key, "qwen3", "context_length") ||
+            if (gg_key_arch(key, "llama", "context_length") || gg_key_arch(key, "qwen3", "context_length") || gg_key_arch(key, "qwen2", "context_length") ||
                 gg_key_arch(key, "gemma3", "context_length"))
                 *meta_ctx = (uint32_t)num;
-            if (gg_key_arch(key, "llama", "attention.key_length") || gg_key_arch(key, "qwen3", "attention.key_length") ||
+            if (gg_key_arch(key, "llama", "attention.key_length") || gg_key_arch(key, "qwen3", "attention.key_length") || gg_key_arch(key, "qwen2", "attention.key_length") ||
                 gg_key_arch(key, "gemma3", "attention.key_length"))
                 *meta_hd = (uint32_t)num;
-            if (gg_key_arch(key, "llama", "rope.dimension_count") || gg_key_arch(key, "qwen3", "rope.dimension_count") ||
+            if (gg_key_arch(key, "llama", "rope.dimension_count") || gg_key_arch(key, "qwen3", "rope.dimension_count") || gg_key_arch(key, "qwen2", "rope.dimension_count") ||
                 gg_key_arch(key, "gemma3", "rope.dimension_count"))
                 *meta_hd = (uint32_t)num;
-            if (gg_key_arch(key, "llama", "rope.freq_base") || gg_key_arch(key, "qwen3", "rope.freq_base") ||
+            if (gg_key_arch(key, "llama", "rope.freq_base") || gg_key_arch(key, "qwen3", "rope.freq_base") || gg_key_arch(key, "qwen2", "rope.freq_base") ||
                 gg_key_arch(key, "gemma3", "rope.freq_base"))
                 m->theta = (float)num;
             if (gg_key_arch(key, "llama", "attention.layer_norm_rms_epsilon") ||
-                gg_key_arch(key, "qwen3", "attention.layer_norm_rms_epsilon") ||
+                gg_key_arch(key, "qwen3", "attention.layer_norm_rms_epsilon") || gg_key_arch(key, "qwen2", "attention.layer_norm_rms_epsilon") ||
                 gg_key_arch(key, "gemma3", "attention.layer_norm_rms_epsilon"))
                 m->eps = (float)num;
             if (gg_key_arch(key, "gemma3", "attention.sliding_window") && num <= GG_MAX_CTX)
@@ -224,6 +225,9 @@ static GGWeight *gg_slot(NiyahGGUFRunner *m, const char *name) {
     if (!strcmp(suffix, "ffn_norm.weight")) return &b->ffn_norm;
     if (!strcmp(suffix, "attn_q_norm.weight")) return &b->q_norm;
     if (!strcmp(suffix, "attn_k_norm.weight")) return &b->k_norm;
+    if (!strcmp(suffix, "attn_q.bias")) return &b->q_bias;
+    if (!strcmp(suffix, "attn_k.bias")) return &b->k_bias;
+    if (!strcmp(suffix, "attn_v.bias")) return &b->v_bias;
     if (!strcmp(suffix, "post_attention_norm.weight")) return &b->post_att_norm;
     if (!strcmp(suffix, "post_ffw_norm.weight")) return &b->post_ff_norm;
     return NULL;
@@ -651,7 +655,6 @@ static int gg_parse_tensors(NiyahGGUFRunner *m, GGReader *r, uint32_t alignment)
             else if (d != 1u) return 0;
         }
         if (!gg_read32(r, &type) || !gg_read64(r, &offset)) return 0;
-        if (strstr(name, ".bias") != NULL) return 0;
         slot = gg_slot(m, name);
         if (slot) {
             if (slot->n_dims || nd > 2u) return 0;
@@ -696,7 +699,16 @@ static int gg_parse_tensors(NiyahGGUFRunner *m, GGReader *r, uint32_t alignment)
                 !gg_validate_weight(m, &b->k_norm, base) ||
                 !gg_shape(&b->q_norm, m->hd, 1u) ||
                 !gg_shape(&b->k_norm, m->hd, 1u)) return 0;
-        } else if (strcmp(m->arch, "qwen3") == 0 || m->gemma3) return 0;
+        } else if (strcmp(m->arch, "qwen3") == 0 || m->gemma3) return 0; // qwen2: no QK-Norm
+        if (b->q_bias.n_dims || b->k_bias.n_dims || b->v_bias.n_dims) {
+            if (!b->q_bias.n_dims || !b->k_bias.n_dims || !b->v_bias.n_dims ||
+                !gg_validate_weight(m, &b->q_bias, base) ||
+                !gg_validate_weight(m, &b->k_bias, base) ||
+                !gg_validate_weight(m, &b->v_bias, base) ||
+                !gg_shape(&b->q_bias, m->qd, 1u) ||
+                !gg_shape(&b->k_bias, m->kd, 1u) ||
+                !gg_shape(&b->v_bias, m->kd, 1u)) return 0;
+        }
         if (m->gemma3) {
             if (!gg_validate_weight(m, &b->post_att_norm, base) ||
                 !gg_validate_weight(m, &b->post_ff_norm, base) ||
@@ -723,7 +735,8 @@ static void gg_rebase_all(NiyahGGUFRunner *m, const uint8_t *old_base,
         GGBlock *b = &m->blocks[i];
         GGWeight *fields[] = {&b->q, &b->k, &b->v, &b->o,
             &b->gate, &b->up, &b->down, &b->att_norm, &b->ffn_norm,
-            &b->q_norm, &b->k_norm, &b->post_att_norm, &b->post_ff_norm};
+            &b->q_norm, &b->k_norm, &b->post_att_norm, &b->post_ff_norm,
+            &b->q_bias, &b->k_bias, &b->v_bias};
         for (size_t j = 0u; j < sizeof(fields) / sizeof(fields[0]); ++j)
             gg_rebase_one(fields[j], old_base, new_base);
     }
@@ -810,7 +823,7 @@ int niyah_gguf_runner_open(NiyahGGUFRunner **out, const char *path,
     if (niyah_gguf_map_open(&m->file, path) != 0) goto error;
     r.ptr = m->file.bytes; r.len = m->file.file_size; r.at = 24u;
     if (!gg_meta(m, &r, &alignment, &meta_hd, &meta_ff, &meta_ctx)) goto error;
-    if (strcmp(m->arch, "llama") != 0 && strcmp(m->arch, "qwen3") != 0 &&
+    if (strcmp(m->arch, "llama") != 0 && strcmp(m->arch, "qwen3") != 0 && strcmp(m->arch, "qwen2") != 0 &&
         strcmp(m->arch, "gemma3") != 0) goto error;
     m->gemma3 = strcmp(m->arch, "gemma3") == 0;
     if (!m->n_layers || m->n_layers > GG_MAX_LAYERS ||
@@ -895,6 +908,9 @@ float *niyah_gguf_runner_step(NiyahGGUFRunner *m, uint32_t token, uint32_t pos) 
         gg_mv(m->q, &w->q, m->norm, m->quant_act);
         gg_mv(m->k, &w->k, m->norm, m->quant_act);
         gg_mv(m->v, &w->v, m->norm, m->quant_act);
+        if (w->q_bias.bytes) for (uint32_t i = 0u; i < m->qd; ++i) m->q[i] += gg_value(&w->q_bias, 0u, i);
+        if (w->k_bias.bytes) for (uint32_t i = 0u; i < m->kd; ++i) m->k[i] += gg_value(&w->k_bias, 0u, i);
+        if (w->v_bias.bytes) for (uint32_t i = 0u; i < m->kd; ++i) m->v[i] += gg_value(&w->v_bias, 0u, i);
         if (w->q_norm.bytes) {
             for (uint32_t h = 0u; h < m->nh; ++h)
                 gg_norm(m->q + (size_t)h * m->hd,
@@ -907,7 +923,7 @@ float *niyah_gguf_runner_step(NiyahGGUFRunner *m, uint32_t token, uint32_t pos) 
         }
         for (uint32_t h = 0u; h < m->nh; ++h) {
             float *head = m->q + (size_t)h * m->hd;
-            if (strcmp(m->arch, "qwen3") == 0 || m->gemma3)
+            if (strcmp(m->arch, "qwen3") == 0 || strcmp(m->arch, "qwen2") == 0 || m->gemma3)
                 gg_rope_neox(head, pos, m->rope_dim,
                     m->gemma3 && m->sliding_window && (l + 1u) % 6u != 0u
                     ? m->local_theta : m->theta);
@@ -915,7 +931,7 @@ float *niyah_gguf_runner_step(NiyahGGUFRunner *m, uint32_t token, uint32_t pos) 
         }
         for (uint32_t h = 0u; h < m->nkv; ++h) {
             float *head = m->k + (size_t)h * m->hd;
-            if (strcmp(m->arch, "qwen3") == 0 || m->gemma3)
+            if (strcmp(m->arch, "qwen3") == 0 || strcmp(m->arch, "qwen2") == 0 || m->gemma3)
                 gg_rope_neox(head, pos, m->rope_dim,
                     m->gemma3 && m->sliding_window && (l + 1u) % 6u != 0u
                     ? m->local_theta : m->theta);
