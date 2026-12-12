@@ -677,6 +677,54 @@ int main(int argc, char **argv) {
         niyah_gguf_runner_close(m);
         return 0;
     }
+    if(!strcmp(argv[1],"--gguf-generate")){
+        NiyahGGUFRunner *m = NULL;
+        float *logits = NULL;
+        uint32_t vocab, max_new;
+        int rc;
+        if (argc < 5) return 3;
+        max_new = (uint32_t)strtoul(argv[3], NULL, 10);
+        if (max_new == 0u || max_new > 256u) max_new = 64u;
+        uint32_t total_ctx = (uint32_t)(argc - 4) + max_new;
+        if (total_ctx > NIYAH_MAX_CTX) total_ctx = NIYAH_MAX_CTX;
+        rc = niyah_gguf_runner_open(&m, argv[2], total_ctx);
+        if (rc != 0 || !m) {
+            (void)fprintf(stderr, "[gguf] unsupported or corrupt GGUF (%d)\n", rc);
+            return 2;
+        }
+        vocab = niyah_gguf_runner_vocab_size(m);
+        uint32_t pos = 0u;
+        for (int j = 4; j < argc && pos < total_ctx; ++j, ++pos) {
+            uint32_t t = (uint32_t)strtoul(argv[j], NULL, 10);
+            if (t >= vocab) { niyah_gguf_runner_close(m); return 3; }
+            logits = niyah_gguf_runner_step(m, t, pos);
+            if (!logits) { niyah_gguf_runner_close(m); return 2; }
+        }
+        for (uint32_t step = 0u; step < max_new && pos < total_ctx; ++step, ++pos) {
+            uint32_t chosen = 0u;
+            for (uint32_t j = 1u; j < vocab; ++j)
+                if (logits[j] > logits[chosen]) chosen = j;
+            if (chosen == 151645u || chosen == 151643u) break;
+            const char *ts = NULL;
+            size_t tl = 0u;
+            if (niyah_gguf_runner_token_str(m, chosen, &ts, &tl) && ts) {
+                for (size_t k = 0u; k < tl; ) {
+                    if (k + 1u < tl && (unsigned char)ts[k] == 0xC4u && (unsigned char)ts[k+1u] == 0xA0u) {
+                        putchar(' '); k += 2u;
+                    } else if (k + 1u < tl && (unsigned char)ts[k] == 0xC4u && (unsigned char)ts[k+1u] == 0x8Au) {
+                        putchar('\n'); k += 2u;
+                    } else {
+                        putchar(ts[k]); k += 1u;
+                    }
+                }
+            }
+            logits = niyah_gguf_runner_step(m, chosen, pos);
+            if (!logits) break;
+        }
+        putchar('\n');
+        niyah_gguf_runner_close(m);
+        return 0;
+    }
     if(!strcmp(argv[1],"--rag")){rag_loop(RAG_BACKEND_SEARXNG,NULL);return 0;}
     if(!strcmp(argv[1],"--model")||!strcmp(argv[1],"--interactive")){
         NiyahModel *m=NULL;

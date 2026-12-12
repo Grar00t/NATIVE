@@ -4,7 +4,7 @@ CPPFLAGS += -Iinclude -ICore_CPP -I../engine/include -I../engine/src -D_POSIX_C_
 # yyjson build controls. include/niyah_yyjson.h stops the build without them.
 override CPPFLAGS += -I../third_party/yyjson -DYYJSON_DISABLE_FILE=1 -DYYJSON_DISABLE_NON_STANDARD=1 \
 	-DYYJSON_DISABLE_UTF8_VALIDATION=0 -DYYJSON_READER_DEPTH_LIMIT=64
-CFLAGS ?= -O2 -std=c11 -Wall -Wextra
+CFLAGS ?= -O3 -march=native -g -std=c11 -Wall -Wextra
 LDFLAGS ?= -static
 LDLIBS += -lm
 OUT := build
