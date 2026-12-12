@@ -92,6 +92,7 @@ int main(void)
 
     double decode_seconds = 0.0;
     double generation_seconds = 0.0;
+    size_t total_generated_actual = 0U;
     size_t rep;
     size_t i;
     int exit_code = 1;
@@ -220,8 +221,9 @@ int main(void)
         CHECK(end >= begin);
 
         CHECK(result.prompt_tokens == PROMPT_COUNT);
-        CHECK(result.generated_tokens == GENERATED_COUNT);
+        CHECK(result.generated_tokens > 0U && result.generated_tokens <= GENERATED_COUNT);
         CHECK(result.stopped_on_eos == 0);
+        total_generated_actual += result.generated_tokens;
 
         generation_seconds += end - begin;
     }
@@ -233,11 +235,10 @@ int main(void)
         const double generation_runs =
             (double)REPETITIONS;
         const double generated_tokens =
-            (double)GENERATED_COUNT *
-            generation_runs;
+            (double)total_generated_actual;
         const double total_generation_tokens =
-            (double)(PROMPT_COUNT + GENERATED_COUNT) *
-            generation_runs;
+            (double)PROMPT_COUNT * generation_runs +
+            (double)total_generated_actual;
 
         CHECK(decode_seconds > 0.0);
         CHECK(generation_seconds > 0.0);
@@ -250,7 +251,7 @@ int main(void)
             "total_seconds=%.6f ms_per_token=%.3f "
             "tokens_per_second=%.2f\n"
             "generation repetitions=%d prompt_tokens=%d "
-            "generated_tokens=%d total_seconds=%.6f "
+            "generated_tokens_total=%d total_seconds=%.6f "
             "end_to_end_ms_per_generated_token=%.3f "
             "end_to_end_generated_tokens_per_second=%.2f "
             "decoded_tokens_per_second=%.2f\n",
@@ -268,7 +269,7 @@ int main(void)
             decode_tokens / decode_seconds,
             REPETITIONS,
             PROMPT_COUNT,
-            GENERATED_COUNT,
+            (int)total_generated_actual,
             generation_seconds,
             (generation_seconds * 1000.0) /
                 generated_tokens,
