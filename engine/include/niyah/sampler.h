@@ -10,10 +10,17 @@
 extern "C" {
 #endif
 
+/* Upper bound for top_k. The selection heap lives on the stack. */
+#define NIYAH_SAMPLER_TOP_K_MAX 256U
+
 typedef struct NiyahSamplerConfig {
     /* 0.0f selects greedy argmax. Values > 0 enable seeded categorical sampling. */
     float temperature;
     uint64_t seed;
+    /* 0 disables top-k. Otherwise only logits >= the top_k-th largest logit
+     * receive probability mass (ties at the boundary are all kept).
+     * Must not exceed NIYAH_SAMPLER_TOP_K_MAX. No effect when greedy. */
+    uint32_t top_k;
 } NiyahSamplerConfig;
 
 typedef struct NiyahSampler {

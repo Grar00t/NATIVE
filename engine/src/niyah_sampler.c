@@ -54,13 +54,47 @@ static uint64_t niyah_sampler_next_u64(uint64_t *state)
     return x * UINT64_C(2685821657736338717);
 }
 
+/* k-th largest finite logit via a fixed min-heap on the stack: O(V log k),
+ * no allocation. Requires 1 <= k <= NIYAH_SAMPLER_TOP_K_MAX and k < count. */
+static float niyah_sampler_top_k_threshold(const float *logits, size_t count,
+                                           uint32_t k)
+{
+    float heap[NIYAH_SAMPLER_TOP_K_MAX];
+    size_t size = 0U, i;
+    for (i = 0U; i < count; ++i) {
+        const float value = logits[i];
+        size_t at;
+        if (size < (size_t)k) {
+            at = size++;
+            while (at > 0U && heap[(at - 1U) / 2U] > value) {
+                heap[at] = heap[(at - 1U) / 2U];
+                at = (at - 1U) / 2U;
+            }
+            heap[at] = value;
+        } else if (value > heap[0]) {
+            at = 0U;
+            for (;;) {
+                size_t child = 2U * at + 1U;
+                if (child >= size) break;
+                if (child + 1U < size && heap[child + 1U] < heap[child]) ++child;
+                if (heap[child] >= value) break;
+                heap[at] = heap[child];
+                at = child;
+            }
+            heap[at] = value;
+        }
+    }
+    return heap[0];
+}
+
 NiyahStatus niyah_sampler_init(NiyahSampler *sampler,
                                const NiyahSamplerConfig *config)
 {
     if (sampler == NULL || config == NULL) {
         return NIYAH_ERR_INVALID_ARGUMENT;
     }
-    if (!isfinite(config->temperature) || config->temperature < 0.0f) {
+    if (!isfinite(config->temperature) || config->temperature < 0.0f ||
+        config->top_k > NIYAH_SAMPLER_TOP_K_MAX) {
         return NIYAH_ERR_INVALID_CONFIG;
     }
 
@@ -107,6 +141,12 @@ NiyahStatus niyah_sampler_sample(NiyahSampler *sampler,
 
     {
         float max_logit = -FLT_MAX;
+        /* Tokens below floor get no probability mass (top-k). */
+        const float floor = (sampler->config.top_k != 0U &&
+                             (size_t)sampler->config.top_k < vocab_size)
+            ? niyah_sampler_top_k_threshold(logits, vocab_size,
+                                            sampler->config.top_k)
+            : -FLT_MAX;
         double total = 0.0;
         double threshold;
         double cumulative = 0.0;
@@ -120,7 +160,8 @@ NiyahStatus niyah_sampler_sample(NiyahSampler *sampler,
             }
         }
         for (i = 0U; i < vocab_size; ++i) {
-            total += exp(((double)logits[i] - (double)max_logit) / temperature);
+            if (logits[i] >= floor)
+                total += exp(((double)logits[i] - (double)max_logit) / temperature);
         }
         if (!(total > 0.0) || !isfinite(total)) {
             return NIYAH_ERR_INVALID_CONFIG;
@@ -128,6 +169,7 @@ NiyahStatus niyah_sampler_sample(NiyahSampler *sampler,
 
         threshold = unit * total;
         for (i = 0U; i < vocab_size; ++i) {
+            if (logits[i] < floor) continue;
             cumulative += exp(((double)logits[i] - (double)max_logit) / temperature);
             if (threshold < cumulative) {
                 *out_token = (uint32_t)i;
@@ -136,7 +178,11 @@ NiyahStatus niyah_sampler_sample(NiyahSampler *sampler,
             }
         }
 
-        *out_token = (uint32_t)(vocab_size - 1U);
+        /* Rounding fallback: the last token that carries mass. */
+        for (i = vocab_size; i-- > 0U;) {
+            if (logits[i] >= floor) break;
+        }
+        *out_token = (uint32_t)i;
         niyah_sampler_trace_token(*out_token);
     }
     return NIYAH_OK;

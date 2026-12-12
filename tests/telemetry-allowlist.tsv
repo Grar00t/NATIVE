@@ -48,3 +48,4 @@ model/tests/test_rag_retry.c	host	3de4efc1f9a90206	Local loopback test fixture.
 model/tests/test_rag_retry.c	net	909445bee346dfad	Local loopback test socket/listen fixture.
 third_party/yyjson/yyjson.c	host	5fe55bc70516cd79	Vendored third-party yyjson source comments/URLs.
 third_party/yyjson/yyjson.h	host	5587a8447391ef5a	Vendored third-party yyjson header RFC/spec URLs.
+engine/phalanx_gate.cu	ident	6c140ceca97470cc	negated mention in file header: "No cuBLAS, framework, network, ... or telemetry."
