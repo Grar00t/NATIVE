@@ -8,7 +8,9 @@ IR := $(BIN)/tensor
 ASM_TOOLS := trigram attention_lm continual_lora exactcalc tile_allocator nexus_audit
 .PHONY: all clean
 .DELETE_ON_ERROR:
-all: $(addprefix $(BIN)/,$(ASM_TOOLS)) $(BIN)/tile_probe $(BIN)/morph-tokenizer $(IR)/project
+NEXUS_NAMES := nexus_verify nexus_verify_qk nexus_verify_softmax
+NEXUS_VERIFIERS := $(addprefix $(BIN)/,$(NEXUS_NAMES))
+all: $(addprefix $(BIN)/,$(ASM_TOOLS)) $(BIN)/tile_probe $(NEXUS_VERIFIERS) $(BIN)/morph-tokenizer $(IR)/project
 
 $(BIN) $(IR):
 	mkdir -p $@
@@ -22,6 +24,50 @@ $(BIN)/nexus_audit: $(BIN)/exactcalc
 
 $(BIN)/tile_probe: src/tile_probe.s src/tile_kernels.s | $(BIN)
 	$(CC) $(NATIVE_FLAGS) -o $@ $^
+
+# The nexus verifiers are assembled by $(CC) and linked by one ld command, so
+# CC=gcc (GNU as) and CC=clang (LLVM) give identical files: rule T1 of
+# docs/specs/nexus-phase1-attention.md, checked by verify-nexus-toolchains.
+NEXUS_LD := ld -static -nostdlib --build-id=none -z noexecstack
+NEXUS_OBJ := $(BIN)/nexus
+
+$(NEXUS_OBJ):
+	mkdir -p $@
+
+$(NEXUS_OBJ)/%.o: src/%.s | $(NEXUS_OBJ)
+	$(CC) -c -o $@ $<
+
+$(BIN)/nexus_verify: $(addprefix $(NEXUS_OBJ)/,nexus_verify.o nexus_report.o tile_kernels.o tile_kernels_i8.o)
+	$(NEXUS_LD) -o $@ $^
+
+$(BIN)/nexus_verify_qk: $(addprefix $(NEXUS_OBJ)/,nexus_verify_qk.o nexus_report.o tile_kernels.o attn_qk.o)
+	$(NEXUS_LD) -o $@ $^
+
+$(BIN)/nexus_verify_softmax: $(addprefix $(NEXUS_OBJ)/,nexus_verify_softmax.o nexus_report.o tile_kernels.o attn_softmax.o)
+	$(NEXUS_LD) -o $@ $^
+
+# Exit 77 means AVX2 or AMX is unavailable and every path that ran matched
+# (the softmax verifier needs AVX2 only).
+# NEXUS_REQUIRE_AMX=1 makes that a failure on the AMX target machine.
+.PHONY: verify-nexus
+verify-nexus: $(NEXUS_VERIFIERS)
+	@for v in $(NEXUS_VERIFIERS); do \
+	  rc=0; $$v || rc=$$?; \
+	  test $$rc -eq 0 || { test $$rc -eq 77 && test "$(NEXUS_REQUIRE_AMX)" != 1; } || exit 1; \
+	done
+
+.PHONY: verify-nexus-mutants
+verify-nexus-mutants:
+	sh tests/nexus-mutants.sh
+
+NEXUS_GNU_CC ?= gcc
+NEXUS_LLVM_CC ?= clang
+.PHONY: verify-nexus-toolchains
+verify-nexus-toolchains:
+	rm -rf $(BIN)/t1
+	$(MAKE) --no-print-directory BIN=$(BIN)/t1/gnu CC=$(NEXUS_GNU_CC) $(addprefix $(BIN)/t1/gnu/,$(NEXUS_NAMES))
+	$(MAKE) --no-print-directory BIN=$(BIN)/t1/llvm CC=$(NEXUS_LLVM_CC) $(addprefix $(BIN)/t1/llvm/,$(NEXUS_NAMES))
+	@for v in $(NEXUS_NAMES); do cmp $(BIN)/t1/gnu/$$v $(BIN)/t1/llvm/$$v || exit 1; sha256sum $(BIN)/t1/gnu/$$v; done
 
 $(BIN)/morph-tokenizer: $(MORPH)/start.s $(MORPH)/tokenizer.c $(MORPH)/vocab.h $(LANG_SRC)/morph.c $(LANG_SRC)/morph.h $(LANG_SRC)/lexer.h | $(BIN)
 	$(CC) $(FREESTANDING) $(NATIVE_FLAGS) -I$(LANG_SRC) -o $@ $(MORPH)/start.s $(MORPH)/tokenizer.c $(LANG_SRC)/morph.c
