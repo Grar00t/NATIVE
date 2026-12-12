@@ -172,3 +172,22 @@ check-native-sources:
 	sh tests/check-native-sources-test.sh
 
 check-host: check-native-sources
+
+# INT8 tile GEMM: scalar oracle, AVX2 verification path and AMX target must
+# match bit for bit. NEXUS_REQUIRE_AMX=1 fails when AMX is unavailable.
+.PHONY: verify-nexus
+check-host: verify-nexus
+verify-nexus:
+	$(MAKE) -C asm verify-nexus
+
+# Each mutant in asm/tests/nexus-mutants.sh must make its verifier fail under
+# GNU as and clang. Needs clang and a host with AVX2 and AMX.
+.PHONY: verify-nexus-mutants
+verify-nexus-mutants:
+	$(MAKE) -C asm verify-nexus-mutants
+
+# Rule T1: the nexus verifiers built with GNU as and with clang must be
+# identical files. Needs clang.
+.PHONY: verify-nexus-toolchains
+verify-nexus-toolchains:
+	$(MAKE) -C asm verify-nexus-toolchains
