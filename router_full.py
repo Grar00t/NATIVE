@@ -4,7 +4,7 @@
 import os, sys, json, re, subprocess, hashlib, pathlib
 
 BASE = "/home/user/qwen-base"
-ADAPTER = os.path.expanduser("/home/user/router-output-v17/niyah-run/adapter")
+ADAPTER = "/home/user/router-output-v17/niyah-run/adapter"
 NATIVE = "/home/user/Projects/NATIVE"
 TOK = f"{NATIVE}/build/engine/niyah_train_fixture.tok"
 CKPT = "/home/user/niyah-local/checkpoints/niyah_cap128.ckpt"
@@ -217,6 +217,8 @@ def selftest():
         ('<tool_call>{"op":"bits","args":[317,39914,5]}</tool_call>', 9472),
         ('<tool_call>{"op":"bits","args":[36265,47233,0]}</tool_call>', 34945),
         ('<tool_call>{"op":"none","args":[]}</tool_call>', "NO_TOOL"),
+        ('<tool_call>{"op":"bits","args":[52407,20249,1]}</tool_call>', 38946),
+        ('<tool_call>{"op":"bits","args":[317,39914,5]}</tool_call>', 9472),
         ('UNVERIFIED_IN_SOURCE_CHUNKS', "UNVERIFIED_WITHOUT_SOURCE"),
     ]
     ok = 0
