@@ -104,6 +104,7 @@ int niyah_gguf_runner_open(NiyahGGUFRunner **out, const char *path,
                            uint32_t ctx_override);
 float *niyah_gguf_runner_step(NiyahGGUFRunner *model, uint32_t token, uint32_t pos);
 uint32_t niyah_gguf_runner_vocab_size(const NiyahGGUFRunner *model);
+int niyah_gguf_runner_token_str(const NiyahGGUFRunner *model, uint32_t id, const char **out_ptr, size_t *out_len);
 void niyah_gguf_runner_reset(NiyahGGUFRunner *model);
 void niyah_gguf_runner_close(NiyahGGUFRunner *model);
 int niyah_gguf_quant_smoke(void);

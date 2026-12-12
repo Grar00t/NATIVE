@@ -42,6 +42,9 @@ struct NiyahGGUFRunner {
     size_t _pool_bytes;
     float *cache_k, *cache_v;
     float *x, *norm, *q, *k, *v, *att, *acc, *gate, *up, *scores, *logits, *quant_act;
+    const char **tok_strs;
+    uint32_t *tok_lens;
+    uint32_t tok_count;
 };
 
 typedef struct {
@@ -196,6 +199,27 @@ static int gg_meta(NiyahGGUFRunner *m, GGReader *r, uint32_t *alignment,
                 m->final_softcap = (float)num;
             if (gg_key_arch(key, "gemma3", "rope.freq_base_swa"))
                 m->local_theta = (float)num;
+        }
+        if (strcmp(key, "tokenizer.ggml.tokens") == 0 && type == 9u) {
+            uint32_t et = 0u;
+            uint64_t n_toks = 0u;
+            if (!gg_read32(r, &et) || et != 8u || !gg_read64(r, &n_toks) || n_toks > GG_MAX_VOCAB) return 0;
+            m->tok_strs = (const char **)calloc((size_t)n_toks, sizeof(const char *));
+            m->tok_lens = (uint32_t *)calloc((size_t)n_toks, sizeof(uint32_t));
+            if (!m->tok_strs || !m->tok_lens) return 0;
+            m->tok_count = (uint32_t)n_toks;
+            for (uint64_t ti = 0u; ti < n_toks; ++ti) {
+                uint64_t slen = 0u;
+                const uint8_t *sp = NULL;
+                if (!gg_read64(r, &slen) || !gg_take(r, slen, &sp)) return 0;
+                char *copy = (char *)malloc((size_t)slen + 1u);
+                if (!copy) return 0;
+                if (slen > 0u) memcpy(copy, sp, (size_t)slen);
+                copy[slen] = '\0';
+                m->tok_strs[ti] = copy;
+                m->tok_lens[ti] = (uint32_t)slen;
+            }
+            continue;
         }
         if (!gg_skip_value(r, type, 0u)) return 0;
     }
@@ -803,8 +827,19 @@ static int gg_allocate_runtime(NiyahGGUFRunner *m) {
     m->pos = UINT32_MAX;
     return 1;
 }
+int niyah_gguf_runner_token_str(const NiyahGGUFRunner *m, uint32_t id, const char **out_ptr, size_t *out_len) {
+    if (!m || !m->tok_strs || !m->tok_lens || id >= m->tok_count) return 0;
+    if (out_ptr) *out_ptr = m->tok_strs[id];
+    if (out_len) *out_len = (size_t)m->tok_lens[id];
+    return 1;
+}
 void niyah_gguf_runner_close(NiyahGGUFRunner *m) {
     if (!m) return;
+    if (m->tok_strs) {
+        for (uint32_t ti = 0u; ti < m->tok_count; ++ti) free((void *)m->tok_strs[ti]);
+        free((void *)m->tok_strs);
+    }
+    free(m->tok_lens);
     free(m->_pool);
     niyah_gguf_map_close(&m->file);
     free(m);
