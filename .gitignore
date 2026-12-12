@@ -32,3 +32,13 @@ retrieval/lowlevel/.dalw-cli-link
 
 # LibNiyah_Edge (proprietary) lives in a separate private repository.
 /sdk/edge/
+# Proprietary SDK lives in the private niyah-edge repo; never commit it here
+/sdk/edge/
+
+# secrets / generated - never commit
+cookies.txt
+native-platform-openapi.json
+*.ckpt
+*.safetensors
+*.gguf
+kaggle.json

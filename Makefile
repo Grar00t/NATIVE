@@ -186,3 +186,21 @@ check-pe64: build/pe64-run
 	$(CC) -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -static $(PE64_SRCS) tools/pe/test_pe64_exec.c -o build/test_pe64_exec
 	./build/test_pe64_arena
 	./build/test_pe64_exec
+# INT8 tile GEMM: scalar oracle, AVX2 verification path and AMX target must
+# match bit for bit. NEXUS_REQUIRE_AMX=1 fails when AMX is unavailable.
+.PHONY: verify-nexus
+check-host: verify-nexus
+verify-nexus: asm
+	$(MAKE) -C asm verify-nexus
+
+# Each mutant in asm/tests/nexus-mutants.sh must make its verifier fail under
+# GNU as and clang. Needs clang and a host with AVX2 and AMX.
+.PHONY: verify-nexus-mutants
+verify-nexus-mutants:
+	$(MAKE) -C asm verify-nexus-mutants
+
+# Rule T1: the nexus verifiers built with GNU as and with clang must be
+# identical files. Needs clang.
+.PHONY: verify-nexus-toolchains
+verify-nexus-toolchains:
+	$(MAKE) -C asm verify-nexus-toolchains

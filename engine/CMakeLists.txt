@@ -87,6 +87,9 @@ add_library(niyah STATIC
     src/niyah_math.c
     src/niyah_sha256.c
     src/niyah_tokenizer.c
+    src/tarab_core.c
+    src/harmonic_gemm.c
+    src/niyah_tarab.c
     src/niyah_dataset.c
     src/niyah_dataset_shard.c
     src/niyah_transformer.c
@@ -655,6 +658,12 @@ if(NIYAH_BUILD_TESTS)
     add_executable(niyah_tokenizer_test tests/test_tokenizer.c)
     target_link_libraries(niyah_tokenizer_test PRIVATE niyah)
 
+    add_executable(niyah_tarab_test tests/test_niyah_tarab.c)
+    target_link_libraries(niyah_tarab_test PRIVATE niyah)
+
+    add_executable(niyah_tarab_harmonic_test tests/test_niyah_tarab_harmonic.c)
+    target_link_libraries(niyah_tarab_harmonic_test PRIVATE niyah)
+
     add_executable(niyah_dataset_test tests/test_dataset.c)
     target_link_libraries(niyah_dataset_test PRIVATE niyah)
 
@@ -772,6 +781,8 @@ if(NIYAH_BUILD_TESTS)
     add_test(NAME niyah_checkpoint_test COMMAND niyah_checkpoint_test)
     add_test(NAME niyah_checkpoint_model_only_test COMMAND niyah_checkpoint_model_only_test)
     add_test(NAME niyah_segment_embeddings_test COMMAND niyah_segment_embeddings_test)
+    add_test(NAME niyah_tarab_test COMMAND niyah_tarab_test)
+    add_test(NAME niyah_tarab_harmonic_test COMMAND niyah_tarab_harmonic_test)
 
     set(_NIYAH_TRAIN_TOK "${CMAKE_CURRENT_BINARY_DIR}/niyah_train_fixture.tok")
     set(_NIYAH_TRAIN_SHARD "${CMAKE_CURRENT_BINARY_DIR}/niyah_train_fixture.srd")

@@ -28,7 +28,7 @@ fail() {
 
 # Every text file is scanned except documentation, licence texts, this check and
 # its list and test, version control data, run records and build output.
-find . \( -path ./.git -o -path ./autopilot -o -path ./build -o -path ./hadeed/build \
+find . \( -path ./.git -o -path '*/.git' -o -path ./autopilot -o -path ./build -o -path ./hadeed/build \
         -o -path ./model/build -o -path './retrieval/ui/*/bin' \
         -o -path './retrieval/ui/*/obj' -o -path ./docs/images \) -prune -o \
     \( -type f -o -type l \) \

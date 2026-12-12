@@ -1,6 +1,8 @@
 .file "tile_kernels.s"
 .intel_syntax noprefix
 # Native kernel interface: Linux x86-64, no libc. CPUID before any AVX/AMX.
+# Local change: .balign 64 at the start of .text, so GNU as and LLVM give
+# .text the same alignment (rule T1, docs/specs/nexus-phase1-attention.md).
 .section .bss
 .balign 64
 .global nx_cpu_record
@@ -17,6 +19,7 @@ nx_tilecfg:
 .byte 16,16,16
 .zero 13
 .section .text
+.balign 64
 .global nx_detect,nx_gemm_scalar,nx_gemm_avx2,nx_gemm_avx512,nx_amx_enable,nx_gemm_amx_i8
 # Returns bit0 AVX2+FMA+OS, bit1 AVX512F+FMA+OS, bit2 AMX-TILE+INT8+XCR0.
 # bit2 does NOT mean Linux process permission has been granted.
