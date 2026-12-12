@@ -30,6 +30,8 @@ retrieval/ui/**/bin/
 retrieval/ui/**/obj/
 retrieval/lowlevel/.dalw-cli-link
 
+# LibNiyah_Edge (proprietary) lives in a separate private repository.
+/sdk/edge/
 # Proprietary SDK lives in the private niyah-edge repo; never commit it here
 /sdk/edge/
 

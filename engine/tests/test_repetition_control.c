@@ -86,7 +86,7 @@ static int disabled_exact_generation(void) {
     CHECK(memcmp(old,output,oldr.generated_tokens*sizeof(uint32_t))==0); return 0;
 }
 static int disabled_rng_state(void) {
-    NiyahSampler a,b; NiyahSamplerConfig sc={0.7f,998877U}; float scratch[4]={77,77,77,77}; uint32_t history[]={0,1,0};
+    NiyahSampler a,b; NiyahSamplerConfig sc={0.7f,998877U,0U}; float scratch[4]={77,77,77,77}; uint32_t history[]={0,1,0};
     CHECK(niyah_sampler_init(&a,&sc)==NIYAH_OK); CHECK(niyah_sampler_init(&b,&sc)==NIYAH_OK);
     for(size_t i=0;i<1000U;i++) { uint32_t ta=99,tb=98;
         CHECK(niyah_sampler_sample(&a,raw,4U,&ta)==NIYAH_OK);
@@ -96,20 +96,20 @@ static int disabled_rng_state(void) {
     CHECK(scratch[0]==77.0f && scratch[3]==77.0f); return 0;
 }
 static int signs_unique_history_and_logits(void) {
-    float values[]={8,-2,0,3}; float scratch[4]; const uint32_t history[]={0,0,1,1,2}; NiyahSampler s; NiyahSamplerConfig sc={0,1}; uint32_t t;
+    float values[]={8,-2,0,3}; float scratch[4]; const uint32_t history[]={0,0,1,1,2}; NiyahSampler s; NiyahSamplerConfig sc={0,1,0U}; uint32_t t;
     CHECK(niyah_sampler_init(&s,&sc)==NIYAH_OK);
     CHECK(niyah_sampler_sample_with_history(&s,values,4U,history,5U,2.0f,scratch,4U,&t)==NIYAH_OK);
     CHECK(scratch[0]==4.0f && scratch[1]==-4.0f && scratch[2]==0.0f && scratch[3]==3.0f);
     CHECK(values[0]==8.0f && values[1]==-2.0f); CHECK(t==0U); return 0;
 }
 static int scratch_overlap_rejected(void) {
-    NiyahSampler s; NiyahSamplerConfig sc={1,4}; uint32_t t=77,h=0; float a[8]={3,2,1,0}; uint64_t before;
+    NiyahSampler s; NiyahSamplerConfig sc={1,4,0U}; uint32_t t=77,h=0; float a[8]={3,2,1,0}; uint64_t before;
     CHECK(niyah_sampler_init(&s,&sc)==NIYAH_OK); before=s.state;
     CHECK(niyah_sampler_sample_with_history(&s,a,4U,&h,1U,2.0f,a+1U,4U,&t)==NIYAH_ERR_INVALID_ARGUMENT);
     CHECK(s.state==before && t==77U); return 0;
 }
 static int sampling_overflow_no_rng(void) {
-    NiyahSampler s; NiyahSamplerConfig sc={1,4}; uint32_t t=77,h=0; float a[2]={-FLT_MAX,0},scratch[2];
+    NiyahSampler s; NiyahSamplerConfig sc={1,4,0U}; uint32_t t=77,h=0; float a[2]={-FLT_MAX,0},scratch[2];
     CHECK(niyah_sampler_init(&s,&sc)==NIYAH_OK);
     CHECK(niyah_sampler_sample_with_history(&s,a,2U,&h,1U,FLT_MAX,scratch,2U,&t)==NIYAH_ERR_INVALID_CONFIG);
     CHECK(s.state==4U && t==77U); return 0;

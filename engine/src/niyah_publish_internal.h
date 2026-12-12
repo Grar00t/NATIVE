@@ -13,6 +13,10 @@ NiyahStatus niyah_publish_commit(NiyahPublication *stage, const char *destinatio
 NiyahStatus niyah_publish_cleanup(NiyahPublication *stage);
 /* 0 absent, 1 present, -1 access/error. Never used to authorize a write. */
 int niyah_publish_path_state(const char *path);
+/* Compare absent output destinations by existing parent-directory identity
+ * and filename (case-insensitive on Windows). 1 alias, 0 distinct, -1 error.
+ * Advisory only: exclusive publication remains authoritative under races. */
+int niyah_publish_paths_alias(const char *left, const char *right);
 /* Native path contract: UTF-8 on Windows; filesystem bytes on POSIX. */
 FILE *niyah_file_open(const char *path, const char *mode);
 FILE *niyah_atomic_open(const char *destination, NiyahPublication *stage);
