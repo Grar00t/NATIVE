@@ -213,7 +213,7 @@ def selftest():
         ('<tool_call>{"op":"arena","args":[1024,50]}</tool_call>', "ARENA_LEN"),
         ('<tool_call>{"op":"arena","args":[200,16,1024,16]}</tool_call>', "ARENA_ALIGN"),
         ('<tool_call>{"op":"arena","args":[777,33,4,1024]}</tool_call>', 780),
-        ('<tool_call>{"op":"addmul","args":[5,3,4]}</tool_call>', 17),
+        ('<tool_call>{"op":"addmul","args":[3,4,5]}</tool_call>', 17),
         ('<tool_call>{"op":"bits","args":[317,39914,5]}</tool_call>', 9472),
         ('<tool_call>{"op":"bits","args":[36265,47233,0]}</tool_call>', 34945),
         ('<tool_call>{"op":"none","args":[]}</tool_call>', "NO_TOOL"),
