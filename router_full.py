@@ -177,6 +177,49 @@ def dispatch(call):
         return {"op": op, "result": out}
     return {"error": "UNKNOWN_OP"}
 
+DALW_CLI = f"{NATIVE}/retrieval/lowlevel/dalw-cli"
+DALW_SHARD = f"{NATIVE}/build/manual.dalw"
+
+def dalw_retrieve(query, k=3, shard_path=DALW_SHARD):
+    import hashlib
+    if not os.path.isfile(DALW_CLI) or not os.path.isfile(shard_path):
+        return {"verified": False, "reason": "DALW_UNAVAILABLE", "hits": []}
+    v = subprocess.run([DALW_CLI, "verify", shard_path], capture_output=True, text=True)
+    if v.returncode != 0 or "verified=1" not in v.stdout:
+        return {"verified": False, "reason": "DALW_VERIFY_FAILED", "hits": []}
+    s = subprocess.run([DALW_CLI, "search-any", shard_path, str(k), query], capture_output=True, text=True)
+    if s.returncode != 0:
+        return {"verified": False, "reason": "DALW_SEARCH_FAILED", "hits": []}
+    hits = []
+    for line in s.stdout.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        rec = json.loads(line)
+        warc = rec.get("warc") or {}
+        src_rel = warc.get("file") or rec.get("url")
+        src_abs = os.path.join(NATIVE, src_rel) if src_rel else ""
+        excerpt = ""
+        file_verified = False
+        if src_abs and os.path.isfile(src_abs):
+            raw_bytes = open(src_abs, "rb").read()
+            actual_sha = hashlib.sha256(raw_bytes).hexdigest()
+            if actual_sha == rec.get("digest"):
+                file_verified = True
+                off = int(warc.get("offset", 0))
+                ln = int(warc.get("length", len(raw_bytes)))
+                excerpt = raw_bytes[off:off + ln].decode("utf-8", errors="replace")[:400]
+        if file_verified:
+            hits.append({
+                "receipt_id": rec.get("id"),
+                "title": rec.get("title"),
+                "source": src_rel,
+                "score": rec.get("score"),
+                "sha256": rec.get("digest"),
+                "excerpt": excerpt,
+            })
+    return {"verified": True, "hits": hits}
+
 def route(text, has_source_chunks=False):
     call = parse_tool_call(text)
     if call is not None:
@@ -203,7 +246,13 @@ def router(prompt):
     if call is None:
         print("no tool_call")
         return None
-    return dispatch(call)
+    res = dispatch(call)
+    if res.get("op") == "none":
+        rag = dalw_retrieve(prompt, k=2)
+        if not rag.get("verified") or not rag.get("hits"):
+            return {"op": "none", "status": "UNVERIFIED_IN_SOURCE_CHUNKS", "reason": rag.get("reason", "NO_MATCHING_CHUNKS")}
+        return {"op": "retrieve", "verified": True, "hits": rag["hits"]}
+    return res
 
 def selftest():
     cases = [
@@ -229,7 +278,18 @@ def selftest():
         if status == "PASS":
             ok += 1
         print(f"{status} IN={text} GOT={got} EXP={exp}")
-    print(f"SELFTEST {ok}/{len(cases)}")
+    # بناء الفهرس تلقائيًا إذا لم يكن موجودًا لضمان عمل selftest على بيئة نظيفة
+    if os.path.isfile(DALW_CLI) and not os.path.isfile(DALW_SHARD):
+        os.makedirs(os.path.dirname(DALW_SHARD), exist_ok=True)
+        subprocess.run(["sh", f"{NATIVE}/retrieval/index-docs.sh", DALW_SHARD], check=True, cwd=NATIVE)
+    rag_hit = dalw_retrieve("checkpoint", k=1)
+    rag_miss = dalw_retrieve("xyznonexistenttoken998877", k=1)
+    dalw_ok = rag_hit.get("verified") and len(rag_hit.get("hits", [])) == 1 and rag_miss.get("verified") and len(rag_miss.get("hits", [])) == 0
+    print(f"{'PASS' if dalw_ok else 'FAIL'} IN=dalw_retrieve(checkpoint vs miss) HIT={len(rag_hit.get('hits', []))} MISS={len(rag_miss.get('hits', []))}")
+    total_cases = len(cases) + 1
+    if dalw_ok:
+        ok += 1
+    print(f"SELFTEST {ok}/{total_cases}")
 
 if __name__ == "__main__":
     import argparse
