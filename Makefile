@@ -135,6 +135,7 @@ check-host: check-agents
 check-components: check-pe
 check-pe:
 	$(MAKE) -C tools/pe test
+	$(MAKE) -C tools/router test
 
 .PHONY: check-ribat check-al-kimiyya
 check-components: check-ribat check-al-kimiyya
