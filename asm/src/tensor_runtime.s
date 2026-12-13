@@ -28,7 +28,7 @@ requested: .skip 4
 features_only: .skip 4
 .section .text
 .global _start,nx_pack_b,nx_i8_scalar,nx_i8_avx2,nx_i8_avx512
-.extern nx_plan,nx_colors,nx_inputs,nx_slots,nx_outputs,nx_packbuf
+.extern nx_run_g4_all_plans,nx_plan,nx_colors,nx_inputs,nx_slots,nx_outputs,nx_packbuf
 .extern nx_vector_program,nx_amx_program,nx_cpu
 .extern nx_detect_int8,nx_amx_permission,nx_policy
 _start:
@@ -140,6 +140,9 @@ selected:
  cmp rax,-4
  je .read_extra
  test rax,rax
+ jnz input_error
+ call nx_run_g4_all_plans
+ test eax,eax
  jnz input_error
  cmp qword ptr [rip+nx_cpu+48],3
  jne .run_vector

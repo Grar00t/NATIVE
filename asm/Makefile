@@ -159,3 +159,35 @@ test-training: $(QKV_BUILD)/check
 	  timeout "$(TRAINING_TIMEOUT)" ./trainer > weights; \
 	  "$(abspath $(QKV_BUILD)/check)" --trained weights; \
 	  head -c -38464 weights
+.PHONY: test-g4-plan test-g4-vision test-g4-all g4-tensor-link tarab-test
+
+test-g4-plan: $(BIN)/test_g4_plan
+	$(BIN)/test_g4_plan
+
+$(BIN)/test_g4_plan: src/ge.p.s tests/test_g4_plan.s g4_text_plan_60x32.bin | $(BIN)
+	$(CC) $(NATIVE_FLAGS) -o $@ src/ge.p.s tests/test_g4_plan.s
+
+test-g4-vision: $(BIN)/test_g4_vision
+	$(BIN)/test_g4_vision
+
+$(BIN)/test_g4_vision: src/ge.v.s tests/test_g4_vision.s g4_vision_plan_27x32.bin | $(BIN)
+	$(CC) $(NATIVE_FLAGS) -o $@ src/ge.v.s tests/test_g4_vision.s
+
+test-g4-all: $(BIN)/test_g4_all
+	$(BIN)/test_g4_all
+
+$(BIN)/test_g4_all: src/ge.p.s src/ge.v.s src/g4_dual_plan_runner.s tests/test_g4_all.s g4_text_plan_60x32.bin g4_vision_plan_27x32.bin | $(BIN)
+	$(CC) $(NATIVE_FLAGS) -o $@ src/ge.p.s src/ge.v.s src/g4_dual_plan_runner.s tests/test_g4_all.s
+
+g4-tensor-link: $(BIN)/g4_tensor_runtime.o
+
+$(BIN)/g4_tensor_runtime.o: src/tensor_runtime.s src/ge.p.s src/ge.v.s src/g4_dual_plan_runner.s g4_text_plan_60x32.bin g4_vision_plan_27x32.bin | $(BIN)
+	$(CC) -c -o $(BIN)/tensor_runtime.g4.o src/tensor_runtime.s
+	$(CC) -c -o $(BIN)/ge.p.o src/ge.p.s
+	$(CC) -c -o $(BIN)/ge.v.o src/ge.v.s
+	$(CC) -c -o $(BIN)/g4_dual_plan_runner.o src/g4_dual_plan_runner.s
+	ld -r -o $@ $(BIN)/tensor_runtime.g4.o $(BIN)/ge.p.o $(BIN)/ge.v.o $(BIN)/g4_dual_plan_runner.o
+
+tarab-test: ../engine/src/tarab_core.c ../engine/src/niyah_tarab.c ../engine/tests/test_niyah_tarab.c | $(BIN)
+	$(CC) -O2 -std=c11 -Wall -Wextra -I../engine/src -o $(BIN)/test_niyah_tarab ../engine/src/tarab_core.c ../engine/src/niyah_tarab.c ../engine/tests/test_niyah_tarab.c -lm
+	$(BIN)/test_niyah_tarab
