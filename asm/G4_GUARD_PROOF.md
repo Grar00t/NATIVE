@@ -1,72 +1,58 @@
-G4 guard proof
+# G4 guard proof
+
 branch: feat/g4-guard-check
-git status:
- M asm/Makefile
- M asm/src/tensor_runtime.s
-?? asm/G4_GUARD_PROOF.md
-?? asm/equs/
-?? asm/g4_full_run_check.s
-?? asm/g4_pread_slice.s
-?? asm/g4_text_plan_60x32.bin
-?? asm/g4_vision_plan_27x32.bin
-?? asm/g4_weight_hook.s
-?? asm/src/g4_dual_plan_runner.s
-?? asm/src/ge.p.s
-?? asm/src/ge.v.s
-?? asm/tests/test_g4_all.s
-?? asm/tests/test_g4_plan.s
-?? asm/tests/test_g4_vision.s
-?? asm/weights
+commits: 81c0e1b guard fix, a8022ed plans and tests
 
-files:
--rw-r--r-- 1 root root 4٫0K Dec 14 00:44 /home/user/Projects/NATIVE/asm/g4_full_run_check.s
--rw-r--r-- 1 root root 1٫4K Dec 13 23:42 /home/user/Projects/NATIVE/asm/g4_pread_slice.s
--rw-r--r-- 1 root root  323K Dec 14 00:45 /home/user/Projects/NATIVE/asm/g4_weight_hook.s
-
-/home/user/Projects/NATIVE/asm/equs/:
-total 112K
--rw-r--r-- 1 root root 16K Dec 14 00:45 multi_shard_text_equs.s
--rw-r--r-- 1 root root 959 Dec 14 00:45 other_tensors_equs.s
--rw-r--r-- 1 root root 69K Dec 14 00:45 text_1d_norms_equs.s
--rw-r--r-- 1 root root 18K Dec 14 00:45 vision_1d_equs.s
--rw-r--r-- 1 root root 0 Dec 13 23:29 /home/user/Projects/NATIVE/asm/weights
-
-sha256:
-5a67ab6b3d0b3603b2676d71abc3264fc6cea44e1bbca5aafa6b550dddc34e18  /home/user/Projects/NATIVE/asm/g4_weight_hook.s
-71e4ce073c95f4130305ea5795b9a0e0b063a43b973913b9c7c35f999a5569be  /home/user/Projects/NATIVE/asm/g4_full_run_check.s
-2ca1f9953f35056604640077260476dc9f4f0d85d7c1e30364218ee210478e46  /home/user/Projects/NATIVE/asm/equs/multi_shard_text_equs.s
-573e0083564f247d00c0a7fd5f7fe77a07c308c784cb885081ce52e0b79209d6  /home/user/Projects/NATIVE/asm/equs/other_tensors_equs.s
-6b04f3b32f0795a7e58e1de0e723959aa03c5416e6abfe4c2edb95fae730a003  /home/user/Projects/NATIVE/asm/equs/text_1d_norms_equs.s
-67e686e1ac17c2b8f681f8a8fd7d2466a47c3e8e8c8c50ccb0a4ee722ce75fd5  /home/user/Projects/NATIVE/asm/equs/vision_1d_equs.s
-
-includes:
-4:.include "equs/vision_1d_equs.s"
-5:.include "equs/text_1d_norms_equs.s"
-6:.include "equs/other_tensors_equs.s"
-9:.include "equs/multi_shard_text_equs.s"
-
-index v0/v26/norm (no shard paths):
-model.vision_tower.encoder.layers.0.input_layernorm.weight size 2304 file_off [48645687596, 48645689900]
-model.vision_tower.encoder.layers.26.self_attn.q_norm.weight size 144 shape [72] file_off [49447890716, 49447890860]
-model.language_model.norm.weight size 10752 file_off [48645676844, 48645687596]
-
-shard first_u16 at FILE_OFF 48645687596:
-FILE_OFF 48645687596 first_u16 0xbbc8 bytes 2304
-
-rebuild from repo copy:
-cc g4_weight_hook exit: 0
--rw-r--r-- 1 root root 245K Dec 14 00:48 /tmp/g4_weight_hook.repo.o
-ld -r exit: 0
-link exit: 0
-baseline exit: 0
-
-recorded mutations (verified earlier in session, same source):
+## guard
+baseline: exit 0
 mut_chunks 220->221: exit 32
 mut_v0 0xbbc8->0xbbc9: exit 20
 
-notes:
-shard paths are local to this machine, edit .asciz in g4_weight_hook.s before build on another machine
+## vision v0
+vision v0 input_layernorm: first_u16 0xbbc8 bytes 2304 FILE_OFF 48645687596
+
+## 6 vision input_layernorm first_u16, layers 0..5, live from shard
+vision v0 input_layernorm: first_u16 0xbbc8 bytes 2304 FILE_OFF 48645687596
+vision v1 input_layernorm: first_u16 0x4041 bytes 2304 FILE_OFF 48686063180
+vision v2 input_layernorm: first_u16 0x4072 bytes 2304 FILE_OFF 49130194604
+vision v3 input_layernorm: first_u16 0x402f bytes 2304 FILE_OFF 49453199276
+vision v4 input_layernorm: first_u16 0x3f31 bytes 2304 FILE_OFF 49493574860
+vision v5 input_layernorm: first_u16 0x3fda bytes 2304 FILE_OFF 49533950444
+
+## vision v26 and norm
+vision v26 q_norm: bytes 144 shape [72] FILE_OFF 49447890716
+language_model norm: bytes 10752 FILE_OFF 48645676844
+
+## plans and tests
 g4_text_plan: 60 entries, 60*32=1920 bytes, required .incbin input
 g4_vision_plan: 27 entries, 27*32=864 bytes, required .incbin input
 test_g4_all expects 87 visits = 60 + 27
 test-g4-plan exit 0, test-g4-vision exit 0, test-g4-all exit 0
+rebuild from repo copy: cc 0, ld -r 0, link 0, baseline 0
+
+## files, sha256, relative paths only
+5a67ab6b3d0b3603b2676d71abc3264fc6cea44e1bbca5aafa6b550dddc34e18  asm/g4_weight_hook.s
+71e4ce073c95f4130305ea5795b9a0e0b063a43b973913b9c7c35f999a5569be  asm/g4_full_run_check.s
+202a01bd03c6434cc70b170ae234a60c04be2dd3f76ee8c1dba53c5e241eae5a  asm/g4_pread_slice.s
+67e686e1ac17c2b8f681f8a8fd7d2466a47c3e8e8c8c50ccb0a4ee722ce75fd5  asm/equs/vision_1d_equs.s
+6b04f3b32f0795a7e58e1de0e723959aa03c5416e6abfe4c2edb95fae730a003  asm/equs/text_1d_norms_equs.s
+573e0083564f247d00c0a7fd5f7fe77a07c308c784cb885081ce52e0b79209d6  asm/equs/other_tensors_equs.s
+2ca1f9953f35056604640077260476dc9f4f0d85d7c1e30364218ee210478e46  asm/equs/multi_shard_text_equs.s
+3f280aabf4959b09b2e13a5a9ed105bbf0b7550fe8b2170d49e83cf6463ed4c9  asm/src/g4_dual_plan_runner.s
+893b8a51ee4d01dc86cbef0e3544c726307d98428f0ffe5768bfdfe2220424de  asm/src/ge.p.s
+ced8c1eafd9ebcf424a916086275a004e5473de32a4b237cd9b145a2f2674e49  asm/src/ge.v.s
+9a25e1e268952bc50a4530ca34f018e65fbe8b89eb0e449f3648367eab066ecb  asm/tests/test_g4_all.s
+bc61f2045c719acad24a14c9d66209ba74c6752b082e8c51ab617e5b14c605a4  asm/tests/test_g4_plan.s
+414c443c8b222c94a5cf5d577052bf96ecb8247bd5c456b9da7b1e1bec40017a  asm/tests/test_g4_vision.s
+621b2ab324a4f002d13b7f05d8a5d5a4c73588e15d3dd8e7e04688cfa6b54f46  asm/g4_text_plan_60x32.bin
+ffb51ce715f580f8bc967c94349a260d878eaa198d61679a80894d9291af8f2a  asm/g4_vision_plan_27x32.bin
+6d69c1ea13f9f459958e15795a6d8e999537ac76f415cca2e1bd6c1313df47e4  asm/Makefile
+169ecc50ad75e10e9119b3e9fdeaba5f65d631e1665c4286eef59c66871fa645  asm/src/tensor_runtime.s
+
+## includes
+g4_weight_hook.s: equs/vision_1d_equs.s, equs/text_1d_norms_equs.s, equs/other_tensors_equs.s, equs/multi_shard_text_equs.s
+
+## notes
+shard paths are local to this machine, edit .asciz in g4_weight_hook.s before build on another machine
+bins are required .incbin inputs, not generated artifacts
+asm/weights is 0 bytes, deleted, ignored
