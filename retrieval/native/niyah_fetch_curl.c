@@ -1,9 +1,17 @@
 #define _POSIX_C_SOURCE 200809L
 #include "niyah_web.h"
+#include "../search/niyah_url.h"
+
+#include <arpa/inet.h>
 #include <curl/curl.h>
+#include <netinet/in.h>
+#include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 typedef struct {
     char *buf;
@@ -12,6 +20,79 @@ typedef struct {
     size_t max_bytes;
     int truncated;
 } MemSink;
+
+static bool host_ipv4_is_public(uint32_t a) {
+    const unsigned o1 = (a >> 24) & 255u;
+    const unsigned o2 = (a >> 16) & 255u;
+    const unsigned o3 = (a >> 8) & 255u;
+    if (o1 == 0u || o1 == 10u || o1 == 127u) return false;
+    if (o1 == 100u && o2 >= 64u && o2 <= 127u) return false;
+    if (o1 == 169u && o2 == 254u) return false;
+    if (o1 == 172u && o2 >= 16u && o2 <= 31u) return false;
+    if (o1 == 192u && o2 == 168u) return false;
+    if (o1 == 192u && o2 == 0u && (o3 == 0u || o3 == 2u)) return false;
+    if (o1 == 192u && o2 == 88u && o3 == 99u) return false;
+    if (o1 == 198u && o2 == 51u && o3 == 100u) return false;
+    if (o1 == 203u && o2 == 0u && o3 == 113u) return false;
+    if (o1 == 198u && (o2 == 18u || o2 == 19u)) return false;
+    if (o1 >= 224u) return false;
+    return true;
+}
+
+static uint32_t read_u32_be(const uint8_t *b, size_t at) {
+    return ((uint32_t)b[at] << 24) |
+           ((uint32_t)b[at + 1] << 16) |
+           ((uint32_t)b[at + 2] << 8) |
+           (uint32_t)b[at + 3];
+}
+
+static bool host_ipv6_is_public(const uint8_t *b) {
+    static const uint8_t mapped[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
+    if (memcmp(b, mapped, 12) == 0) return host_ipv4_is_public(read_u32_be(b, 12));
+    static const uint8_t nat64[12] = {0, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0};
+    if (memcmp(b, nat64, 12) == 0) return host_ipv4_is_public(read_u32_be(b, 12));
+    if ((b[0] & 0xe0u) != 0x20u) return false;
+    if (b[0] == 0x20u && b[1] == 0x02u) return host_ipv4_is_public(read_u32_be(b, 2));
+    if (b[0] == 0x20u && b[1] == 0x01u) {
+        if ((b[2] & 0xfeu) == 0u) return false;
+        if (b[2] == 0x0du && b[3] == 0xb8u) return false;
+    }
+    if (b[0] == 0x3fu && b[1] == 0xffu && (b[2] & 0xf0u) == 0u) return false;
+    return true;
+}
+
+static bool sockaddr_is_public(const struct sockaddr *sa) {
+    if (!sa) return false;
+    if (sa->sa_family == AF_INET) {
+        const struct sockaddr_in *in4 = (const struct sockaddr_in *)sa;
+        return host_ipv4_is_public(ntohl(in4->sin_addr.s_addr));
+    }
+    if (sa->sa_family == AF_INET6) {
+        const struct sockaddr_in6 *in6 = (const struct sockaddr_in6 *)sa;
+        return host_ipv6_is_public(in6->sin6_addr.s6_addr);
+    }
+    return false;
+}
+
+static curl_socket_t ssrf_opensocket_cb(void *clientp,
+                                      curlsocktype purpose,
+                                      struct curl_sockaddr *address) {
+    (void)clientp;
+    (void)purpose;
+    if (!address || !sockaddr_is_public(&address->addr)) {
+        return CURL_SOCKET_BAD;
+    }
+    int fd = socket(address->family, address->socktype, address->protocol);
+    if (fd < 0) return CURL_SOCKET_BAD;
+    return (curl_socket_t)fd;
+}
+
+char *niyah_web_canonicalize_url(const char *url) {
+    if (!url || !url[0]) return NULL;
+    char buf[4096];
+    if (!niyah_url_canonicalize(url, buf, sizeof(buf))) return NULL;
+    return strdup(buf);
+}
 
 static size_t write_cb(char *ptr, size_t size, size_t nmemb, void *userdata) {
     size_t total = size * nmemb;
@@ -66,6 +147,7 @@ int niyah_web_fetch(const char *url,
 
     curl_easy_setopt(curl, CURLOPT_URL, url);
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "NiyahCrawlerC/0.1");
+    curl_easy_setopt(curl, CURLOPT_OPENSOCKETFUNCTION, ssrf_opensocket_cb);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_cb);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &sink);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, timeout_ms);

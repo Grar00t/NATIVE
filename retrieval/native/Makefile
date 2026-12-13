@@ -50,6 +50,9 @@ test_niyah_telemetry: $(TELEMETRY_OBJS) niyah_telemetry_test.o
 test_niyah_storage: $(STORAGE_OBJS) niyah_storage_test.o
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $^ $(LDLIBS)
 
+test_niyah_web: niyah_fetch_curl.c ../search/niyah_url.c test_niyah_web.c niyah_web.h ../search/niyah_url.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) -I../search -o $@ niyah_fetch_curl.c ../search/niyah_url.c test_niyah_web.c -lcurl $(LDLIBS)
+
 test: all
 	./test_niyah_core
 	./test_niyah_graph
@@ -59,13 +62,14 @@ test: all
 	./test_niyah_runtime
 	./test_niyah_telemetry
 	./test_niyah_storage
+	./test_niyah_web
 
 asan: CFLAGS += -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer
 asan: LDLIBS += -fsanitize=address,undefined
 asan: clean test
 
 clean:
-	rm -f *.o $(TEST_BINS) niyah-telemetry-test.jsonl niyah-storage-test.tmp
+	rm -f *.o $(TEST_BINS) test_niyah_web niyah-telemetry-test.jsonl niyah-storage-test.tmp
 
 # Each object depends on every header here, so a changed struct rebuilds its users.
 %.o: %.c $(wildcard *.h)

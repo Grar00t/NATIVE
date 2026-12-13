@@ -76,6 +76,22 @@ foreach(target IN LISTS NIYAH_TESTS)
     add_test(NAME ${target} COMMAND ${target})
 endforeach()
 
+find_package(CURL QUIET)
+if (CURL_FOUND)
+    add_executable(test_niyah_web
+        niyah_fetch_curl.c
+        ../search/niyah_url.c
+        test_niyah_web.c
+    )
+    target_include_directories(test_niyah_web PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../search)
+    target_compile_options(test_niyah_web PRIVATE ${NIYAH_WARNINGS})
+    if (NOT MSVC)
+        target_compile_definitions(test_niyah_web PRIVATE _POSIX_C_SOURCE=200809L)
+    endif()
+    target_link_libraries(test_niyah_web PRIVATE CURL::libcurl)
+    add_test(NAME test_niyah_web COMMAND test_niyah_web)
+endif()
+
 if (NOT MSVC)
     target_link_libraries(test_niyah_core PRIVATE m)
     target_link_libraries(test_niyah_document PRIVATE m)
