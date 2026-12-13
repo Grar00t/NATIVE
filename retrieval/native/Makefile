@@ -24,7 +24,7 @@ TEST_BINS = \
 
 .PHONY: all test clean asan
 
-all: $(TEST_BINS)
+all: $(TEST_BINS) test_niyah_web
 
 test_niyah_core: $(CORE_OBJS) test_niyah_core.o
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $^ $(LDLIBS)
