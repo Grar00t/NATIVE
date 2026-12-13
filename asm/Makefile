@@ -176,8 +176,8 @@ $(BIN)/test_g4_vision: src/ge.v.s tests/test_g4_vision.s g4_vision_plan_27x32.bi
 test-g4-all: $(BIN)/test_g4_all
 	$(BIN)/test_g4_all
 
-$(BIN)/test_g4_all: src/ge.p.s src/ge.v.s src/g4_dual_plan_runner.s tests/test_g4_all.s g4_text_plan_60x32.bin g4_vision_plan_27x32.bin | $(BIN)
-	$(CC) $(NATIVE_FLAGS) -o $@ src/ge.p.s src/ge.v.s src/g4_dual_plan_runner.s tests/test_g4_all.s
+$(BIN)/test_g4_all: src/ge.p.s src/ge.v.s src/g4_dual_plan_runner.s tests/test_g4_all.s g4_text_plan_60x32.bin g4_vision_plan_27x32.bin g4_pread_slice.s $(BIN)/g4_stage_nd_spans.o | $(BIN)
+	$(CC) $(NATIVE_FLAGS) -o $@ src/ge.p.s src/ge.v.s src/g4_dual_plan_runner.s tests/test_g4_all.s g4_pread_slice.s $(BIN)/g4_stage_nd_spans.o
 
 G4_SHARD_DIR ?= /home/user/Downloads
 G4_SHARD_PATHS_S := $(BIN)/g4_shard_paths.s
@@ -208,12 +208,18 @@ FORCE:
 
 g4-tensor-link: $(BIN)/g4_tensor_runtime.o
 
-$(BIN)/g4_tensor_runtime.o: src/tensor_runtime.s src/ge.p.s src/ge.v.s src/g4_dual_plan_runner.s g4_text_plan_60x32.bin g4_vision_plan_27x32.bin | $(BIN)
+$(BIN)/g4_stage_nd_spans.o: g4_stage_nd_spans.s | $(BIN)
+	$(CC) -c -o $@ g4_stage_nd_spans.s
+
+$(BIN)/g4_pread_slice.o: g4_pread_slice.s | $(BIN)
+	$(CC) -c -o $@ g4_pread_slice.s
+
+$(BIN)/g4_tensor_runtime.o: src/tensor_runtime.s src/ge.p.s src/ge.v.s src/g4_dual_plan_runner.s g4_text_plan_60x32.bin g4_vision_plan_27x32.bin $(BIN)/g4_pread_slice.o $(BIN)/g4_stage_nd_spans.o | $(BIN)
 	$(CC) -c -o $(BIN)/tensor_runtime.g4.o src/tensor_runtime.s
 	$(CC) -c -o $(BIN)/ge.p.o src/ge.p.s
 	$(CC) -c -o $(BIN)/ge.v.o src/ge.v.s
 	$(CC) -c -o $(BIN)/g4_dual_plan_runner.o src/g4_dual_plan_runner.s
-	ld -r -o $@ $(BIN)/tensor_runtime.g4.o $(BIN)/ge.p.o $(BIN)/ge.v.o $(BIN)/g4_dual_plan_runner.o
+	ld -r -o $@ $(BIN)/tensor_runtime.g4.o $(BIN)/ge.p.o $(BIN)/ge.v.o $(BIN)/g4_dual_plan_runner.o $(BIN)/g4_pread_slice.o $(BIN)/g4_stage_nd_spans.o
 
 tarab-test: ../engine/src/tarab_core.c ../engine/src/niyah_tarab.c ../engine/tests/test_niyah_tarab.c | $(BIN)
 	$(CC) -O2 -std=c11 -Wall -Wextra -I../engine/src -I../engine/include -o $(BIN)/test_niyah_tarab ../engine/src/tarab_core.c ../engine/src/niyah_tarab.c ../engine/tests/test_niyah_tarab.c -lm

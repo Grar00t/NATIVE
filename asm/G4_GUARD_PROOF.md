@@ -31,9 +31,10 @@ test-g4-plan exit 0, test-g4-vision exit 0, test-g4-all exit 0
 rebuild from repo copy: cc 0, ld -r 0, link 0, baseline 0
 
 ## files, sha256, relative paths only
-8d755053c4fd2ec4a3ac486e208dc538773bb0dc1e5cddb4b95768cc6d440b3c  asm/g4_weight_hook.s
+9b560844f36cb52be28b66f122463b565931e570813ae519dfcf4649aa8bd4d1  asm/g4_weight_hook.s
 71e4ce073c95f4130305ea5795b9a0e0b063a43b973913b9c7c35f999a5569be  asm/g4_full_run_check.s
 202a01bd03c6434cc70b170ae234a60c04be2dd3f76ee8c1dba53c5e241eae5a  asm/g4_pread_slice.s
+7ebb5d0c60d64776e0b7a78d4aebea63d20cbbbb42f1e9cca6f285501016d868  asm/g4_stage_nd_spans.s
 67e686e1ac17c2b8f681f8a8fd7d2466a47c3e8e8c8c50ccb0a4ee722ce75fd5  asm/equs/vision_1d_equs.s
 6b04f3b32f0795a7e58e1de0e723959aa03c5416e6abfe4c2edb95fae730a003  asm/equs/text_1d_norms_equs.s
 573e0083564f247d00c0a7fd5f7fe77a07c308c784cb885081ce52e0b79209d6  asm/equs/other_tensors_equs.s
@@ -46,7 +47,7 @@ bc61f2045c719acad24a14c9d66209ba74c6752b082e8c51ab617e5b14c605a4  asm/tests/test
 414c443c8b222c94a5cf5d577052bf96ecb8247bd5c456b9da7b1e1bec40017a  asm/tests/test_g4_vision.s
 621b2ab324a4f002d13b7f05d8a5d5a4c73588e15d3dd8e7e04688cfa6b54f46  asm/g4_text_plan_60x32.bin
 ffb51ce715f580f8bc967c94349a260d878eaa198d61679a80894d9291af8f2a  asm/g4_vision_plan_27x32.bin
-40a44e60200cf8adb42465af459de8f8d67ba72b56c79afb7828b581213a5894  asm/Makefile
+f9e73a70d671a90702a377198dcbeb20c32d98b2ee8ef17e355d37c098286d3b  asm/Makefile
 169ecc50ad75e10e9119b3e9fdeaba5f65d631e1665c4286eef59c66871fa645  asm/src/tensor_runtime.s
 
 ## includes
