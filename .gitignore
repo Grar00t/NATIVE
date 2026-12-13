@@ -42,3 +42,5 @@ native-platform-openapi.json
 *.safetensors
 *.gguf
 kaggle.json
+
+asm/weights

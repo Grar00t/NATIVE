@@ -66,3 +66,7 @@ mut_v0 0xbbc8->0xbbc9: exit 20
 
 notes:
 shard paths are local to this machine, edit .asciz in g4_weight_hook.s before build on another machine
+g4_text_plan: 60 entries, 60*32=1920 bytes, required .incbin input
+g4_vision_plan: 27 entries, 27*32=864 bytes, required .incbin input
+test_g4_all expects 87 visits = 60 + 27
+test-g4-plan exit 0, test-g4-vision exit 0, test-g4-all exit 0
