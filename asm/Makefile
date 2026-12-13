@@ -189,5 +189,5 @@ $(BIN)/g4_tensor_runtime.o: src/tensor_runtime.s src/ge.p.s src/ge.v.s src/g4_du
 	ld -r -o $@ $(BIN)/tensor_runtime.g4.o $(BIN)/ge.p.o $(BIN)/ge.v.o $(BIN)/g4_dual_plan_runner.o
 
 tarab-test: ../engine/src/tarab_core.c ../engine/src/niyah_tarab.c ../engine/tests/test_niyah_tarab.c | $(BIN)
-	$(CC) -O2 -std=c11 -Wall -Wextra -I../engine/src -o $(BIN)/test_niyah_tarab ../engine/src/tarab_core.c ../engine/src/niyah_tarab.c ../engine/tests/test_niyah_tarab.c -lm
+	$(CC) -O2 -std=c11 -Wall -Wextra -I../engine/src -I../engine/include -o $(BIN)/test_niyah_tarab ../engine/src/tarab_core.c ../engine/src/niyah_tarab.c ../engine/tests/test_niyah_tarab.c -lm
 	$(BIN)/test_niyah_tarab
