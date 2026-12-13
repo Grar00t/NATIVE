@@ -31,7 +31,7 @@ test-g4-plan exit 0, test-g4-vision exit 0, test-g4-all exit 0
 rebuild from repo copy: cc 0, ld -r 0, link 0, baseline 0
 
 ## files, sha256, relative paths only
-5a67ab6b3d0b3603b2676d71abc3264fc6cea44e1bbca5aafa6b550dddc34e18  asm/g4_weight_hook.s
+8d755053c4fd2ec4a3ac486e208dc538773bb0dc1e5cddb4b95768cc6d440b3c  asm/g4_weight_hook.s
 71e4ce073c95f4130305ea5795b9a0e0b063a43b973913b9c7c35f999a5569be  asm/g4_full_run_check.s
 202a01bd03c6434cc70b170ae234a60c04be2dd3f76ee8c1dba53c5e241eae5a  asm/g4_pread_slice.s
 67e686e1ac17c2b8f681f8a8fd7d2466a47c3e8e8c8c50ccb0a4ee722ce75fd5  asm/equs/vision_1d_equs.s
@@ -46,13 +46,13 @@ bc61f2045c719acad24a14c9d66209ba74c6752b082e8c51ab617e5b14c605a4  asm/tests/test
 414c443c8b222c94a5cf5d577052bf96ecb8247bd5c456b9da7b1e1bec40017a  asm/tests/test_g4_vision.s
 621b2ab324a4f002d13b7f05d8a5d5a4c73588e15d3dd8e7e04688cfa6b54f46  asm/g4_text_plan_60x32.bin
 ffb51ce715f580f8bc967c94349a260d878eaa198d61679a80894d9291af8f2a  asm/g4_vision_plan_27x32.bin
-23c498802b55a481e35c0e9319ad83f614a47cee0764954387291850816257d0  asm/Makefile
+40a44e60200cf8adb42465af459de8f8d67ba72b56c79afb7828b581213a5894  asm/Makefile
 169ecc50ad75e10e9119b3e9fdeaba5f65d631e1665c4286eef59c66871fa645  asm/src/tensor_runtime.s
 
 ## includes
 g4_weight_hook.s: equs/vision_1d_equs.s, equs/text_1d_norms_equs.s, equs/other_tensors_equs.s, equs/multi_shard_text_equs.s
 
 ## notes
-shard paths are local to this machine, edit .asciz in g4_weight_hook.s before build on another machine
+shard paths are generated into build/g4_shard_paths.s via G4_SHARD_DIR in asm/Makefile
 bins are required .incbin inputs, not generated artifacts
 asm/weights is 0 bytes, deleted, ignored

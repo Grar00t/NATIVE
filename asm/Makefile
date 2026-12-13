@@ -179,6 +179,33 @@ test-g4-all: $(BIN)/test_g4_all
 $(BIN)/test_g4_all: src/ge.p.s src/ge.v.s src/g4_dual_plan_runner.s tests/test_g4_all.s g4_text_plan_60x32.bin g4_vision_plan_27x32.bin | $(BIN)
 	$(CC) $(NATIVE_FLAGS) -o $@ src/ge.p.s src/ge.v.s src/g4_dual_plan_runner.s tests/test_g4_all.s
 
+G4_SHARD_DIR ?= /home/user/Downloads
+G4_SHARD_PATHS_S := $(BIN)/g4_shard_paths.s
+
+$(G4_SHARD_PATHS_S): FORCE | $(BIN)
+	@printf '%s\n' \
+		'.section .rodata' \
+		'.globl g4_v1d_shard_0_path' \
+		'g4_v1d_shard_0_path:' \
+		'    .asciz "$(G4_SHARD_DIR)/model-00001-of-00002.safetensors"' \
+		'.globl g4_tns_shard_0_path' \
+		'g4_tns_shard_0_path:' \
+		'    .asciz "$(G4_SHARD_DIR)/model-00001-of-00002.safetensors"' \
+		'.globl g4_tns_shard_1_path' \
+		'g4_tns_shard_1_path:' \
+		'    .asciz "$(G4_SHARD_DIR)/model-00002-of-00002.safetensors"' \
+		'.globl g4_shard1_path' \
+		'g4_shard1_path:' \
+		'    .asciz "$(G4_SHARD_DIR)/model-00001-of-00002.safetensors"' \
+		'.globl g4_shard2_path' \
+		'g4_shard2_path:' \
+		'    .asciz "$(G4_SHARD_DIR)/model-00002-of-00002.safetensors"' > $@.tmp
+	@if [ ! -f $@ ] || ! cmp -s $@.tmp $@; then mv $@.tmp $@; else rm -f $@.tmp; fi
+
+.PHONY: g4-shard-paths FORCE
+g4-shard-paths: $(G4_SHARD_PATHS_S)
+FORCE:
+
 g4-tensor-link: $(BIN)/g4_tensor_runtime.o
 
 $(BIN)/g4_tensor_runtime.o: src/tensor_runtime.s src/ge.p.s src/ge.v.s src/g4_dual_plan_runner.s g4_text_plan_60x32.bin g4_vision_plan_27x32.bin | $(BIN)

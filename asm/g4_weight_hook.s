@@ -27,23 +27,6 @@
 
 .section .rodata
 
-# === BEGIN V 1D RODATA ===
-g4_v1d_shard_0_path:
-        .asciz "/home/user/Downloads/model-00001-of-00002.safetensors"
-# === END V 1D RODATA ===
-
-# === BEGIN T NS RODATA ===
-g4_tns_shard_0_path:
-        .asciz "/home/user/Downloads/model-00001-of-00002.safetensors"
-g4_tns_shard_1_path:
-        .asciz "/home/user/Downloads/model-00002-of-00002.safetensors"
-# === END T NS RODATA ===
-
-g4_shard1_path:
-        .asciz "/home/user/Downloads/model-00001-of-00002.safetensors"
-g4_shard2_path:
-        .asciz "/home/user/Downloads/model-00002-of-00002.safetensors"
-
 .section .bss
 .balign 64
 .global g4_active_ln_buf, g4_active_scalar_buf, g4_active_k_norm_buf, g4_active_q_norm_buf, g4_active_v_ln_buf
