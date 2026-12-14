@@ -84,8 +84,8 @@ $(IR)/assignment: $(IR)/intervals $(BIN)/tile_allocator
 $(IR)/project.s: $(IR)/project.nir $(IR)/assignment
 	../lang/niyahc-tile --asm $^ > $@
 
-$(IR)/project: $(IR)/project.s src/tensor_runtime.s src/tensor_dispatch.s src/gemm_i8.s
-	$(CC) $(NATIVE_FLAGS) -o $@ $^
+$(IR)/project: $(IR)/project.s src/tensor_runtime.s src/tensor_dispatch.s src/gemm_i8.s src/ge.p.s src/ge.v.s src/g4_dual_plan_runner.s g4_text_plan_60x32.bin g4_vision_plan_27x32.bin
+	$(CC) $(NATIVE_FLAGS) -o $@ $(filter %.s,$^)
 
 clean:
 	rm -rf $(BIN)
