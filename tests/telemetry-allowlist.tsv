@@ -4,6 +4,7 @@
 # the digest. Review the new matches (--list), then update the line.
 Makefile	ident	eeff8c639b9ea1e0	Names the make target and scripts of this check.
 hadeed/desktop/components.lock.json	host	412d96e24dc430d6	Records the upstream and repository addresses of vendored files. Data only; no build step reads it to fetch.
+hadeed/desktop/rtc_test.c	host	caf73e57bf34f460	The expected clock text 09:42:07 has the shape of an IPv6 address. It is a time of day checked against the formatter; nothing is contacted.
 hadeed/desktop/third_party/sheenbidi/	host	78ebffe55af11128	Licence and specification addresses in comments of the vendored bidirectional text library.
 hadeed/kernel/fonts/font8x8_basic.h	host	924fcff3bc56a518	Source address of the public domain bitmap font, in its header comment.
 lang/tests/morph_whitespace_test.sh	host	7c468c4cc7619fea	Comment citing the Unicode property list that the test cases transcribe.
