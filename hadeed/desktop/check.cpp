@@ -225,7 +225,7 @@ class Desktop {
         fs::create_directories(artifacts);write_file(debug_path,{});
         auto cmd=split_command(std::getenv("QEMU")?std::getenv("QEMU"):"qemu-system-x86_64");
         std::string path;for(char c:image.string()){path+=c;if(c==',')path+=',';}
-        const std::vector<std::string> args={"-machine","pc,accel=tcg","-m","64M","-vga","std","-nic","none","-snapshot",
+        const std::vector<std::string> args={"-machine","pc,accel=tcg","-m","64M","-vga","std","-nic","none","-rtc","base=2026-12-15T09:42:00,clock=vm","-snapshot",
             "-drive","file="+path+",format=raw,if=ide,index=0,media=disk","-boot","c","-display","none","-serial","none","-monitor","none","-no-reboot",
             "-qmp","stdio","-debugcon","file:"+debug_path.string(),"-global","isa-debugcon.iobase=0xe9","-device","isa-debug-exit,iobase=0xf4,iosize=0x04"};
         cmd.insert(cmd.end(),args.begin(),args.end());std::vector<char*> argv;for(auto &s:cmd) argv.push_back(s.data());argv.push_back(nullptr);
@@ -266,7 +266,7 @@ public:
     }
     void run() {
         start();auto base=wait_frame("01-desktop",[](const Frame&f){return f.pixel(20,200)==Pixel{18,48,93}&&f.pixel(500,730)==Pixel{40,43,61};});
-        pass("FRAMEBUFFER_P6_1024X768_RGB");
+        pass("FRAMEBUFFER_P6_1024X768_RGB");marker("DESKTOP_CLOCK 2026-12-15 Tue ");pass("RTC_DATE_AND_WEEKDAY");
         auto before=healthy().size();key("m");marker("DESKTOP_WINDOW_OPEN",before);
         wait_frame("02-keyboard-open",[](const Frame&f){return visible(f);});
         before=healthy().size();key("esc");marker("DESKTOP_WINDOW_CLOSE",before);
