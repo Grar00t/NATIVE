@@ -5,10 +5,10 @@ x87 for exp/sin/cos, raw Linux syscalls, no libc. BF16 weights are read in
 place from the two safetensors shards; activations are FP32.
 
     make
-    python3 gen_table.py SHARD1 SHARD2 > g4_table.s   # only if the shards change
     ./g4_forward SHARD1 SHARD2 60 < tokens.u32 > logits.f32
-    python3 reference.py SHARD1 SHARD2 60 tokens.u32 ref.f64
-    python3 compare_logits.py logits.f32 ref.f64
+
+The table generator and the reference comparison were Python scripts. The checkout
+allows no Python (tests/check-native-sources.sh), so they live outside the repository.
 
 Result on "The capital of Saudi Arabia is" (7 tokens with BOS):
 
