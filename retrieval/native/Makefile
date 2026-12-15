@@ -51,7 +51,7 @@ test_niyah_storage: $(STORAGE_OBJS) niyah_storage_test.o
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $^ $(LDLIBS)
 
 test_niyah_web: niyah_fetch_curl.c ../search/niyah_url.c test_niyah_web.c niyah_web.h ../search/niyah_url.h
-	$(CC) $(CPPFLAGS) $(CFLAGS) -I../search -o $@ niyah_fetch_curl.c ../search/niyah_url.c test_niyah_web.c -lcurl $(LDLIBS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -I../search -o $@ niyah_fetch_curl.c ../search/niyah_url.c test_niyah_web.c -lcurl $(filter-out -static,$(LDLIBS))
 
 test: all
 	./test_niyah_core

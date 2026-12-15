@@ -17,13 +17,18 @@ model/tests/test_local_http.c	net	c7ae4e395e72898e	Test that serves one request 
 model/tests/test_rag_json.c	host	8e1184b3126563a6	Reserved .test addresses used as parser fixtures. Nothing is contacted.
 retrieval/lowlevel/niyah_dalw.h	ident	5777853b01200a42	Comment stating that this module has no network and no telemetry.
 retrieval/native/CMakeLists.txt	ident	dd201bf0314fba67	Builds the local file logger and its test.
+retrieval/native/CMakeLists.txt	net	09cff4222ea78f58	Links libcurl for the host web fetcher and its test.
 retrieval/native/Makefile	ident	c19baadcaf88d3ef	Builds the local file logger and its test.
+retrieval/native/Makefile	net	4c5a5d79cbaf5ff7	Links libcurl for the host web fetcher test. That target drops -static, because a static libcurl needs its whole static dependency chain.
 retrieval/native/niyah_crawler_test.c	host	48a68546bd1f4425	Reserved .test addresses used as crawler fixtures. Nothing is contacted.
+retrieval/native/niyah_fetch_curl.c	net	c73acf4a1b18d1c4	Host web fetch client over libcurl. A socket-open callback refuses every address that is not public (private, loopback, link-local, reserved), so it cannot reach local services. Host tool, not an image input.
 retrieval/native/niyah_graph_test.c	host	3fd565e0b57c007c	Reserved .invalid address used as a graph fixture. Nothing is contacted.
 retrieval/native/niyah_search_test.c	host	0409404e6572b6f6	Reserved .test addresses used as search fixtures. Nothing is contacted.
 retrieval/native/niyah_telemetry.c	ident	9d9ab889139543a0	Local counters appended to a file path the caller chooses, off unless enabled. No network code; only its test calls it.
 retrieval/native/niyah_telemetry.h	ident	81f3da773adc68a2	Interface of the local file logger. No network code.
 retrieval/native/niyah_telemetry_test.c	ident	e69e33133f85e66c	Test of the local file logger.
+retrieval/native/test_niyah_web.c	host	0dc6a97f0357aab1	Fixed IPv4 and IPv6 literals for the public-address classifier, and one URL canonicalization case. Nothing is contacted.
+retrieval/native/test_niyah_web.c	net	372082d6017d3516	inet_pton parses those fixed literals. The test opens no socket.
 retrieval/search/CMakeLists.txt	ident	473ec70d445ac672	Compiles the local file logger into the host search library. Nothing there calls it.
 retrieval/search/CMakeLists.txt	net	d34bd3f9d3075b22	Windows socket library linked into the address guard test only, for address parsing.
 retrieval/search/html_extract_test.cpp	host	22d565b1eeae6ef5	Reserved .test addresses used as link extraction fixtures. Nothing is contacted.
