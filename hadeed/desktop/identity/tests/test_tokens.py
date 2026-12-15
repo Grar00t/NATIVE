@@ -28,6 +28,14 @@ class Valid(unittest.TestCase):
         r = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "tools", "contrast.py"), TOK], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stdout)
 
+    def test_arabic_letter_spacing_is_zero(self):
+        # IDENTITY.md section 7: any non-zero letterSpacing breaks Arabic joins.
+        for name, tok in BASE["typography"].items():
+            if name.startswith("$"):
+                continue
+            with self.subTest(name):
+                self.assertEqual(tok["$value"]["letterSpacing"]["value"], 0)
+
 class Invalid(unittest.TestCase):
     def mutate(self, fn, expect):
         d = copy.deepcopy(BASE); fn(d)
@@ -54,7 +62,7 @@ class Invalid(unittest.TestCase):
         self.mutate(lambda d: d["color"]["primitive"]["ember"]["500"]["$value"].update({"hex": "#000000"}), "!= components")
 
     def test_cross_type_alias(self):
-        self.mutate(lambda d: d["space"]["1"].update({"$value": "{color.primitive.ember.500}"}), "aliases")
+        self.mutate(lambda d: d["space"]["1"].update({"$value": "{color.primitive.ember.500}"}), "needs dimension")
 
     def test_dotted_name_rejected(self):
         self.mutate(lambda d: d["space"].update({"1.5": {"$value": {"value": 6, "unit": "px"}}}), "schema")

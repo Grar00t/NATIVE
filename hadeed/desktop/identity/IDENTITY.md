@@ -48,15 +48,23 @@ One family: 1.5 px stroke, rounded joins, 24 px grid, `currentColor`. Directiona
 | Text | `#F2F2F4` (17.9:1) | `#1A1716` (16.7:1) |
 | Muted text on card | `#8E919A` (5.7:1) | `#5A524D` (6.3:1) |
 | Orange text | `#FA7A0A` (7.5:1) | `#8F3A06` (7.1:1) |
-| Meter fill | `#FA7A0A` on track (5.7:1) | `#B34A08` on card (5.0:1) |
+| Meter fill on track | `#FA7A0A` on `#24262D` (5.7:1) | `#B34A08` on `#F2D3BA` (3.8:1) |
 | Focus ring | `#FFA45C` (10.2:1) | `#B34A08` (5.0:1) |
+| Text on orange fill (`onAccent`) | `#07080B` on `#FA7A0A` (7.5:1) | `#07080B` on `#FA7A0A` (7.5:1) |
+| Control edge (`borderStrong`) | `#70747F` (4.3:1 surface, 3.8:1 card) | `#8A7565` (4.1:1 surface, 3.6:1 card) |
+| Divider (`border`) | `#3A3D46` (1.9:1) | `#F2D3BA` (1.3:1) |
 
-Brand orange `#FA7A0A` and the charcoals were sampled from the mockup pixels. Every pair above is listed in the token file and checked by `tools/contrast.py` (12/12 pass).
+- Light text on an orange fill fails (`#F2F2F4` on `#FA7A0A` = 2.4:1). Anything on an orange button uses `onAccent`.
+- `border` is decorative only. Where a line is the only sign of a control's edge (inputs, checkboxes, toggles), use `borderStrong`; WCAG 1.4.11 needs 3:1.
+- Meter fill is measured against its track, where it actually sits: light `#B34A08` on `#F2D3BA` = 3.8:1.
+- Silver `#C9CBD0` is 1.5:1 on the light surface. The `11` numeral is decoration; it must never be the only carrier of information.
+
+Brand orange `#FA7A0A` and the charcoals were sampled from the mockup pixels. Every measured pair is listed in the token file and checked by `tools/contrast.py` (18/18 pass).
 
 ## 7. Type / الخط
 - `Noto Sans Arabic` + `Noto Sans` in one stack; `Noto Sans Mono` for the terminal. OFL licence; the font files must be vendored in the repo, never fetched.
 - Body 14 px, line height 1.6. Widget numbers 24 px bold, tabular figures.
-- No letter-spacing on Arabic. No italic for Arabic emphasis.
+- Rule: `letterSpacing` is 0 in every typography token that can carry Arabic. Any other value breaks the joins between Arabic letters. No italic for Arabic emphasis.
 
 ## 8. Memory widget / مؤشر الذاكرة
 - Content: label, `used` (metric style), `/ total` (muted), bar.
@@ -74,3 +82,5 @@ Direction, digits, calendar (Gregorian, Umm al-Qura Hijri, or both) and 12/24 h 
 - Python tooling here only checks the tokens; nothing in it ships in the OS.
 
 "YJSON" in the request was read as YAML/JSON-compatible token files. JSON is the source of truth; no new format was invented.
+
+The schema and `tools/validate_tokens.py` accept all 13 DTCG types (including cubicBezier, strokeStyle, border, transition, shadow, gradient), all 14 colour spaces, the `none` component keyword, lowercase or uppercase hex, and JSON Pointer `$ref` as well as `{alias}` references. `tests/test_spec_cases.py` holds 12 valid shapes from the spec and 12 broken ones.

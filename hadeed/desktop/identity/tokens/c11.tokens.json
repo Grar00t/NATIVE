@@ -120,6 +120,18 @@
             ],
             "hex": "#3A3D46"
           }
+        },
+        "400": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.4392,
+              0.4549,
+              0.498
+            ],
+            "hex": "#70747F"
+          },
+          "$description": "Strong border on dark. 4.3:1 on surface, 3.8:1 on raised card."
         }
       },
       "sand": {
@@ -156,6 +168,18 @@
             ],
             "hex": "#F2D3BA"
           }
+        },
+        "600": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.5412,
+              0.4588,
+              0.3961
+            ],
+            "hex": "#8A7565"
+          },
+          "$description": "Strong border on light. 4.1:1 on surface, 3.6:1 on raised card."
         }
       },
       "ink": {
@@ -228,7 +252,7 @@
             ],
             "hex": "#C9CBD0"
           },
-          "$description": "The 11 numeral metal tone. Display only, never text on light."
+          "$description": "The 11 numeral metal tone. Decoration only: 1.5:1 on light surface, so it must never be the only carrier of information."
         }
       }
     },
@@ -241,7 +265,12 @@
           "$value": "{color.primitive.charcoal.800}"
         },
         "border": {
-          "$value": "{color.primitive.charcoal.600}"
+          "$value": "{color.primitive.charcoal.600}",
+          "$description": "Decorative divider only (below 3:1). Where a border is the only sign of a control's edge, use borderStrong."
+        },
+        "borderStrong": {
+          "$value": "{color.primitive.charcoal.400}",
+          "$description": "Edge of inputs and controls; meets WCAG 1.4.11 (3:1)."
         },
         "text": {
           "$value": "{color.primitive.fog.100}"
@@ -254,6 +283,10 @@
         },
         "accentText": {
           "$value": "{color.primitive.ember.500}"
+        },
+        "onAccent": {
+          "$value": "{color.primitive.charcoal.950}",
+          "$description": "Text and icons on an accent fill. Light text on orange fails (2.4:1)."
         },
         "focusRing": {
           "$value": "{color.primitive.ember.300}"
@@ -273,7 +306,12 @@
           "$value": "{color.primitive.sand.100}"
         },
         "border": {
-          "$value": "{color.primitive.sand.200}"
+          "$value": "{color.primitive.sand.200}",
+          "$description": "Decorative divider only (below 3:1). Where a border is the only sign of a control's edge, use borderStrong."
+        },
+        "borderStrong": {
+          "$value": "{color.primitive.sand.600}",
+          "$description": "Edge of inputs and controls; meets WCAG 1.4.11 (3:1)."
         },
         "text": {
           "$value": "{color.primitive.ink.900}"
@@ -287,6 +325,10 @@
         },
         "accentText": {
           "$value": "{color.primitive.ember.800}"
+        },
+        "onAccent": {
+          "$value": "{color.primitive.charcoal.950}",
+          "$description": "Text and icons on an accent fill. Light text on orange fails (2.4:1)."
         },
         "focusRing": {
           "$value": "{color.primitive.ember.700}"
@@ -474,6 +516,109 @@
       }
     }
   },
+  "easing": {
+    "$type": "cubicBezier",
+    "$description": "Motion curves.",
+    "standard": {
+      "$value": [
+        0.2,
+        0,
+        0,
+        1
+      ]
+    },
+    "exit": {
+      "$value": [
+        0.4,
+        0,
+        1,
+        1
+      ]
+    }
+  },
+  "transition": {
+    "$type": "transition",
+    "fast": {
+      "$value": {
+        "duration": "{duration.fast}",
+        "delay": {
+          "value": 0,
+          "unit": "ms"
+        },
+        "timingFunction": "{easing.standard}"
+      }
+    },
+    "base": {
+      "$value": {
+        "duration": "{duration.base}",
+        "delay": {
+          "value": 0,
+          "unit": "ms"
+        },
+        "timingFunction": "{easing.standard}"
+      }
+    }
+  },
+  "border": {
+    "$type": "border",
+    "$description": "Control edges. Width 1 px, solid.",
+    "control": {
+      "dark": {
+        "$value": {
+          "color": "{color.theme.dark.borderStrong}",
+          "width": {
+            "value": 1,
+            "unit": "px"
+          },
+          "style": "solid"
+        }
+      },
+      "light": {
+        "$value": {
+          "color": "{color.theme.light.borderStrong}",
+          "width": {
+            "value": 1,
+            "unit": "px"
+          },
+          "style": "solid"
+        }
+      }
+    }
+  },
+  "shadow": {
+    "$type": "shadow",
+    "$description": "Elevation. Off below 24 px marks (see IDENTITY.md section 4).",
+    "raised": {
+      "$value": {
+        "color": {
+          "colorSpace": "srgb",
+          "components": [
+            0,
+            0,
+            0
+          ],
+          "alpha": 0.4,
+          "hex": "#000000"
+        },
+        "offsetX": {
+          "value": 0,
+          "unit": "px"
+        },
+        "offsetY": {
+          "value": 2,
+          "unit": "px"
+        },
+        "blur": {
+          "value": 8,
+          "unit": "px"
+        },
+        "spread": {
+          "value": 0,
+          "unit": "px"
+        }
+      }
+    }
+  },
   "$extensions": {
     "sa.c11.contrastPairs": [
       {
@@ -495,10 +640,28 @@
         "use": "dark muted text"
       },
       {
+        "fg": "color.theme.dark.borderStrong",
+        "bg": "color.theme.dark.surface",
+        "min": 3,
+        "use": "dark control edge on surface"
+      },
+      {
+        "fg": "color.theme.dark.borderStrong",
+        "bg": "color.theme.dark.surfaceRaised",
+        "min": 3,
+        "use": "dark control edge on surfaceRaised"
+      },
+      {
         "fg": "color.theme.dark.accentText",
         "bg": "color.theme.dark.surface",
         "min": 4.5,
         "use": "dark orange text"
+      },
+      {
+        "fg": "color.theme.dark.onAccent",
+        "bg": "color.theme.dark.accent",
+        "min": 4.5,
+        "use": "dark text on accent fill"
       },
       {
         "fg": "color.theme.dark.meterFill",
@@ -531,16 +694,34 @@
         "use": "light muted text"
       },
       {
+        "fg": "color.theme.light.borderStrong",
+        "bg": "color.theme.light.surface",
+        "min": 3,
+        "use": "light control edge on surface"
+      },
+      {
+        "fg": "color.theme.light.borderStrong",
+        "bg": "color.theme.light.surfaceRaised",
+        "min": 3,
+        "use": "light control edge on surfaceRaised"
+      },
+      {
         "fg": "color.theme.light.accentText",
         "bg": "color.theme.light.surface",
         "min": 4.5,
         "use": "light orange text"
       },
       {
+        "fg": "color.theme.light.onAccent",
+        "bg": "color.theme.light.accent",
+        "min": 4.5,
+        "use": "light text on accent fill"
+      },
+      {
         "fg": "color.theme.light.meterFill",
-        "bg": "color.theme.light.surface",
+        "bg": "color.theme.light.meterTrack",
         "min": 3,
-        "use": "light meter fill vs card"
+        "use": "light meter fill vs track"
       },
       {
         "fg": "color.theme.light.focusRing",

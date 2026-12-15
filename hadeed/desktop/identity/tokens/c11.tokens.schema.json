@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://c11.local/schema/c11.tokens.schema.json",
-  "title": "C11 design tokens (DTCG Format Module 2025.10 subset)",
-  "description": "Structural check. Type inheritance, alias resolution and hex/components agreement are checked by tools/validate_tokens.py.",
+  "title": "C11 design tokens (DTCG Format Module 2025.10)",
+  "description": "Structural check for all 13 DTCG types, curly-brace aliases and JSON Pointer $ref. Type inheritance, reference resolution, reference target types, colour component ranges and hex/components agreement are checked by tools/validate_tokens.py.",
   "$ref": "#/$defs/group",
   "$defs": {
     "name": {
@@ -13,6 +13,29 @@
       "type": "string",
       "pattern": "^\\{[^{}.]+(\\.[^{}.]+)*\\}$"
     },
+    "pointer": {
+      "type": "object",
+      "required": [
+        "$ref"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "$ref": {
+          "type": "string",
+          "pattern": "^#(/([^~/]|~[01])*)*$"
+        }
+      }
+    },
+    "ref": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/alias"
+        },
+        {
+          "$ref": "#/$defs/pointer"
+        }
+      ]
+    },
     "type": {
       "enum": [
         "color",
@@ -20,8 +43,24 @@
         "fontFamily",
         "fontWeight",
         "duration",
+        "cubicBezier",
         "number",
+        "strokeStyle",
+        "border",
+        "transition",
+        "shadow",
+        "gradient",
         "typography"
+      ]
+    },
+    "component": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "const": "none"
+        }
       ]
     },
     "unit01": {
@@ -38,14 +77,29 @@
       "additionalProperties": false,
       "properties": {
         "colorSpace": {
-          "const": "srgb"
+          "enum": [
+            "srgb",
+            "srgb-linear",
+            "hsl",
+            "hwb",
+            "lab",
+            "lch",
+            "oklab",
+            "oklch",
+            "display-p3",
+            "a98-rgb",
+            "prophoto-rgb",
+            "rec2020",
+            "xyz-d65",
+            "xyz-d50"
+          ]
         },
         "components": {
           "type": "array",
           "minItems": 3,
           "maxItems": 3,
           "items": {
-            "$ref": "#/$defs/unit01"
+            "$ref": "#/$defs/component"
           }
         },
         "alpha": {
@@ -53,7 +107,7 @@
         },
         "hex": {
           "type": "string",
-          "pattern": "^#[0-9A-F]{6}$"
+          "pattern": "^#[0-9A-Fa-f]{6}$"
         }
       }
     },
@@ -113,9 +167,317 @@
       ]
     },
     "fontWeight": {
-      "type": "number",
-      "minimum": 1,
-      "maximum": 1000
+      "anyOf": [
+        {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 1000
+        },
+        {
+          "enum": [
+            "thin",
+            "hairline",
+            "extra-light",
+            "ultra-light",
+            "light",
+            "normal",
+            "regular",
+            "book",
+            "medium",
+            "semi-bold",
+            "demi-bold",
+            "bold",
+            "extra-bold",
+            "ultra-bold",
+            "black",
+            "heavy",
+            "extra-black",
+            "ultra-black"
+          ]
+        }
+      ]
+    },
+    "number": {
+      "type": "number"
+    },
+    "cubicBezier": {
+      "type": "array",
+      "prefixItems": [
+        {
+          "$ref": "#/$defs/unit01"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "$ref": "#/$defs/unit01"
+        },
+        {
+          "type": "number"
+        }
+      ],
+      "minItems": 4,
+      "maxItems": 4
+    },
+    "strokeStyle": {
+      "anyOf": [
+        {
+          "enum": [
+            "solid",
+            "dashed",
+            "dotted",
+            "double",
+            "groove",
+            "ridge",
+            "outset",
+            "inset"
+          ]
+        },
+        {
+          "type": "object",
+          "required": [
+            "dashArray",
+            "lineCap"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "dashArray": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ref"
+                  },
+                  {
+                    "$ref": "#/$defs/dimension"
+                  }
+                ]
+              }
+            },
+            "lineCap": {
+              "enum": [
+                "round",
+                "butt",
+                "square"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "border": {
+      "type": "object",
+      "required": [
+        "color",
+        "width",
+        "style"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "color": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ref"
+            },
+            {
+              "$ref": "#/$defs/color"
+            }
+          ]
+        },
+        "width": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ref"
+            },
+            {
+              "$ref": "#/$defs/dimension"
+            }
+          ]
+        },
+        "style": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ref"
+            },
+            {
+              "$ref": "#/$defs/strokeStyle"
+            }
+          ]
+        }
+      }
+    },
+    "transition": {
+      "type": "object",
+      "required": [
+        "duration",
+        "delay",
+        "timingFunction"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "duration": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ref"
+            },
+            {
+              "$ref": "#/$defs/duration"
+            }
+          ]
+        },
+        "delay": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ref"
+            },
+            {
+              "$ref": "#/$defs/duration"
+            }
+          ]
+        },
+        "timingFunction": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ref"
+            },
+            {
+              "$ref": "#/$defs/cubicBezier"
+            }
+          ]
+        }
+      }
+    },
+    "shadowLayer": {
+      "type": "object",
+      "required": [
+        "color",
+        "offsetX",
+        "offsetY",
+        "blur",
+        "spread"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "color": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ref"
+            },
+            {
+              "$ref": "#/$defs/color"
+            }
+          ]
+        },
+        "offsetX": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ref"
+            },
+            {
+              "$ref": "#/$defs/dimension"
+            }
+          ]
+        },
+        "offsetY": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ref"
+            },
+            {
+              "$ref": "#/$defs/dimension"
+            }
+          ]
+        },
+        "blur": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ref"
+            },
+            {
+              "$ref": "#/$defs/dimension"
+            }
+          ]
+        },
+        "spread": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ref"
+            },
+            {
+              "$ref": "#/$defs/dimension"
+            }
+          ]
+        },
+        "inset": {
+          "type": "boolean"
+        }
+      }
+    },
+    "shadow": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/shadowLayer"
+        },
+        {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ref"
+              },
+              {
+                "$ref": "#/$defs/shadowLayer"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "gradientStop": {
+      "type": "object",
+      "required": [
+        "color",
+        "position"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "color": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ref"
+            },
+            {
+              "$ref": "#/$defs/color"
+            }
+          ]
+        },
+        "position": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ref"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        }
+      }
+    },
+    "gradient": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ref"
+          },
+          {
+            "$ref": "#/$defs/gradientStop"
+          }
+        ]
+      }
     },
     "typography": {
       "type": "object",
@@ -131,7 +493,7 @@
         "fontFamily": {
           "anyOf": [
             {
-              "$ref": "#/$defs/alias"
+              "$ref": "#/$defs/ref"
             },
             {
               "$ref": "#/$defs/fontFamily"
@@ -141,7 +503,7 @@
         "fontSize": {
           "anyOf": [
             {
-              "$ref": "#/$defs/alias"
+              "$ref": "#/$defs/ref"
             },
             {
               "$ref": "#/$defs/dimension"
@@ -151,7 +513,7 @@
         "fontWeight": {
           "anyOf": [
             {
-              "$ref": "#/$defs/alias"
+              "$ref": "#/$defs/ref"
             },
             {
               "$ref": "#/$defs/fontWeight"
@@ -161,7 +523,7 @@
         "letterSpacing": {
           "anyOf": [
             {
-              "$ref": "#/$defs/alias"
+              "$ref": "#/$defs/ref"
             },
             {
               "$ref": "#/$defs/dimension"
@@ -171,7 +533,7 @@
         "lineHeight": {
           "anyOf": [
             {
-              "$ref": "#/$defs/alias"
+              "$ref": "#/$defs/ref"
             },
             {
               "type": "number",
@@ -184,7 +546,7 @@
     "anyValue": {
       "anyOf": [
         {
-          "$ref": "#/$defs/alias"
+          "$ref": "#/$defs/ref"
         },
         {
           "$ref": "#/$defs/color"
@@ -193,13 +555,34 @@
           "$ref": "#/$defs/dimension"
         },
         {
-          "$ref": "#/$defs/duration"
-        },
-        {
           "$ref": "#/$defs/fontFamily"
         },
         {
-          "type": "number"
+          "$ref": "#/$defs/fontWeight"
+        },
+        {
+          "$ref": "#/$defs/duration"
+        },
+        {
+          "$ref": "#/$defs/cubicBezier"
+        },
+        {
+          "$ref": "#/$defs/number"
+        },
+        {
+          "$ref": "#/$defs/strokeStyle"
+        },
+        {
+          "$ref": "#/$defs/border"
+        },
+        {
+          "$ref": "#/$defs/transition"
+        },
+        {
+          "$ref": "#/$defs/shadow"
+        },
+        {
+          "$ref": "#/$defs/gradient"
         },
         {
           "$ref": "#/$defs/typography"
@@ -249,7 +632,7 @@
               "$value": {
                 "anyOf": [
                   {
-                    "$ref": "#/$defs/alias"
+                    "$ref": "#/$defs/ref"
                   },
                   {
                     "$ref": "#/$defs/color"
@@ -275,36 +658,10 @@
               "$value": {
                 "anyOf": [
                   {
-                    "$ref": "#/$defs/alias"
+                    "$ref": "#/$defs/ref"
                   },
                   {
                     "$ref": "#/$defs/dimension"
-                  }
-                ]
-              }
-            }
-          }
-        },
-        {
-          "if": {
-            "required": [
-              "$type"
-            ],
-            "properties": {
-              "$type": {
-                "const": "duration"
-              }
-            }
-          },
-          "then": {
-            "properties": {
-              "$value": {
-                "anyOf": [
-                  {
-                    "$ref": "#/$defs/alias"
-                  },
-                  {
-                    "$ref": "#/$defs/duration"
                   }
                 ]
               }
@@ -327,7 +684,7 @@
               "$value": {
                 "anyOf": [
                   {
-                    "$ref": "#/$defs/alias"
+                    "$ref": "#/$defs/ref"
                   },
                   {
                     "$ref": "#/$defs/fontFamily"
@@ -353,7 +710,7 @@
               "$value": {
                 "anyOf": [
                   {
-                    "$ref": "#/$defs/alias"
+                    "$ref": "#/$defs/ref"
                   },
                   {
                     "$ref": "#/$defs/fontWeight"
@@ -370,7 +727,7 @@
             ],
             "properties": {
               "$type": {
-                "const": "typography"
+                "const": "duration"
               }
             }
           },
@@ -379,10 +736,36 @@
               "$value": {
                 "anyOf": [
                   {
-                    "$ref": "#/$defs/alias"
+                    "$ref": "#/$defs/ref"
                   },
                   {
-                    "$ref": "#/$defs/typography"
+                    "$ref": "#/$defs/duration"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "$type"
+            ],
+            "properties": {
+              "$type": {
+                "const": "cubicBezier"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "$value": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ref"
+                  },
+                  {
+                    "$ref": "#/$defs/cubicBezier"
                   }
                 ]
               }
@@ -405,10 +788,166 @@
               "$value": {
                 "anyOf": [
                   {
-                    "$ref": "#/$defs/alias"
+                    "$ref": "#/$defs/ref"
                   },
                   {
-                    "type": "number"
+                    "$ref": "#/$defs/number"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "$type"
+            ],
+            "properties": {
+              "$type": {
+                "const": "strokeStyle"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "$value": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ref"
+                  },
+                  {
+                    "$ref": "#/$defs/strokeStyle"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "$type"
+            ],
+            "properties": {
+              "$type": {
+                "const": "border"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "$value": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ref"
+                  },
+                  {
+                    "$ref": "#/$defs/border"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "$type"
+            ],
+            "properties": {
+              "$type": {
+                "const": "transition"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "$value": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ref"
+                  },
+                  {
+                    "$ref": "#/$defs/transition"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "$type"
+            ],
+            "properties": {
+              "$type": {
+                "const": "shadow"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "$value": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ref"
+                  },
+                  {
+                    "$ref": "#/$defs/shadow"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "$type"
+            ],
+            "properties": {
+              "$type": {
+                "const": "gradient"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "$value": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ref"
+                  },
+                  {
+                    "$ref": "#/$defs/gradient"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "$type"
+            ],
+            "properties": {
+              "$type": {
+                "const": "typography"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "$value": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ref"
+                  },
+                  {
+                    "$ref": "#/$defs/typography"
                   }
                 ]
               }
