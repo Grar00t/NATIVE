@@ -167,9 +167,9 @@ class Desktop {
             auto axis=[&](const char *a,int v){if(v){if(!s.empty())s+=",";s+="{\"type\":\"rel\",\"data\":{\"axis\":"+quote(a)+",\"value\":"+std::to_string(v)+"}}";}};
             axis("x",dx);axis("y",dy);events(s);px+=dx;py+=dy;pause(60ms);
         }
-        wait_frame("pointer",[&](const Frame &f){return f.pixel(x+1,y+10)==Pixel{10,20,32}&&f.pixel(x+3,y+7)==Pixel{247,251,255};});
+        wait_frame("pointer",[&](const Frame &f){return f.pixel(x,y+10)==Pixel{16,20,24}&&f.pixel(x+3,y+8)==Pixel{255,255,255};});
     }
-    static bool visible(const Frame &f,int x=232,int y=168) {return f.pixel(x+18,y+62)==Pixel{236,242,249}&&f.pixel(x+8,y+12)==Pixel{46,100,173};}
+    static bool visible(const Frame &f,int x=232,int y=168) {return f.pixel(x+18,y+62)==Pixel{236,242,249}&&f.pixel(x+14,y+12)==Pixel{180,44,29};}
     static void pass(const char *s){std::cout<<s<<"=PASS"<<std::endl;}
     std::string hash(const Bytes &bytes) {
         const auto path=artifacts/"region.rgb";write_file(path,bytes);int fd[2];need(pipe(fd)==0,"hash pipe");
@@ -185,10 +185,10 @@ class Desktop {
         struct R {const char *name;int x,y,w,h;const char *expected;};
         static const R rects[]={
             {"moon",760,70,130,120,"5bd938f27298b9e6"},{"dunes",200,540,360,140,"b1bf791abe1cec31"},
-            {"launcher-button",704,720,116,40,"c532422142f2d5b4"},{"memory-button",832,720,176,40,"4d34c54f606ece96"},
-            {"title-bar",280,200,560,44,"891897d1e2240bcf"},{"close-button",796,208,32,28,"91eed094308180a1"},
-            {"dialog-button",714,482,102,34,"14d43ce2f0f44e3a"},{"launcher-menu",560,532,260,172,"d33650ed0fc95946"},
-            {"launcher-glass",560,532,260,172,"0e91dcb0c6aa2f40"},{"heading",880,24,112,56,"d47002392d699591"},
+            {"launcher-button",954,711,56,56,"fa2bc98a6a66d311"},{"memory-button",772,718,170,42,"e4618209d205f560"},
+            {"title-bar",280,200,560,44,"6112064d57f209c7"},{"close-button",290,201,46,21,"c8161567002e4556"},
+            {"dialog-button",714,482,102,34,"14d43ce2f0f44e3a"},{"launcher-menu",748,528,268,176,"e18f618d22585d17"},
+            {"launcher-glass",748,528,268,176,"cb42e7af2cd5109e"},{"heading",880,24,112,56,"d47002392d699591"},
             {"hint",400,332,224,28,"60b98537a45d1094"},{"mixed-line",580,434,236,22,"b8879d4362fa69a5"}};
         for(const auto &r:rects) if(name==r.name) {
             auto actual=hash(f.region(r.x,r.y,r.w,r.h));
@@ -209,15 +209,15 @@ class Desktop {
         for(int y:{541,545,549,553,558}) below[i++]=sum(desktop.pixel(500,y))-sum(window.pixel(500,y));
         need(below[0]>below[1]&&below[1]>below[2]&&below[2]>below[3]&&below[3]>below[4]&&below[4]==0,"shadow fade");
         pass("THEME_WINDOW_FRAME_AND_SHADOW");
-        need(sum(window.pixel(900,721))<sum(desktop.pixel(900,721))-100,"task bevel");pass("THEME_BUTTON_BEVEL");
-        move(764,730);click_until("DESKTOP_LAUNCHER_OPEN");move(60,480);
-        auto menu=wait_frame("13-theme-launcher",[&](const Frame&f){return f.pixel(600,560)!=desktop.pixel(600,560);});
+        need(window.pixel(900,721)[2]>desktop.pixel(900,721)[2]+30,"task active glow");pass("THEME_BUTTON_BEVEL");
+        move(982,739);click_until("DESKTOP_LAUNCHER_OPEN");move(60,480);
+        auto menu=wait_frame("13-theme-launcher",[&](const Frame&f){return f.pixel(800,560)!=desktop.pixel(800,560);});
         fixed(menu,"launcher-menu");before=healthy().size();key("esc");marker("DESKTOP_LAUNCHER_CLOSE",before);
-        move(350,220);button(true);move(398,428);button(false);move(764,730);click_until("DESKTOP_LAUNCHER_OPEN");move(60,480);
-        auto over=wait_frame("14-theme-glass",[&](const Frame&f){return sum(f.pixel(600,560))>sum(menu.pixel(600,560))+60;});
-        need(over.pixel(600,560)!=Pixel{236,242,249},"launcher glass");fixed(over,"launcher-glass");pass("THEME_LAUNCHER_GLASS");
-        move(700,670);click_until("DESKTOP_WINDOW_CLOSE");move(764,730);click_until("DESKTOP_LAUNCHER_OPEN");
-        move(700,618);click_until("DESKTOP_WINDOW_OPEN");before=healthy().size();key("esc");marker("DESKTOP_WINDOW_CLOSE",before);
+        move(350,220);button(true);move(398,428);button(false);move(982,739);click_until("DESKTOP_LAUNCHER_OPEN");move(60,480);
+        auto over=wait_frame("14-theme-glass",[&](const Frame&f){return sum(f.pixel(800,560))>sum(menu.pixel(800,560))+60;});
+        need(over.pixel(800,560)!=Pixel{236,242,249},"launcher glass");fixed(over,"launcher-glass");pass("THEME_LAUNCHER_GLASS");
+        move(880,666);click_until("DESKTOP_WINDOW_CLOSE");move(982,739);click_until("DESKTOP_LAUNCHER_OPEN");
+        move(880,614);click_until("DESKTOP_WINDOW_OPEN");before=healthy().size();key("esc");marker("DESKTOP_WINDOW_CLOSE",before);
         move(60,480);wait_frame("15-theme-restored",[&](const Frame&f){return f.region(228,160,596,545)==desktop.region(228,160,596,545);});
         pass("THEME_LAUNCHER_ENTRIES");
     }
@@ -254,26 +254,36 @@ public:
             if(result==0){kill(child,SIGKILL);while(waitpid(child,&status,0)<0&&errno==EINTR){}}
         }
     }
+    void terminal() {
+        move(675,739);auto before=healthy().size();click();marker("DESKTOP_TERMINAL_OPEN",before);
+        auto blank=wait_frame("14-terminal-open",[](const Frame&f){return sum(f.pixel(400,300))<120;});
+        before=healthy().size();for(auto k:{"v","e","r","ret"})key(k);marker("DESKTOP_TERMINAL_RUN ver",before);
+        const auto idle=hash(blank.region(318,240,560,40));
+        auto typed=wait_frame("15-terminal-ver",[&](const Frame&f){return hash(f.region(318,240,560,40))!=idle;});
+        need(hash(typed.region(318,240,560,40))!=idle,"terminal output drawn");
+        before=healthy().size();key("esc");marker("DESKTOP_TERMINAL_CLOSE",before);
+        pass("TERMINAL_COMMAND_RUNS");
+    }
     void run() {
-        start();auto base=wait_frame("01-desktop",[](const Frame&f){return f.pixel(20,200)==Pixel{18,48,93}&&f.pixel(500,730)==Pixel{30,66,116};});
+        start();auto base=wait_frame("01-desktop",[](const Frame&f){return f.pixel(20,200)==Pixel{18,48,93}&&f.pixel(500,730)==Pixel{40,43,61};});
         pass("FRAMEBUFFER_P6_1024X768_RGB");
         auto before=healthy().size();key("m");marker("DESKTOP_WINDOW_OPEN",before);
         wait_frame("02-keyboard-open",[](const Frame&f){return visible(f);});
         before=healthy().size();key("esc");marker("DESKTOP_WINDOW_CLOSE",before);
         auto restored=base.region(228,160,575,355);wait_frame("03-keyboard-close",[&](const Frame&f){return f.region(228,160,575,355)==restored;});
         pass("KEYBOARD_M_ESCAPE_AND_RESTORE");
-        move(920,740);before=healthy().size();click();marker("DESKTOP_TASKBAR_CLICK",before);marker("DESKTOP_WINDOW_OPEN",before);
+        move(856,739);before=healthy().size();click();marker("DESKTOP_TASKBAR_CLICK",before);marker("DESKTOP_WINDOW_OPEN",before);
         wait_frame("04-mouse-open",[](const Frame&f){return visible(f);});pass("PS2_TASKBAR_CLICK");
-        move(764,190);before=healthy().size();click();marker("DESKTOP_CLOSE_CLICK",before);marker("DESKTOP_WINDOW_CLOSE",before);
+        move(266,178);before=healthy().size();click();marker("DESKTOP_CLOSE_CLICK",before);marker("DESKTOP_WINDOW_CLOSE",before);
         auto corner=base.region(240,210,180,100);wait_frame("05-mouse-close",[&](const Frame&f){return f.region(240,210,180,100)==corner;});
         pass("PS2_WINDOW_CLOSE_AND_RESTORE");
-        move(920,740);click_until("DESKTOP_WINDOW_OPEN");wait_frame("06-before-drag",[](const Frame&f){return visible(f);});
+        move(856,739);click_until("DESKTOP_WINDOW_OPEN");wait_frame("06-before-drag",[](const Frame&f){return visible(f);});
         move(350,190);auto clock=shot("drag-held").region(24,735,144,16);button(true);
         wait_frame("drag-held",[&](const Frame&f){return f.region(24,735,144,16)!=clock;});
         move(398,222);wait_frame("07-dragged",[&](const Frame&f){return visible(f,280,200)&&f.pixel(240,180)==base.pixel(240,180);});
         button(false);before=healthy().size();key("esc");marker("DESKTOP_WINDOW_CLOSE",before);
         auto center=base.region(500,220,150,80);wait_frame("08-final-desktop",[&](const Frame&f){return f.region(500,220,150,80)==center;});
-        pass("PS2_WINDOW_DRAG_AND_RESTORE");theme();healthy();pass("HADEED_DESKTOP_CHECK");
+        pass("PS2_WINDOW_DRAG_AND_RESTORE");theme();terminal();healthy();pass("HADEED_DESKTOP_CHECK");
     }
 };
 int main(int argc,char **argv) {

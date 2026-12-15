@@ -49,5 +49,11 @@ Apache-2.0 license file covers its tooling; each font's name table states the
 Open Font License. No font file is included in the kernel; the kernel contains
 glyph bitmaps rasterized from them, which remain under that license.
 
+`fonts/NotoSansMono-Regular.ttf` (the terminal face) comes from the Ubuntu
+package `fonts-noto-mono` 20201225-2build1, SHA-256
+`6b692c4b6d15ccf59f1c1fe8d11cb8a92f51960f3e9f1f523781755a3af7e29f`. It is
+part of the Noto project under the SIL Open Font License 1.1, the same text as
+`fonts/OFL-NotoSans.txt`; its name table states that license.
+
 The Hadeed code license does not replace the licenses or notices of these
 third-party sources.

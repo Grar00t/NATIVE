@@ -20,6 +20,10 @@ struct desktop_input {
     unsigned pressed;
     unsigned released;
     unsigned key;
+    /* Characters typed since the last poll: printable ASCII, '\b' for
+     * Backspace and '\n' for Enter. text_len is reset by each poll. */
+    char text[32];
+    unsigned text_len;
 };
 
 int desktop_input_init(struct desktop_input *state,

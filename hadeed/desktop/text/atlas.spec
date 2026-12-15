@@ -12,3 +12,6 @@ font desktop/third_party/fonts/NotoSans-Bold.ttf 0020-007E 00AB-00AB 00BB-00BB 2
 face headline 32
 font desktop/third_party/fonts/NotoSansArabic-Bold.ttf FE70-FEFC
 font desktop/third_party/fonts/NotoSans-Bold.ttf 0020-0020 003F-003F
+# Terminal text: fixed width.
+face mono 16
+font desktop/third_party/fonts/NotoSansMono-Regular.ttf 0020-007E

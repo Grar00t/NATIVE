@@ -39,16 +39,22 @@ struct box { int x, y, w, h; };
 
 /* Taskbar items, right to left: the memory task, then the launcher. The clock
  * tray sits at the left end. */
-static const struct box task_memory_box = {832, 720, 176, 40};
-static const struct box launcher_button_box = {704, 720, 116, 40};
+/* Right to left, as in Arabic editions: the start orb at the right end, task
+ * buttons to its left, the clock tray at the left end. */
+static const struct box launcher_button_box = {954, 711, 56, 56};
+static const struct box task_memory_box = {772, 718, 170, 42};
 static const struct box clock_tray_box = {16, 722, 164, 36};
-static const struct box launcher_menu_box = {560, 532, 260, 172};
-static const struct box launcher_memory_box = {572, 596, 236, 44};
-static const struct box launcher_close_box = {572, 648, 236, 44};
+static const struct box launcher_menu_box = {748, 476, 268, 228};
+static const struct box launcher_terminal_box = {760, 540, 244, 44};
+static const struct box task_terminal_box = {590, 718, 170, 42};
+static const struct box launcher_memory_box = {760, 592, 244, 44};
+static const struct box launcher_close_box = {760, 644, 244, 44};
 
+/* Caption button on the left, flush with the top edge, as mirrored Aero. */
+#define FRAME_SIDE 8
 static struct box window_close_box(int x, int y)
 {
-    return (struct box){x + WINDOW_W - 44, y + 8, 32, 28};
+    return (struct box){x + FRAME_SIDE + 2, y + 1, 46, 21};
 }
 
 static struct box window_button_box(int x, int y)
@@ -83,8 +89,33 @@ static const struct stop teal_stops[] = {
     {19, THEME_RGB(20, 112, 128)}, {39, THEME_RGB(48, 160, 170)},
 };
 static const struct stop close_stops[] = {
-    {0, THEME_RGB(255, 182, 168)}, {12, THEME_RGB(214, 82, 72)},
-    {13, THEME_RGB(178, 46, 48)}, {27, THEME_RGB(220, 92, 78)},
+    {0, THEME_RGB(240, 168, 150)}, {9, THEME_RGB(214, 96, 76)},
+    {10, THEME_RGB(176, 38, 26)}, {20, THEME_RGB(222, 98, 60)},
+};
+/* Aero glass tints, drawn over the blurred wallpaper. */
+static const struct stop frame_tint[] = {
+    {0, THEME_RGBA(196, 222, 248, 92)}, {40, THEME_RGBA(150, 186, 230, 72)},
+    {335, THEME_RGBA(130, 168, 218, 92)},
+};
+static const struct stop task_tint[] = {
+    {0, THEME_RGBA(40, 52, 70, 150)}, {27, THEME_RGBA(8, 14, 26, 176)},
+    {55, THEME_RGBA(0, 2, 8, 214)},
+};
+static const struct stop menu_tint[] = {
+    {0, THEME_RGBA(36, 56, 92, 150)}, {227, THEME_RGBA(4, 12, 30, 200)},
+};
+/* Task buttons: smoked glass at rest, lit blue when their window is open. */
+static const struct stop task_idle_stops[] = {
+    {0, THEME_RGBA(255, 255, 255, 46)}, {20, THEME_RGBA(255, 255, 255, 22)},
+    {21, THEME_RGBA(255, 255, 255, 8)}, {41, THEME_RGBA(255, 255, 255, 24)},
+};
+static const struct stop task_active_stops[] = {
+    {0, THEME_RGBA(140, 190, 255, 130)}, {20, THEME_RGBA(70, 130, 220, 110)},
+    {21, THEME_RGBA(30, 80, 170, 120)}, {41, THEME_RGBA(80, 150, 240, 150)},
+};
+static const struct stop orb_stops[] = {
+    {0, THEME_RGB(70, 96, 120)}, {26, THEME_RGB(10, 26, 40)},
+    {27, THEME_RGB(0, 10, 22)}, {55, THEME_RGB(20, 120, 150)},
 };
 static const struct stop button_stops[] = {
     {0, THEME_RGB(252, 254, 255)}, {16, THEME_RGB(222, 232, 244)},
@@ -261,14 +292,64 @@ static void blur_line(u32 *pixels, int count, int step, int radius, u32 *scratch
     }
 }
 
-/* A translucent panel: what lies behind is blurred, tinted and lit from above.
- * The box must lie inside the canvas and within GLASS_SIDE on each side. */
+/* The wallpaper blurred once at boot: every glass panel shows it. */
+static const u32 *glass_source;
+
+static void theme_blur_wallpaper(const u32 *from, u32 *to)
+{
+    static u32 scratch[SCREEN_W];
+    for (int i = 0; i < SCREEN_W * SCREEN_H; ++i) to[i] = from[i];
+    for (int pass = 0; pass < 3; ++pass) {
+        for (int y = 0; y < SCREEN_H; ++y) blur_line(to + y * SCREEN_W, SCREEN_W, 1, 7, scratch);
+        for (int x = 0; x < SCREEN_W; ++x) blur_line(to + x, SCREEN_H, SCREEN_W, 7, scratch);
+    }
+    glass_source = to;
+}
+
+/* An Aero glass panel: a blurred view of what is behind it (src, stride words
+ * per row, origin ox, oy), a tint, a gloss on the upper part, a dark outline
+ * and an inner light line. */
+static void theme_aero_from(Olivec_Canvas c, struct box b, int top, int bottom,
+                            const struct stop *tint, int count, int gloss_rows,
+                            const u32 *src, int stride, int ox, int oy)
+{
+    for (int y = b.y; y < b.y + b.h; ++y)
+        for (int x = b.x; x < b.x + b.w; ++x) {
+            const unsigned part = coverage(b, top, bottom, x, y);
+            if (part && src && x >= 0 && y >= 0 && x < SCREEN_W && y < SCREEN_H)
+                put(c, x, y, (src[(y - oy) * stride + (x - ox)] & 0x00ffffffU) |
+                                 ((255U * part / 16U) << 24));
+        }
+    fill_shape(c, b, top, bottom, tint, count);
+    if (gloss_rows > 0) {
+        const struct stop gloss[] = {
+            {0, THEME_RGBA(255, 255, 255, 86)}, {gloss_rows - 1, THEME_RGBA(255, 255, 255, 18)},
+        };
+        fill_shape(c, (struct box){b.x + 1, b.y + 1, b.w - 2, gloss_rows},
+                   top > 1 ? top - 1 : 0, 0, gloss, 2);
+    }
+    outline_shape(c, b, top, bottom, THEME_RGBA(0, 8, 24, 200));
+    outline_shape(c, (struct box){b.x + 1, b.y + 1, b.w - 2, b.h - 2},
+                  top > 1 ? top - 1 : 0, bottom > 1 ? bottom - 1 : 0,
+                  THEME_RGBA(255, 255, 255, 110));
+}
+
+/* Glass over the wallpaper only (window frames, taskbar): the blur is cached. */
+static void theme_aero(Olivec_Canvas c, struct box b, int top, int bottom,
+                       const struct stop *tint, int count, int gloss_rows)
+{
+    theme_aero_from(c, b, top, bottom, tint, count, gloss_rows, glass_source, SCREEN_W, 0, 0);
+}
+
+/* Floating glass (the launcher menu) blurs whatever is drawn behind it, windows
+ * included. The box must lie inside the canvas and within GLASS_SIDE x 192. */
 #define GLASS_SIDE 272
+#define GLASS_ROWS 240
 static void theme_glass(Olivec_Canvas c, struct box b, int radius)
 {
-    static u32 behind[GLASS_SIDE * 192];
-    static u32 scratch[GLASS_SIDE];
-    if (b.w > GLASS_SIDE || b.h > 192) return;
+    static u32 behind[GLASS_SIDE * GLASS_ROWS];
+    static u32 scratch[GLASS_SIDE > GLASS_ROWS ? GLASS_SIDE : GLASS_ROWS];
+    if (b.w > GLASS_SIDE || b.h > GLASS_ROWS) return;
     for (int y = 0; y < b.h; ++y)
         for (int x = 0; x < b.w; ++x)
             behind[y * b.w + x] = OLIVEC_PIXEL(c, b.x + x, b.y + y);
@@ -276,46 +357,79 @@ static void theme_glass(Olivec_Canvas c, struct box b, int radius)
         for (int y = 0; y < b.h; ++y) blur_line(behind + y * b.w, b.w, 1, 6, scratch);
         for (int x = 0; x < b.w; ++x) blur_line(behind + x, b.h, b.w, 6, scratch);
     }
-    for (int y = 0; y < b.h; ++y)
-        for (int x = 0; x < b.w; ++x) {
-            const unsigned part = coverage(b, radius, radius, b.x + x, b.y + y);
-            if (part)
-                put(c, b.x + x, b.y + y,
-                    (behind[y * b.w + x] & 0x00ffffffU) | ((255U * part / 16U) << 24));
-        }
-    static const struct stop tint[] = {
-        {0, THEME_RGBA(120, 166, 226, 196)}, {40, THEME_RGBA(44, 88, 156, 196)},
-        {41, THEME_RGBA(26, 62, 122, 172)}, {171, THEME_RGBA(14, 34, 78, 196)},
-    };
-    fill_shape(c, b, radius, radius, tint, 4);
-    outline_shape(c, b, radius, radius, THEME_RGBA(10, 24, 52, 220));
-    outline_shape(c, (struct box){b.x + 1, b.y + 1, b.w - 2, b.h - 2}, radius - 1,
-                  radius - 1, THEME_RGBA(255, 255, 255, 96));
+    theme_aero_from(c, b, radius, radius, menu_tint, 2, 34, behind, b.w, b.x, b.y);
 }
 
-/* Window frame, glossy title bar, body and close button. */
+/* Aero window: a glass frame around a client area of the given colour. */
+static void theme_window_sized(Olivec_Canvas c, int x, int y, int w, int h,
+                               int close_hover, u32 client_color)
+{
+    const struct box outer = {x, y, w, h};
+    theme_shadow(c, outer, WINDOW_RADIUS);
+    theme_aero(c, outer, WINDOW_RADIUS, 6, frame_tint, 3, TITLE_H / 2);
+    const struct box client = {x + FRAME_SIDE, y + TITLE_H, w - 2 * FRAME_SIDE,
+                               h - TITLE_H - FRAME_SIDE};
+    fill(c, client.x - 1, client.y - 1, client.w + 2, client.h + 2, THEME_RGBA(0, 16, 40, 170));
+    fill(c, client.x, client.y, client.w, client.h, client_color);
+    if (client_color == PAPER) fill(c, client.x, client.y, client.w, 1, WHITE);
+    const struct box close = window_close_box(x, y);
+    fill_shape(c, close, 0, 5, close_stops, 4);
+    if (close_hover)
+        fill_shape(c, close, 0, 5, (const struct stop[]){{0, THEME_RGBA(255, 220, 160, 90)}}, 1);
+    outline_shape(c, close, 0, 5, THEME_RGBA(60, 0, 0, 220));
+    fill(c, close.x + 2, close.y + 1, close.w - 4, 1, THEME_RGBA(255, 255, 255, 120));
+}
+
 static void theme_window(Olivec_Canvas c, int x, int y, int close_hover)
 {
-    const struct box outer = {x, y, WINDOW_W, WINDOW_H};
-    theme_shadow(c, outer, WINDOW_RADIUS);
-    fill_shape(c, (struct box){x, y, WINDOW_W, TITLE_H}, WINDOW_RADIUS, 0, title_stops, 5);
-    fill_shape(c, (struct box){x, y + TITLE_H, WINDOW_W, WINDOW_H - TITLE_H}, 0, 4,
-               (const struct stop[]){{0, PAPER}}, 1);
-    fill(c, x + 1, y + TITLE_H, WINDOW_W - 2, 1, THEME_RGB(20, 56, 104));
-    fill(c, x + 1, y + TITLE_H + 1, WINDOW_W - 2, 1, THEME_RGB(255, 255, 255));
-    outline_shape(c, outer, WINDOW_RADIUS, 4, FRAME_DARK);
-    fill(c, x + WINDOW_RADIUS, y + 1, WINDOW_W - 2 * WINDOW_RADIUS, 1,
-         THEME_RGBA(255, 255, 255, 140));
-    theme_button(c, window_close_box(x, y), close_stops, 4, 5, close_hover, 0);
+    theme_window_sized(c, x, y, WINDOW_W, WINDOW_H, close_hover, PAPER);
 }
 
+/* Smoked glass along the bottom with a lit top edge. */
 static void theme_taskbar(Olivec_Canvas c)
 {
-    fill_shape(c, (struct box){0, TASK_Y, SCREEN_W, TASK_H}, 0, 0, task_stops, 5);
-    /* The clock sits in a sunken tray. */
+    theme_aero(c, (struct box){0, TASK_Y, SCREEN_W, TASK_H}, 0, 0, task_tint, 3, 0);
+    fill(c, 0, TASK_Y, SCREEN_W, 1, THEME_RGBA(0, 0, 0, 220));
+    fill(c, 0, TASK_Y + 1, SCREEN_W, 1, THEME_RGBA(180, 210, 255, 120));
+    fill_shape(c, (struct box){0, TASK_Y + 2, SCREEN_W, TASK_H / 2 - 2}, 0, 0,
+               (const struct stop[]){{0, THEME_RGBA(255, 255, 255, 40)},
+                                     {25, THEME_RGBA(255, 255, 255, 6)}}, 2);
     fill_shape(c, clock_tray_box, 6, 6,
-               (const struct stop[]){{0, THEME_RGBA(0, 8, 26, 96)}}, 1);
-    bevel(c, clock_tray_box, 1);
+               (const struct stop[]){{0, THEME_RGBA(0, 0, 0, 90)}}, 1);
+    outline_shape(c, clock_tray_box, 6, 6, THEME_RGBA(255, 255, 255, 40));
+}
+
+/* A task button on the taskbar. */
+static void theme_task_button(Olivec_Canvas c, struct box b, int hover, int active)
+{
+    fill_shape(c, b, 4, 4, active ? task_active_stops : task_idle_stops, 4);
+    if (hover)
+        fill_shape(c, b, 4, 4, (const struct stop[]){{0, THEME_RGBA(160, 200, 255, 50)}}, 1);
+    outline_shape(c, b, 4, 4, THEME_RGBA(0, 0, 0, 200));
+    outline_shape(c, (struct box){b.x + 1, b.y + 1, b.w - 2, b.h - 2}, 3, 3,
+                  THEME_RGBA(255, 255, 255, active ? 120 : 60));
+}
+
+/* The round start orb: dark glass ball, glossy cap, teal glow from below. */
+static void theme_orb(Olivec_Canvas c, struct box b, int hover, int open)
+{
+    const int r = b.w / 2;
+    if (hover || open)
+        for (int y = b.y - 8; y < b.y + b.h + 8; ++y)
+            for (int x = b.x - 8; x < b.x + b.w + 8; ++x) {
+                const int dx = x - (b.x + r), dy = y - (b.y + r);
+                const int d = (int)isqrt((unsigned)(dx * dx + dy * dy)) - r;
+                if (d > 0 && d < 9) put(c, x, y, THEME_RGBA(90, 220, 255, (unsigned)(18 * (9 - d))));
+            }
+    fill_shape(c, b, r, r, orb_stops, 4);
+    if (open)
+        fill_shape(c, b, r, r, (const struct stop[]){{0, THEME_RGBA(0, 0, 0, 70)}}, 1);
+    const struct box cap = {b.x + 6, b.y + 3, b.w - 12, b.h / 2 - 2};
+    fill_shape(c, cap, cap.h < cap.w / 2 ? cap.h : cap.w / 2, 4, (const struct stop[]){{0, THEME_RGBA(255, 255, 255, 120)},
+                                                    {cap.h - 1, THEME_RGBA(255, 255, 255, 14)}}, 2);
+    outline_shape(c, b, r, r, THEME_RGBA(0, 0, 0, 230));
+    outline_shape(c, (struct box){b.x + 1, b.y + 1, b.w - 2, b.h - 2}, r - 1, r - 1,
+                  THEME_RGBA(170, 230, 255, 120));
 }
 
 /* Parabolic sine: the result is within -1024..1024, with the given period. */

@@ -15,7 +15,18 @@ typedef unsigned char input_u8;
 static unsigned input_width, input_height;
 static input_u8 mouse_packet[3];
 static unsigned mouse_phase;
-static unsigned keyboard_extended, keyboard_skip, keyboard_held;
+static unsigned keyboard_extended, keyboard_skip, keyboard_held, keyboard_shift;
+
+/* Scancode set 1 to US ASCII, without and with Shift. 0 = no character. */
+static const char ascii_plain[0x3a + 1] =
+    "\0\0" "1234567890-=" "\b\0" "qwertyuiop[]" "\n\0" "asdfghjkl;'`" "\0\\" "zxcvbnm,./" "\0*\0 ";
+static const char ascii_shift[0x3a + 1] =
+    "\0\0" "!@#$%^&*()_+" "\b\0" "QWERTYUIOP{}" "\n\0" "ASDFGHJKL:\"~" "\0|" "ZXCVBNM<>?" "\0*\0 ";
+
+static void text_push(struct desktop_input *state, char c)
+{
+    if (state->text_len < sizeof state->text) state->text[state->text_len++] = c;
+}
 
 static input_u8 input_in(unsigned short port)
 {
@@ -117,6 +128,16 @@ static void keyboard_byte(struct desktop_input *state, input_u8 byte)
     const unsigned released = byte & 0x80U;
     const unsigned code = byte & 0x7fU;
     unsigned key = DESKTOP_KEY_NONE;
+    if (!keyboard_extended && (code == 0x2aU || code == 0x36U)) {
+        keyboard_shift = !released;
+        keyboard_extended = 0U;
+        return;
+    }
+    /* Typed characters repeat with the keyboard's typematic rate. */
+    if (!released && code < 0x3aU && (!keyboard_extended || code == 0x1cU)) {
+        const char c = (keyboard_shift ? ascii_shift : ascii_plain)[code];
+        if (c) text_push(state, c);
+    }
     if (!keyboard_extended && code == 0x32U) key = DESKTOP_KEY_MEMORY;
     else if (!keyboard_extended && code == 0x01U) key = DESKTOP_KEY_ESCAPE;
     else if (code == 0x1cU) key = DESKTOP_KEY_ENTER;
@@ -153,7 +174,8 @@ int desktop_input_init(struct desktop_input *state,
     state->y = (int)(height / 2U);
     state->buttons = state->pressed = state->released = 0U;
     state->key = DESKTOP_KEY_NONE;
-    mouse_phase = keyboard_extended = keyboard_skip = keyboard_held = 0U;
+    state->text_len = 0U;
+    mouse_phase = keyboard_extended = keyboard_skip = keyboard_held = keyboard_shift = 0U;
 
     if (input_write(INPUT_STATUS_PORT, 0xadU) ||
         input_write(INPUT_STATUS_PORT, 0xa7U)) return -1;
@@ -189,6 +211,7 @@ void desktop_input_poll(struct desktop_input *state)
     if (!state || !input_width || !input_height) return;
     state->pressed = state->released = 0U;
     state->key = DESKTOP_KEY_NONE;
+    state->text_len = 0U;
     for (unsigned i = 0U; i < INPUT_BATCH_BYTES; ++i) {
         const unsigned status = input_in(INPUT_STATUS_PORT);
         if (!(status & INPUT_OUTPUT_FULL)) break;
