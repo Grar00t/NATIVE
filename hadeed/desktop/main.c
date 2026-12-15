@@ -8,6 +8,7 @@
 #include "icons.h"
 #include "text.h"
 #include "atlas.h"
+#include "rtc.h"
 
 #define BACK_BYTES ((usize)SCREEN_W * SCREEN_H * sizeof(u32))
 #define FB_VIRTUAL 0xffff800100000000UL
@@ -173,6 +174,59 @@ static void icon(int x, int y, const struct pixel_icon *art)
 }
 
 /* Appends text, or a number in decimal, to a bounded string. */
+#define CMOS_INDEX_PORT 0x70
+#define CMOS_DATA_PORT 0x71
+#define CMOS_REG_SECOND 0x00
+#define CMOS_REG_MINUTE 0x02
+#define CMOS_REG_HOUR 0x04
+#define CMOS_REG_DAY 0x07
+#define CMOS_REG_MONTH 0x08
+#define CMOS_REG_YEAR 0x09
+#define CMOS_REG_STATUS_A 0x0a
+#define CMOS_REG_STATUS_B 0x0b
+#define CMOS_UPDATE_IN_PROGRESS 0x80U
+#define CMOS_UPDATE_SPIN 100000U
+#define CMOS_READ_TRIES 4U
+
+static u8 cmos_read(u8 reg)
+{
+    u8 value;
+    __asm__ volatile ("outb %0, %1" : : "a" (reg), "Nd" ((u16)CMOS_INDEX_PORT));
+    __asm__ volatile ("inb %1, %0" : "=a" (value) : "Nd" ((u16)CMOS_DATA_PORT));
+    return value;
+}
+
+/* Reads the time registers once the update-in-progress flag is clear. */
+static int rtc_snapshot(struct rtc_raw *raw)
+{
+    for (unsigned spin = 0; spin < CMOS_UPDATE_SPIN; ++spin) {
+        if (cmos_read(CMOS_REG_STATUS_A) & CMOS_UPDATE_IN_PROGRESS) continue;
+        raw->second = cmos_read(CMOS_REG_SECOND);
+        raw->minute = cmos_read(CMOS_REG_MINUTE);
+        raw->hour = cmos_read(CMOS_REG_HOUR);
+        raw->day = cmos_read(CMOS_REG_DAY);
+        raw->month = cmos_read(CMOS_REG_MONTH);
+        raw->year = cmos_read(CMOS_REG_YEAR);
+        return 1;
+    }
+    return 0;
+}
+
+/* Two equal snapshots in a row rule out a read that straddled an update.
+ * Returns 0 when the registers never settle or do not hold a real date. */
+static int rtc_read(struct rtc_time *out)
+{
+    struct rtc_raw a, b;
+    if (!rtc_snapshot(&a)) return 0;
+    for (unsigned i = 0; i < CMOS_READ_TRIES; ++i) {
+        if (!rtc_snapshot(&b)) return 0;
+        if (rtc_raw_equal(&a, &b))
+            return rtc_decode(&b, cmos_read(CMOS_REG_STATUS_B), out);
+        a = b;
+    }
+    return 0;
+}
+
 static usize append(char *out, usize used, usize size, const char *s)
 {
     while (*s && used + 1 < size) out[used++] = *s++;
@@ -272,6 +326,7 @@ static void term_run(const char *cmd)
         term_print("help     this list\n"
                    "mem      physical memory from the Hadeed page allocator\n"
                    "uptime   time since boot, from the PIT at 100 Hz\n"
+                   "date     wall clock from the CMOS RTC\n"
                    "ver      kernel and desktop build\n"
                    "echo X   print X\n"
                    "memwin   open or close the memory window\n"
@@ -299,6 +354,19 @@ static void term_run(const char *cmd)
         used = append_number(out, used, sizeof out, t);
         append(out, used, sizeof out, " timer ticks)");
         term_print(out);
+    } else if (str_eq(cmd, "date")) {
+        struct rtc_time now;
+        char day[RTC_DATE_CHARS], hms[RTC_TIME_CHARS];
+        if (rtc_read(&now)) {
+            rtc_format_date(&now, day);
+            rtc_format_time(&now, hms);
+            used = append(out, 0, sizeof out, day);
+            used = append(out, used, sizeof out, " ");
+            append(out, used, sizeof out, hms);
+            term_print(out);
+        } else {
+            term_print("CMOS clock not readable");
+        }
     } else if (str_eq(cmd, "ver")) {
         term_print("Hadeed x86-64, freestanding C and assembly, no libc\n"
                    "desktop: Olive.c renderer, VBE 1024x768x32, PS/2 input");
@@ -677,13 +745,9 @@ static void draw(const struct desktop_input *input)
     icon(launcher_button_box.x + (launcher_button_box.w - 32) / 2,
          launcher_button_box.y + (launcher_button_box.h - 32) / 2, &icon_anvil32);
 
-    const u64 seconds = g_ticks / 100UL;
-    char clock[6] = {
-        (char)('0' + (seconds / 60UL / 10UL) % 10UL),
-        (char)('0' + (seconds / 60UL) % 10UL), ':',
-        (char)('0' + (seconds / 10UL) % 6UL),
-        (char)('0' + seconds % 10UL), '\0'
-    };
+    char clock[RTC_TIME_CHARS] = "--:--:--";
+    struct rtc_time now;
+    if (rtc_read(&now)) rtc_format_time(&now, clock);
     write_text(&face_ui, 24, 747, ALIGN_LEFT, clock, WHITE);
     icon(clock_tray_box.x + clock_tray_box.w - 24, clock_tray_box.y + 10, &icon_anvil16);
     if (launcher_open) draw_launcher(input);
@@ -714,6 +778,18 @@ void kmain(void)
     debug_number(usable_pages);
     debug_text("\nBACKBUFFER_BYTES "); debug_number(BACK_BYTES);
     debug_text("\n");
+    {
+        struct rtc_time boot_time;
+        char day[RTC_DATE_CHARS], hms[RTC_TIME_CHARS];
+        if (rtc_read(&boot_time)) {
+            rtc_format_date(&boot_time, day);
+            rtc_format_time(&boot_time, hms);
+            debug_text("DESKTOP_CLOCK "); debug_text(day);
+            debug_text(" "); debug_text(hms); debug_text("\n");
+        } else {
+            debug_text("DESKTOP_CLOCK unavailable\n");
+        }
+    }
 
     for (;;) {
         const int old_x = input.x, old_y = input.y;

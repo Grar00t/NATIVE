@@ -107,7 +107,14 @@ $(BUILD)/qmp-json.o: ../third_party/yyjson/yyjson.c ../third_party/yyjson/yyjson
 $(BUILD)/desktop-check: desktop/check.cpp $(BUILD)/qmp-json.o
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror -I../third_party/yyjson $^ -o $@
 
-check: $(IMAGE) text-test $(BUILD)/desktop-check
+$(BUILD)/rtc-test: desktop/rtc_test.c desktop/rtc.h
+	mkdir -p $(dir $@)
+	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -Idesktop $< -o $@
+
+rtc-test: $(BUILD)/rtc-test
+	$(BUILD)/rtc-test
+
+check: $(IMAGE) text-test rtc-test $(BUILD)/desktop-check
 	$(BUILD)/generate-icons --test desktop/icons.txt
 	QEMU="$(QEMU)" $(BUILD)/desktop-check $(IMAGE)
 
@@ -119,4 +126,4 @@ run: $(IMAGE)
 
 -include $(OBJECTS:.o=.d)
 
-.PHONY: all check run
+.PHONY: all check run rtc-test
