@@ -1,0 +1,553 @@
+{
+  "$description": "C11 identity tokens. DTCG Format Module 2025.10. Colours sampled from the C11 mockups, adjusted only where WCAG AA failed.",
+  "color": {
+    "$type": "color",
+    "primitive": {
+      "ember": {
+        "300": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              1.0,
+              0.6431,
+              0.3608
+            ],
+            "hex": "#FFA45C"
+          }
+        },
+        "500": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.9804,
+              0.4784,
+              0.0392
+            ],
+            "hex": "#FA7A0A"
+          },
+          "$description": "Brand orange, sampled from the mockup mark and memory bar."
+        },
+        "600": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.8784,
+              0.3961,
+              0.0392
+            ],
+            "hex": "#E0650A"
+          }
+        },
+        "700": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.702,
+              0.2902,
+              0.0314
+            ],
+            "hex": "#B34A08"
+          },
+          "$description": "Orange for icons and large text on light surfaces."
+        },
+        "800": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.5608,
+              0.2275,
+              0.0235
+            ],
+            "hex": "#8F3A06"
+          },
+          "$description": "Orange for body text on light surfaces."
+        }
+      },
+      "charcoal": {
+        "950": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.0275,
+              0.0314,
+              0.0431
+            ],
+            "hex": "#07080B"
+          },
+          "$description": "Sampled from the dark top bar."
+        },
+        "900": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.051,
+              0.0549,
+              0.0706
+            ],
+            "hex": "#0D0E12"
+          },
+          "$description": "Sampled from the dark wallpaper sky."
+        },
+        "800": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.0863,
+              0.0902,
+              0.1098
+            ],
+            "hex": "#16171C"
+          }
+        },
+        "700": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.1412,
+              0.149,
+              0.1765
+            ],
+            "hex": "#24262D"
+          }
+        },
+        "600": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.2275,
+              0.2392,
+              0.2745
+            ],
+            "hex": "#3A3D46"
+          }
+        }
+      },
+      "sand": {
+        "50": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              1.0,
+              0.9647,
+              0.9333
+            ],
+            "hex": "#FFF6EE"
+          }
+        },
+        "100": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.9843,
+              0.902,
+              0.8314
+            ],
+            "hex": "#FBE6D4"
+          },
+          "$description": "Sampled from the light wallpaper sky."
+        },
+        "200": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.949,
+              0.8275,
+              0.7294
+            ],
+            "hex": "#F2D3BA"
+          }
+        }
+      },
+      "ink": {
+        "900": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.102,
+              0.0902,
+              0.0863
+            ],
+            "hex": "#1A1716"
+          }
+        },
+        "600": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.3529,
+              0.3216,
+              0.302
+            ],
+            "hex": "#5A524D"
+          }
+        }
+      },
+      "fog": {
+        "100": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.949,
+              0.949,
+              0.9569
+            ],
+            "hex": "#F2F2F4"
+          }
+        },
+        "300": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.7255,
+              0.7333,
+              0.7608
+            ],
+            "hex": "#B9BBC2"
+          }
+        },
+        "400": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.5569,
+              0.5686,
+              0.6039
+            ],
+            "hex": "#8E919A"
+          }
+        }
+      },
+      "silver": {
+        "400": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.7882,
+              0.7961,
+              0.8157
+            ],
+            "hex": "#C9CBD0"
+          },
+          "$description": "The 11 numeral metal tone. Display only, never text on light."
+        }
+      }
+    },
+    "theme": {
+      "dark": {
+        "surface": {
+          "$value": "{color.primitive.charcoal.950}"
+        },
+        "surfaceRaised": {
+          "$value": "{color.primitive.charcoal.800}"
+        },
+        "border": {
+          "$value": "{color.primitive.charcoal.600}"
+        },
+        "text": {
+          "$value": "{color.primitive.fog.100}"
+        },
+        "textMuted": {
+          "$value": "{color.primitive.fog.400}"
+        },
+        "accent": {
+          "$value": "{color.primitive.ember.500}"
+        },
+        "accentText": {
+          "$value": "{color.primitive.ember.500}"
+        },
+        "focusRing": {
+          "$value": "{color.primitive.ember.300}"
+        },
+        "meterTrack": {
+          "$value": "{color.primitive.charcoal.700}"
+        },
+        "meterFill": {
+          "$value": "{color.primitive.ember.500}"
+        }
+      },
+      "light": {
+        "surface": {
+          "$value": "{color.primitive.sand.50}"
+        },
+        "surfaceRaised": {
+          "$value": "{color.primitive.sand.100}"
+        },
+        "border": {
+          "$value": "{color.primitive.sand.200}"
+        },
+        "text": {
+          "$value": "{color.primitive.ink.900}"
+        },
+        "textMuted": {
+          "$value": "{color.primitive.ink.600}"
+        },
+        "accent": {
+          "$value": "{color.primitive.ember.500}",
+          "$description": "Fills and large marks only. Fails as text on light (2.5:1)."
+        },
+        "accentText": {
+          "$value": "{color.primitive.ember.800}"
+        },
+        "focusRing": {
+          "$value": "{color.primitive.ember.700}"
+        },
+        "meterTrack": {
+          "$value": "{color.primitive.sand.200}"
+        },
+        "meterFill": {
+          "$value": "{color.primitive.ember.700}"
+        }
+      }
+    }
+  },
+  "space": {
+    "$type": "dimension",
+    "1": {
+      "$value": {
+        "value": 4,
+        "unit": "px"
+      }
+    },
+    "2": {
+      "$value": {
+        "value": 8,
+        "unit": "px"
+      }
+    },
+    "3": {
+      "$value": {
+        "value": 12,
+        "unit": "px"
+      }
+    },
+    "4": {
+      "$value": {
+        "value": 16,
+        "unit": "px"
+      }
+    },
+    "6": {
+      "$value": {
+        "value": 24,
+        "unit": "px"
+      }
+    },
+    "8": {
+      "$value": {
+        "value": 32,
+        "unit": "px"
+      }
+    }
+  },
+  "radius": {
+    "$type": "dimension",
+    "sm": {
+      "$value": {
+        "value": 4,
+        "unit": "px"
+      }
+    },
+    "md": {
+      "$value": {
+        "value": 8,
+        "unit": "px"
+      }
+    },
+    "lg": {
+      "$value": {
+        "value": 12,
+        "unit": "px"
+      }
+    }
+  },
+  "font": {
+    "family": {
+      "$type": "fontFamily",
+      "ui": {
+        "$value": [
+          "Noto Sans Arabic",
+          "Noto Sans"
+        ],
+        "$description": "One stack for both scripts. Vendored OFL font files, no network fetch."
+      },
+      "mono": {
+        "$value": [
+          "Noto Sans Mono"
+        ]
+      }
+    },
+    "weight": {
+      "$type": "fontWeight",
+      "regular": {
+        "$value": 400
+      },
+      "medium": {
+        "$value": 500
+      },
+      "bold": {
+        "$value": 700
+      }
+    }
+  },
+  "duration": {
+    "$type": "duration",
+    "fast": {
+      "$value": {
+        "value": 120,
+        "unit": "ms"
+      }
+    },
+    "base": {
+      "$value": {
+        "value": 200,
+        "unit": "ms"
+      }
+    }
+  },
+  "typography": {
+    "$type": "typography",
+    "body": {
+      "$value": {
+        "fontFamily": "{font.family.ui}",
+        "fontSize": {
+          "value": 14,
+          "unit": "px"
+        },
+        "fontWeight": "{font.weight.regular}",
+        "letterSpacing": {
+          "value": 0,
+          "unit": "px"
+        },
+        "lineHeight": 1.6
+      },
+      "$description": "lineHeight 1.6 leaves room for Arabic marks."
+    },
+    "label": {
+      "$value": {
+        "fontFamily": "{font.family.ui}",
+        "fontSize": {
+          "value": 13,
+          "unit": "px"
+        },
+        "fontWeight": "{font.weight.medium}",
+        "letterSpacing": {
+          "value": 0,
+          "unit": "px"
+        },
+        "lineHeight": 1.5
+      }
+    },
+    "metric": {
+      "$value": {
+        "fontFamily": "{font.family.ui}",
+        "fontSize": {
+          "value": 24,
+          "unit": "px"
+        },
+        "fontWeight": "{font.weight.bold}",
+        "letterSpacing": {
+          "value": 0,
+          "unit": "px"
+        },
+        "lineHeight": 1.2
+      },
+      "$description": "Memory widget value. Tabular figures."
+    }
+  },
+  "component": {
+    "memoryMeter": {
+      "height": {
+        "$type": "dimension",
+        "$value": {
+          "value": 6,
+          "unit": "px"
+        }
+      },
+      "radius": {
+        "$type": "dimension",
+        "$value": "{radius.sm}"
+      },
+      "warnAt": {
+        "$type": "number",
+        "$value": 0.85,
+        "$description": "used/total ratio at which the fill switches to warning."
+      }
+    }
+  },
+  "$extensions": {
+    "sa.c11.contrastPairs": [
+      {
+        "fg": "color.theme.dark.text",
+        "bg": "color.theme.dark.surface",
+        "min": 4.5,
+        "use": "dark body text"
+      },
+      {
+        "fg": "color.theme.dark.text",
+        "bg": "color.theme.dark.surfaceRaised",
+        "min": 4.5,
+        "use": "dark card text"
+      },
+      {
+        "fg": "color.theme.dark.textMuted",
+        "bg": "color.theme.dark.surfaceRaised",
+        "min": 4.5,
+        "use": "dark muted text"
+      },
+      {
+        "fg": "color.theme.dark.accentText",
+        "bg": "color.theme.dark.surface",
+        "min": 4.5,
+        "use": "dark orange text"
+      },
+      {
+        "fg": "color.theme.dark.meterFill",
+        "bg": "color.theme.dark.meterTrack",
+        "min": 3,
+        "use": "dark meter fill vs track"
+      },
+      {
+        "fg": "color.theme.dark.focusRing",
+        "bg": "color.theme.dark.surface",
+        "min": 3,
+        "use": "dark focus ring"
+      },
+      {
+        "fg": "color.theme.light.text",
+        "bg": "color.theme.light.surface",
+        "min": 4.5,
+        "use": "light body text"
+      },
+      {
+        "fg": "color.theme.light.text",
+        "bg": "color.theme.light.surfaceRaised",
+        "min": 4.5,
+        "use": "light card text"
+      },
+      {
+        "fg": "color.theme.light.textMuted",
+        "bg": "color.theme.light.surfaceRaised",
+        "min": 4.5,
+        "use": "light muted text"
+      },
+      {
+        "fg": "color.theme.light.accentText",
+        "bg": "color.theme.light.surface",
+        "min": 4.5,
+        "use": "light orange text"
+      },
+      {
+        "fg": "color.theme.light.meterFill",
+        "bg": "color.theme.light.surface",
+        "min": 3,
+        "use": "light meter fill vs card"
+      },
+      {
+        "fg": "color.theme.light.focusRing",
+        "bg": "color.theme.light.surface",
+        "min": 3,
+        "use": "light focus ring"
+      }
+    ]
+  }
+}
