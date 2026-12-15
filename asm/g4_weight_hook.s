@@ -27,23 +27,6 @@
 
 .section .rodata
 
-# === BEGIN V 1D RODATA ===
-g4_v1d_shard_0_path:
-        .asciz "/home/user/Downloads/model-00001-of-00002.safetensors"
-# === END V 1D RODATA ===
-
-# === BEGIN T NS RODATA ===
-g4_tns_shard_0_path:
-        .asciz "/home/user/Downloads/model-00001-of-00002.safetensors"
-g4_tns_shard_1_path:
-        .asciz "/home/user/Downloads/model-00002-of-00002.safetensors"
-# === END T NS RODATA ===
-
-g4_shard1_path:
-        .asciz "/home/user/Downloads/model-00001-of-00002.safetensors"
-g4_shard2_path:
-        .asciz "/home/user/Downloads/model-00002-of-00002.safetensors"
-
 .section .bss
 .balign 64
 .global g4_active_ln_buf, g4_active_scalar_buf, g4_active_k_norm_buf, g4_active_q_norm_buf, g4_active_v_ln_buf
@@ -6164,52 +6147,21 @@ g4_layer_weight_hook:
         jne .Lskip_l0_gate_sweep
         mov qword ptr [rip+g4_l0_gate_sweep_done], 1
 
-        push r12
-        push r13
-        push r14
-
-        xor r12, r12
-        mov r13, 220
-        movabs r14, 3062317258
-.Ll0_gate_loop:
-        cmp r12, r13
-        jae .Ll0_gate_done_full
-
+        movabs rax, 3293003978
+        push rax
         lea rdi, [rip+g4_v1d_shard_0_path]
         lea rsi, [rip+g4_nd_window_buf]
-        mov rdx, 1048576
-        mov rcx, r14
-        call g4_read_exact_at
+        movabs rdx, 3062317258
+        mov rcx, 220
+        lea r8, [rip+g4_l0_gate_sweep_chunks]
+        mov r9, 524288
+        call g4_stage_nd_span
+        add rsp, 8
         test rax, rax
-        jnz .Ll0_gate_fail
-
-        inc qword ptr [rip+g4_l0_gate_sweep_chunks]
-        add r14, 1048576
-        inc r12
-        jmp .Ll0_gate_loop
-
-.Ll0_gate_done_full:
-        lea rdi, [rip+g4_v1d_shard_0_path]
-        lea rsi, [rip+g4_nd_window_buf]
-        mov rdx, 524288
-        movabs rcx, 3293003978
-        call g4_read_exact_at
-        test rax, rax
-        jnz .Ll0_gate_fail
+        jnz .Lhook_fail
 
         movzx eax, word ptr [rip+g4_nd_window_buf + 524286]
         mov word ptr [rip+g4_l0_gate_last_u16], ax
-
-        pop r14
-        pop r13
-        pop r12
-        jmp .Lskip_l0_gate_sweep
-
-.Ll0_gate_fail:
-        pop r14
-        pop r13
-        pop r12
-        jmp .Lhook_fail
 .Lskip_l0_gate_sweep:
 # === END L0 GATE SWEEP ===
 

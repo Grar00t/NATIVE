@@ -10,6 +10,13 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+/* The children below must die of the real SIGSEGV. ASan would catch it and exit
+ * normally, so this binary leaves SEGV to the kernel. */
+#if defined(__SANITIZE_ADDRESS__)
+const char *__asan_default_options(void);
+const char *__asan_default_options(void) { return "handle_segv=0"; }
+#endif
+
 static int failures;
 
 #define EXPECT(cond, what) do { \

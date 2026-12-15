@@ -65,6 +65,8 @@ for module in native lowlevel; do
     cp "$src/"*.[ch] "$src/Makefile" "$work/retrieval/$module/"
 done
 cp "$root/retrieval/lowlevel/test_cli.sh" "$work/retrieval/lowlevel/"
+mkdir -p "$work/retrieval/search"
+cp "$root/retrieval/search/niyah_url.c" "$root/retrieval/search/niyah_url.h" "$work/retrieval/search/"
 make -C "$work/retrieval/native" -j"$jobs" "CC=${CC:-cc}" \
     "CFLAGS=-std=c11 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow $flags" "LDLIBS=$link -lm" test
 make -C "$work/retrieval/lowlevel" -j"$jobs" "CC=${CC:-cc}" \
