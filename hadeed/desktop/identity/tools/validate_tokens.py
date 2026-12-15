@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Validate a DTCG token file: JSON Schema 2020-12, then semantic checks the schema cannot express.
 Verification tooling only. Usage: python3 -I tools/validate_tokens.py tokens/c11.tokens.json tokens/c11.tokens.schema.json"""
-import json, re, sys
+import json, pathlib, re, sys
 from jsonschema import Draft202012Validator
 
 ALIAS = re.compile(r"^\{([^{}]+)\}$")
@@ -33,8 +33,8 @@ def lookup(doc, dotted):
     return node if isinstance(node, dict) and "$value" in node else None
 
 def main(tok_path, schema_path):
-    doc = json.load(open(tok_path, encoding="utf-8"))
-    schema = json.load(open(schema_path, encoding="utf-8"))
+    doc = json.loads(pathlib.Path(tok_path).read_text(encoding="utf-8"))
+    schema = json.loads(pathlib.Path(schema_path).read_text(encoding="utf-8"))
     Draft202012Validator.check_schema(schema)
     errs = [f"schema: /{'/'.join(map(str, e.absolute_path))}: {e.message[:120]}"
             for e in Draft202012Validator(schema).iter_errors(doc)]

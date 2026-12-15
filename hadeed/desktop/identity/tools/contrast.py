@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """WCAG 2.x contrast check for every text/background pair declared in the token file.
 Verification tooling only; not shipped in the OS. Usage: python3 -I tools/contrast.py tokens/c11.tokens.json"""
-import json, sys
+import json, pathlib, sys
 
 def lin(c):
     c /= 255
@@ -23,7 +23,7 @@ def resolve(doc, ref):
     v = node['$value']
     return resolve(doc, v) if isinstance(v, str) and v.startswith('{') else v['hex']
 
-doc = json.load(open(sys.argv[1], encoding='utf-8'))
+doc = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
 pairs = doc['$extensions']['sa.c11.contrastPairs']
 fail = 0
 for p in pairs:

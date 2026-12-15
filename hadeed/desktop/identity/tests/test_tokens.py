@@ -1,5 +1,5 @@
 """Run: python3 -I -m unittest discover -s tests  (from the repo root)"""
-import copy, io, json, os, subprocess, sys, tempfile, unittest
+import copy, io, json, os, pathlib, subprocess, sys, tempfile, unittest
 from contextlib import redirect_stdout
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -8,7 +8,7 @@ import validate_tokens as V  # noqa: E402
 
 TOK = os.path.join(ROOT, "tokens", "c11.tokens.json")
 SCH = os.path.join(ROOT, "tokens", "c11.tokens.schema.json")
-BASE = json.load(open(TOK, encoding="utf-8"))
+BASE = json.loads(pathlib.Path(TOK).read_text(encoding="utf-8"))
 
 def run(doc):
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as f:
