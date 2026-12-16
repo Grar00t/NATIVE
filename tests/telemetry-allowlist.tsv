@@ -69,6 +69,6 @@ retrieval/websearch/niyah_searchd.c	host	c089f0adcda65f7b	Loopback address text 
 retrieval/websearch/niyah_searchd.c	net	cbe42115000ef0a1	Search server listening on 127.0.0.1; its only outbound socket goes to a llama-server on 127.0.0.1.
 retrieval/websearch/seeds_sa.txt	host	9abb6dac237bef14	Start addresses of public sites for the crawler, chosen by the operator.
 retrieval/websearch/test.sh	host	be2798833752374f	Loopback and reserved example addresses used as test fixtures.
-retrieval/websearch/test.sh	net	43d352ba1c378db2	Calls the test server on loopback with curl.
+retrieval/websearch/test.sh	net	32c7e4d0838eda97	Calls the test server on loopback with curl.
 retrieval/websearch/web/favicon.svg	host	71a3c56ccb8809f8	The SVG XML namespace address required by the format. Nothing is fetched.
 retrieval/websearch/web/logo.svg	host	c5f711e1d2e298b7	The SVG XML namespace address required by the format. Nothing is fetched.

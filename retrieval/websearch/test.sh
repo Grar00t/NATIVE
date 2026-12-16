@@ -44,4 +44,6 @@ curl -s -o /dev/null -w '%{http_code}' "$url/v1/translate?q=hi&to=ar" | grep -qx
 printf '%s\n' 'not json' > "$d/empty.jsonl"
 if "$bin" index "$d/empty.jsonl" "$d/s.db" >/dev/null 2>&1; then fail empty-index-accepted; fi
 get 'water' | grep -q 'b.example' || fail live-index-lost
+sqlite3 "$d/s.db" 'PRAGMA user_version=1'
+curl -s -o /dev/null -w '%{http_code}' "$url/health" | grep -qx 503 || fail old-index-reported
 echo "NIYAH_SEARCHD_TEST=PASS"

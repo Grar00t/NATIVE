@@ -173,6 +173,7 @@ static int build_into(const char *jsonl, const char *dbpath) {
     int rc = 1;
     if (sqlite3_open(dbpath, &db) != SQLITE_OK || add_functions(db)) goto done;
     if (run(db, "BEGIN IMMEDIATE;"
+                "PRAGMA user_version=2;"
                 "DROP TABLE IF EXISTS pages; DROP TABLE IF EXISTS fts;"
                 "CREATE TABLE pages(id INTEGER PRIMARY KEY, url TEXT UNIQUE NOT NULL,"
                 " title TEXT NOT NULL, body TEXT NOT NULL);") != SQLITE_OK) goto done;
@@ -218,7 +219,8 @@ static int count_pages(const char *dbpath) {
     sqlite3_stmt *st = NULL;
     int n = -1;
     if (sqlite3_open_v2(dbpath, &db, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK &&
-        sqlite3_prepare_v2(db, "SELECT count(*) FROM pages", -1, &st, NULL) == SQLITE_OK &&
+        sqlite3_prepare_v2(db, "SELECT count(*) FROM pages, pragma_user_version WHERE user_version=2",
+                           -1, &st, NULL) == SQLITE_OK &&
         sqlite3_step(st) == SQLITE_ROW)
         n = sqlite3_column_int(st, 0);
     sqlite3_finalize(st);
