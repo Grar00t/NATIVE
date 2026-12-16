@@ -1,0 +1,7 @@
+[Unit]
+Description=Niyah crawl and re-index
+
+[Service]
+Type=oneshot
+Nice=10
+ExecStart=/bin/sh %h/.local/lib/niyah/refresh.sh

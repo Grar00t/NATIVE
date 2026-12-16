@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>نية — بحث</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<style>
+:root{color-scheme:light dark;--bg:#FAF8F3;--fg:#14211F;--link:#0E6B62;--line:#c9c5b8;--card:#fff}
+@media(prefers-color-scheme:dark){:root{--bg:#14211F;--fg:#FAF8F3;--link:#7FD1C5;--line:#3b4b48;--card:#1b2b28}}
+*{box-sizing:border-box}
+body{margin:0;font:16px/1.7 "IBM Plex Sans Arabic","Noto Sans Arabic",system-ui,sans-serif;background:var(--bg);color:var(--fg)}
+nav{display:flex;justify-content:flex-end;padding:12px 20px}
+select,button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:999px;padding:6px 16px;cursor:pointer}
+.wrap{max-width:700px;margin:0 auto;padding:0 20px 60px}
+header{display:flex;align-items:center;justify-content:center;gap:14px;margin:14vh 0 24px}
+header img{width:72px;height:72px}
+h1{font-size:52px;margin:0;color:var(--link)}
+body.has-results header{margin:0 0 12px;justify-content:flex-start}
+body.has-results header img{width:36px;height:36px}
+body.has-results h1{font-size:26px}
+form{display:flex;gap:8px}
+input{flex:1;min-width:0;font:inherit;font-size:18px;padding:12px 22px;border:1px solid var(--line);border-radius:999px;background:var(--card);color:inherit}
+input:focus-visible,button:focus-visible,select:focus-visible,a:focus-visible{outline:3px solid #C8993A;outline-offset:2px}
+article{margin:24px 0}
+article a{font-size:19px;color:var(--link);text-decoration:none}
+article a:hover{text-decoration:underline}
+article small{display:block;opacity:.7;overflow-wrap:anywhere}
+article p{margin:4px 0;overflow-wrap:anywhere}
+article button{font-size:13px;padding:2px 12px}
+.tr{border-inline-start:3px solid #C8993A;padding-inline-start:10px}
+</style>
+</head>
+<body>
+<nav><select id="lang" aria-label="language">
+<option value="ar">العربية</option><option value="en">English</option><option value="fr">Français</option>
+<option value="es">Español</option><option value="tr">Türkçe</option><option value="ur">اردو</option><option value="zh">中文</option>
+</select></nav>
+<div class="wrap">
+<header><img src="/logo.svg" alt=""><h1 id="h">نية</h1></header>
+<form id="f" role="search">
+<input id="q" type="search" dir="auto" maxlength="90" autofocus required aria-label="search">
+<button id="go">بحث</button>
+</form>
+<p id="status" role="status"></p>
+<main id="out"></main>
+<button id="more" type="button" hidden>المزيد</button>
+</div>
+<script>
+const T={ /* name, search, more, none, failed, translate, translating, translation unavailable */
+ar:["نية","بحث","المزيد","لا توجد نتائج","تعذّر البحث","ترجم","جارٍ الترجمة…","الترجمة غير متاحة"],
+en:["Niyah","Search","More","No results","Search failed","Translate","Translating…","Translation unavailable"],
+fr:["Niyah","Rechercher","Plus","Aucun résultat","Échec de la recherche","Traduire","Traduction…","Traduction indisponible"],
+es:["Niyah","Buscar","Más","Sin resultados","Error de búsqueda","Traducir","Traduciendo…","Traducción no disponible"],
+tr:["Niyah","Ara","Daha fazla","Sonuç yok","Arama başarısız","Çevir","Çevriliyor…","Çeviri kullanılamıyor"],
+ur:["نیہ","تلاش","مزید","کوئی نتیجہ نہیں","تلاش ناکام","ترجمہ کریں","ترجمہ ہو رہا ہے…","ترجمہ دستیاب نہیں"],
+zh:["Niyah","搜索","更多","没有结果","搜索失败","翻译","翻译中…","无法翻译"]};
+const $=id=>document.getElementById(id);
+let lang="ar",query="",offset=0;
+function setLang(l){if(!T[l])l="ar";lang=l;$("lang").value=l;document.documentElement.lang=l;
+  document.documentElement.dir=(l==="ar"||l==="ur")?"rtl":"ltr";
+  [$("h").textContent,$("go").textContent,$("more").textContent]=T[l];
+  document.title=T[l][0]+" — "+T[l][1];
+  for(const b of document.querySelectorAll("button.t"))b.textContent=T[l][5];
+  try{localStorage.setItem("lang",l);}catch(e){}}
+$("lang").onchange=e=>setLang(e.target.value);
+function el(tag,text){const e=document.createElement(tag);e.textContent=text;e.dir="auto";return e;}
+async function translate(art,text,btn){
+  btn.disabled=true;const out=art.querySelector(".tr")||art.appendChild(el("p",""));out.className="tr";
+  out.textContent=T[lang][6];
+  try{const r=await fetch("/v1/translate?to="+lang+"&q="+encodeURIComponent([...text].slice(0,200).join("")));
+    if(!r.ok)throw new Error(r.status);out.textContent=(await r.json()).text;
+  }catch(e){out.textContent=T[lang][7];}
+  btn.disabled=false;}
+async function load(){
+  const asked=query;
+  try{
+    const r=await fetch("/v1/search?limit=10&offset="+offset+"&q="+encodeURIComponent(asked));
+    if(!r.ok)throw new Error(r.status);
+    const {results}=await r.json();
+    if(asked!==query)return;
+    for(const x of results){
+      if(!/^https?:\/\//i.test(x.url))continue;
+      const a=el("a",x.title||x.url);a.href=x.url;a.rel="noreferrer noopener";
+      const art=document.createElement("article");
+      const b=el("button",T[lang][5]);b.type="button";b.className="t";
+      b.onclick=()=>translate(art,(x.title+". "+x.snippet),b);
+      art.append(a,el("small",x.url),el("p",x.snippet),b);$("out").append(art);
+    }
+    offset+=results.length;
+    $("status").textContent=offset?"":T[lang][3];
+    $("more").hidden=results.length<10;
+  }catch(e){$("status").textContent=T[lang][4];}
+}
+function start(){query=$("q").value.trim();offset=0;$("out").replaceChildren();$("more").hidden=true;
+  $("status").textContent="";document.body.classList.toggle("has-results",!!query);if(query)load();}
+$("f").onsubmit=e=>{e.preventDefault();history.pushState(null,"","?q="+encodeURIComponent($("q").value));start();};
+$("more").onclick=load;
+function fromUrl(){$("q").value=new URLSearchParams(location.search).get("q")||"";start();}
+addEventListener("popstate",fromUrl);
+let saved=null;try{saved=localStorage.getItem("lang");}catch(e){}
+setLang(saved||(navigator.language||"ar").slice(0,2));
+fromUrl();
+</script>
+</body>
+</html>

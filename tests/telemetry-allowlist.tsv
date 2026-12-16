@@ -55,3 +55,20 @@ model/tests/test_rag_retry.c	net	909445bee346dfad	Local loopback test socket/lis
 third_party/yyjson/yyjson.c	host	5fe55bc70516cd79	Vendored third-party yyjson source comments/URLs.
 third_party/yyjson/yyjson.h	host	5587a8447391ef5a	Vendored third-party yyjson header RFC/spec URLs.
 engine/phalanx_gate.cu	ident	6c140ceca97470cc	negated mention in file header: "No cuBLAS, framework, network, ... or telemetry."
+retrieval/websearch/Makefile	net	25892a90dbde4209	Links libcurl into the web crawler, a host tool that is never part of the Hadeed image.
+retrieval/websearch/brand/logo-ar.svg	host	5c2394723f15aa0d	The SVG XML namespace address required by the format. Nothing is fetched.
+retrieval/websearch/brand/logo-en-dark.svg	host	7c8e00378a446950	The SVG XML namespace address required by the format. Nothing is fetched.
+retrieval/websearch/brand/logo-en.svg	host	4db65eb9fb3e7838	The SVG XML namespace address required by the format. Nothing is fetched.
+retrieval/websearch/brand/logo-mark-mono.svg	host	3d362a4af25bee86	The SVG XML namespace address required by the format. Nothing is fetched.
+retrieval/websearch/brand/logo-mark.svg	host	1c3fa97634fea32b	The SVG XML namespace address required by the format. Nothing is fetched.
+retrieval/websearch/brand/social-card.svg	host	8cf532b1c9dbd333	The SVG XML namespace address required by the format. Nothing is fetched.
+retrieval/websearch/niyah_crawl.c	host	6f9e0d224220973f	Hosts the link filter skips, plus self-test addresses. None is a fixed destination.
+retrieval/websearch/niyah_crawl.c	ident	ea718bc2497d8589	The word analytics in the filter that skips tracker hosts. Nothing is reported anywhere.
+retrieval/websearch/niyah_crawl.c	net	d63d634a298f0c89	The web crawler: fetching public pages is its purpose. It runs only when the operator starts it or enables its timer.
+retrieval/websearch/niyah_searchd.c	host	c089f0adcda65f7b	Loopback address text and documentation of the local listener.
+retrieval/websearch/niyah_searchd.c	net	cbe42115000ef0a1	Search server listening on 127.0.0.1; its only outbound socket goes to a llama-server on 127.0.0.1.
+retrieval/websearch/seeds_sa.txt	host	9abb6dac237bef14	Start addresses of public sites for the crawler, chosen by the operator.
+retrieval/websearch/test.sh	host	be2798833752374f	Loopback and reserved example addresses used as test fixtures.
+retrieval/websearch/test.sh	net	43d352ba1c378db2	Calls the test server on loopback with curl.
+retrieval/websearch/web/favicon.svg	host	71a3c56ccb8809f8	The SVG XML namespace address required by the format. Nothing is fetched.
+retrieval/websearch/web/logo.svg	host	c5f711e1d2e298b7	The SVG XML namespace address required by the format. Nothing is fetched.

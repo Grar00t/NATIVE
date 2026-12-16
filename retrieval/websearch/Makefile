@@ -17,7 +17,7 @@ $(OUT)/niyah-crawl: niyah_crawl.c $(SEARCH)/niyah_crawler.c $(SEARCH)/niyah_url.
 test: all
 	$(CC) -std=c11 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -I$(SEARCH) -o $(OUT)/niyah-crawl-asan niyah_crawl.c $(SEARCH)/niyah_crawler.c $(SEARCH)/niyah_url.c -lcurl
 	ASAN_OPTIONS=detect_leaks=0 $(OUT)/niyah-crawl-asan --selftest
-	sh test.sh $(OUT)/niyah-searchd ui.html
+	sh test.sh $(OUT)/niyah-searchd web
 
 clean:
 	rm -rf $(OUT)

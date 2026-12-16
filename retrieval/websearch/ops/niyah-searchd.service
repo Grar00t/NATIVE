@@ -1,0 +1,13 @@
+[Unit]
+Description=Niyah search server (loopback)
+StartLimitIntervalSec=0
+
+[Service]
+Environment=NIYAH_LLM_PORT=8090
+ExecStart=%h/.local/lib/niyah/niyah-searchd serve %h/niyah-data/search.db %h/.local/lib/niyah/web 8081
+Restart=always
+RestartSec=2
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

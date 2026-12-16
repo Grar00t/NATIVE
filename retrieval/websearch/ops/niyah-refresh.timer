@@ -1,0 +1,9 @@
+[Unit]
+Description=Daily Niyah crawl and re-index
+
+[Timer]
+OnCalendar=*-*-* 03:17
+Persistent=true
+
+[Install]
+WantedBy=timers.target
