@@ -9,6 +9,10 @@
 <style>
 :root{--bg:#F7F8F7;--surface:#fff;--ink:#0B1F2A;--mute:#5B6B73;--line:#DCE2E1;--brand:#0E6B62;--on:#fff;--accent:#C8993A;color-scheme:light}
 :root[data-theme=dark]{--bg:#081419;--surface:#0F222A;--ink:#EDF3F2;--mute:#9BB0B5;--line:#22393F;--brand:#4FBFAF;--on:#04201C;color-scheme:dark}
+:root[data-theme=sand]{--bg:#F6EFE2;--surface:#FFFBF2;--ink:#2B2116;--mute:#6E5E48;--line:#E2D5BD;--brand:#8A4B14;--on:#fff;--accent:#0E6B62}
+:root[data-theme=orbit]{--bg:#05060D;--surface:#0D1020;--ink:#E8EDF8;--mute:#8B93AD;--line:#1E2440;--brand:#00F0FF;--on:#021316;--accent:#7C5CFF;color-scheme:dark}
+:root[data-theme=green]{--bg:#F4F7F4;--surface:#fff;--ink:#0C2416;--mute:#4F6657;--line:#D5E2D8;--brand:#0B6B3A;--on:#fff;--accent:#B08D2F}
+:root[data-theme=contrast]{--bg:#000;--surface:#000;--ink:#fff;--mute:#E6E6E6;--line:#fff;--brand:#FFD400;--on:#000;--accent:#00E5FF;color-scheme:dark}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 html{background:var(--bg)}
@@ -51,7 +55,7 @@ article p{margin:0;overflow-wrap:anywhere}
 #more{display:flex;margin:24px auto;border:1px solid var(--line);padding:10px 22px}
 #more[hidden]{display:none}
 footer{display:flex;gap:20px;justify-content:center;padding:18px;border-top:1px solid var(--line);font-size:14px}
-@media(max-width:560px){.bar{padding:10px 14px}.go span{display:none}.go{padding:10px}}
+@media(max-width:560px){.bar{padding:10px 14px;flex-wrap:wrap}.ctl select{max-width:96px}.go span{display:none}.go{padding:10px}}
 </style>
 </head>
 <body>
@@ -68,7 +72,10 @@ footer{display:flex;gap:20px;justify-content:center;padding:18px;border-top:1px 
 <header class="bar">
 <a class="logo" href="/"><img src="/logo.svg" alt=""><span id="brand">نية</span></a>
 <label class="ctl"><svg class="i"><use href="#gl"/></svg><select id="lang" aria-label="language"></select></label>
-<button class="ctl" id="theme" type="button"><svg class="i"><use href="#th"/></svg></button>
+<label class="ctl"><svg class="i"><use href="#th"/></svg><select id="theme" aria-label="theme">
+<option value="light">فاتح · Light</option><option value="dark">داكن · Dark</option><option value="sand">رملي · Sand</option>
+<option value="orbit">مداري · Orbit</option><option value="green">أخضر · Green</option><option value="contrast">تباين · Contrast</option>
+</select></label>
 </header>
 <main>
 <div class="hero">
@@ -99,8 +106,8 @@ function setLang(l){if(!NIYAH_T[l])l="en";lang=l;T=NIYAH_T[l].split("|");store("
   for(const [id,i] of Object.entries(put))$(id).textContent=T[i];
   $("theme").setAttribute("aria-label",T[15]);document.title=query?query+" — "+T[0]:T[0];
   for(const e of document.querySelectorAll("[data-t]"))e.textContent=T[+e.dataset.t];}
-function setTheme(t){document.documentElement.dataset.theme=t;}
-$("theme").onclick=()=>{const t=document.documentElement.dataset.theme==="dark"?"light":"dark";setTheme(t);store("theme",t);};
+function setTheme(t){if(![...$("theme").options].some(o=>o.value===t))t="light";document.documentElement.dataset.theme=t;$("theme").value=t;}
+$("theme").onchange=e=>{setTheme(e.target.value);store("theme",e.target.value);};
 $("lang").onchange=e=>setLang(e.target.value);
 function el(tag,text,cls){const e=document.createElement(tag);if(text!==undefined){e.textContent=text;e.dir="auto";}if(cls)e.className=cls;return e;}
 function icon(name){const ns="http://www.w3.org/2000/svg",s=document.createElementNS(ns,"svg"),u=document.createElementNS(ns,"use");
