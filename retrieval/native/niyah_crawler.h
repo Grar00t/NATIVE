@@ -1,5 +1,9 @@
-#ifndef NIYAH_CRAWLER_H
-#define NIYAH_CRAWLER_H
+#ifndef NIYAH_NATIVE_CRAWLER_H
+#define NIYAH_NATIVE_CRAWLER_H
+
+#ifdef NIYAH_SEARCH_CRAWLER_H
+#error "retrieval/native/niyah_crawler.h and retrieval/search/niyah_crawler.h define the same symbols with different ABIs; include only one per translation unit"
+#endif
 
 #include <stdbool.h>
 #include <stddef.h>
