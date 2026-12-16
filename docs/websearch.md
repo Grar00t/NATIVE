@@ -35,16 +35,25 @@ Optional. Run llama-server on 127.0.0.1 with a chat model and set `NIYAH_LLM_POR
 ## API
 
     GET /health
-    GET /v1/search?q=WORDS&mode=all|any&limit=1..20&offset=0..1000
+    GET /v1/search?q=WORDS&mode=all|any&limit=1..20&offset=0..1000&x=1
     GET /v1/translate?to=ar|en|fr|es|tr|ur|zh&q=TEXT
 
 Arabic marks and tatweel are ignored; alef forms, yaa/alef maqsura and taa marbuta/haa
 match each other; Arabic-Indic digits match ASCII digits.
 
+`x=1` also searches the Arabic and English translations of the words (needs the model);
+pages matching the words as typed come first. When no page has every word, pages with some
+are returned and marked `partial`. The server allows 60 requests at once, then 20 a second,
+and two model requests at a time.
+
+    sh retrieval/websearch/eval.sh QUERIES.txt    # how many queries come back empty
+
+See crawl-policy.md.
+
 ## Limits
 
 - Listens on 127.0.0.1 only. It is not hardened for direct exposure to the internet: no
-  TLS, no rate limit.
+  TLS, and the request limit is shared by all visitors.
 - Only the Arabic article (with a joined و ب ك ف ل) is stripped; there is no stemming.
 - Translation is machine output from a local model; it can be wrong.
 - Ranking is BM25 with a title weight. No link ranking or spam filtering.

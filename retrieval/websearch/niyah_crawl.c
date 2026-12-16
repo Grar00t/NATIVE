@@ -52,7 +52,7 @@ static struct {
     bool store_text;
 } O = {
     .seeds_path = NULL, .out_path = "crawl.jsonl",
-    .user_agent = "NiyahBot/1.0", .robots_token = "NiyahBot",
+    .user_agent = "NiyahBot/1.0 (+https://github.com/Grar00t/NATIVE/blob/main/docs/crawl-policy.md)", .robots_token = "NiyahBot",
     .concurrency = 256, .delay_ms = 1000, .connect_ms = 4000, .timeout_ms = 12000, .report_sec = 5,
     .max_per_host = 100, .max_depth = 3, .max_text = 20000, .dns_concurrency = 24,
     .max_bytes = 2u * 1024u * 1024u, .limit = 1000000, .scope = SCOPE_ARABIC, .store_text = true,
@@ -463,12 +463,41 @@ static bool is_block(const char *t) {
     return false;
 }
 
+/* Menus, headers, footers and controls repeat on every page of a site. */
+static bool is_chrome(const char *t) {
+    static const char *c[] = {"nav", "header", "footer", "aside", "button", "select", "menu", NULL};
+    for (int i = 0; c[i]; i++) if (strcmp(t, c[i]) == 0) return true;
+    return false;
+}
+
+static bool is_body(const char *t) { return !strcmp(t, "main") || !strcmp(t, "article"); }
+
+static void tidy(Buf *in) {
+    Buf t = {0};
+    for (size_t i = 0; i < in->n; i++) {
+        char c = in->p[i];
+        if (c == ' ' && (t.n == 0 || t.p[t.n - 1] == '\n')) continue;
+        if (c == '\n') {
+            while (t.n && t.p[t.n - 1] == ' ') t.n--;
+            if (t.n == 0 || (t.n >= 1 && t.p[t.n - 1] == '\n')) continue;
+        }
+        buf_putc(&t, c);
+    }
+    while (t.n && (t.p[t.n - 1] == '\n' || t.p[t.n - 1] == ' ')) t.p[--t.n] = 0;
+    buf_free(in);
+    *in = t;
+}
+
 static void extract_html(const char *s, size_t n, Page *pg) {
     const char *end = s + n, *p = s, *run = s;
-    Buf attr = {0};
+    Buf attr = {0}, plain = {0}, core = {0};
+    int chrome = 0, body = 0;
+#define EMIT(from, to) do { put_text(&pg->text, from, to); if (!chrome) put_text(&plain, from, to); \
+                            if (body && !chrome) put_text(&core, from, to); } while (0)
+#define BREAK() do { buf_putc(&pg->text, '\n'); buf_putc(&plain, '\n'); buf_putc(&core, '\n'); } while (0)
     while (p < end) {
         if (*p != '<') { p++; continue; }
-        if (p > run) put_text(&pg->text, run, p);
+        if (p > run) EMIT(run, p);
         if (p + 4 <= end && strncmp(p, "<!--", 4) == 0) {
             const char *c = find_ci(p + 4, end, "-->");
             p = run = c ? c + 3 : end;
@@ -498,9 +527,13 @@ static void extract_html(const char *s, size_t n, Page *pg) {
         p = run = q < end ? q + 1 : end;
 
         if (closing) {
-            if (is_block(name)) buf_putc(&pg->text, '\n');
+            if (is_block(name)) BREAK();
+            if (is_chrome(name) && chrome) chrome--;
+            if (is_body(name) && body) body--;
             continue;
         }
+        if (is_chrome(name)) chrome++;
+        if (is_body(name)) body++;
         if (!strcmp(name, "script") || !strcmp(name, "style") || !strcmp(name, "noscript") ||
             !strcmp(name, "svg") || !strcmp(name, "template") || !strcmp(name, "iframe") ||
             !strcmp(name, "object") || !strcmp(name, "canvas")) {
@@ -542,26 +575,29 @@ static void extract_html(const char *s, size_t n, Page *pg) {
                 buf_put(&pg->desc, attr.p, attr.n);
             buf_free(&nm);
         } else if (is_block(name)) {
-            buf_putc(&pg->text, '\n');
+            BREAK();
         }
     }
-    if (end > run) put_text(&pg->text, run, end);
+    if (end > run) EMIT(run, end);
+#undef EMIT
+#undef BREAK
     buf_free(&attr);
-
-    /* tidy: drop spaces around newlines, collapse blank lines, trim */
-    Buf t = {0};
-    for (size_t i = 0; i < pg->text.n; i++) {
-        char c = pg->text.p[i];
-        if (c == ' ' && (t.n == 0 || t.p[t.n - 1] == '\n')) continue;
-        if (c == '\n') {
-            while (t.n && t.p[t.n - 1] == ' ') t.n--;
-            if (t.n == 0 || (t.n >= 1 && t.p[t.n - 1] == '\n')) continue;
-        }
-        buf_putc(&t, c);
+    tidy(&core);
+    tidy(&plain);
+    if (core.n >= 200 || plain.n >= 200) {      /* else keep everything: tags may be unbalanced */
+        Buf *best = core.n >= 200 ? &core : &plain;
+        buf_free(&pg->text);
+        pg->text = *best;
+        best->p = NULL;
+        best->n = best->cap = 0;
+        buf_free(&core);
+        buf_free(&plain);
+        return;
     }
-    while (t.n && (t.p[t.n - 1] == '\n' || t.p[t.n - 1] == ' ')) t.p[--t.n] = 0;
-    buf_free(&pg->text);
-    pg->text = t;
+    buf_free(&core);
+    buf_free(&plain);
+
+    tidy(&pg->text);
 }
 
 /* charset from a Content-Type value or an early <meta>; true when it is a legacy Arabic one */
@@ -1186,6 +1222,18 @@ static int selftest(void) {
         CHECK(H.n > before + 2000);
         curl_easy_cleanup(t.e);
         buf_free(&page);
+    }
+    {
+        Page m = {0};
+        char h[1400], word[260];
+        memset(word, 'w', 240);
+        word[240] = 0;
+        snprintf(h, sizeof h, "<body><nav>MENUWORD <a href=\"/x\">x</a></nav><main><p>%s</p></main>"
+                 "<footer>FOOTWORD</footer></body>", word);
+        extract_html(h, strlen(h), &m);
+        CHECK(strstr(m.text.p, "www") && !strstr(m.text.p, "MENUWORD") && !strstr(m.text.p, "FOOTWORD"));
+        CHECK(m.nlinks == 1);                    /* menu links are still followed */
+        page_free(&m);
     }
     {
         Page e = {0};

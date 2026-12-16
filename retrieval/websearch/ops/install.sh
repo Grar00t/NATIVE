@@ -8,7 +8,7 @@ lib=$HOME/.local/lib/niyah
 units=$HOME/.config/systemd/user
 mkdir -p "$lib/web" "$units"
 install -m 755 "$out/niyah-searchd" "$out/niyah-crawl" "$lib/"
-install -m 644 "$src/web/ui.html" "$src/web/logo.svg" "$src/web/favicon.svg" "$lib/web/"
+install -m 644 "$src"/web/* "$lib/web/"
 install -m 644 "$src/seeds_sa.txt" "$src/ops/refresh.sh" "$lib/"
 install -m 644 "$src/ops/niyah-searchd.service" "$src/ops/niyah-refresh.service" \
     "$src/ops/niyah-refresh.timer" "$units/"

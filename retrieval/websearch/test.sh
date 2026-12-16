@@ -26,7 +26,8 @@ get 'اجازه' | grep -q 'a.example' || fail arabic-fold
 get '21' | grep -q 'a.example' || fail arabic-digits
 get 'WATER' | grep -q 'b.example' || fail case
 if get 'water' | grep -Eq 'c.example|javascript'; then fail filtered-pages; fi
-if get 'water zebra' | grep -q 'b.example'; then fail mode-all; fi
+get 'water zebra' | grep -q '"partial":true' || fail partial-flag
+get 'water' | grep -q '"partial":false' || fail full-match-flag
 get 'water zebra' mode=any | grep -q 'b.example' || fail mode-any
 get '" OR NEAR( * -' | grep -q '"results":\[' || fail operator-injection
 get 'x' mode=bad | grep -q '"error"' || fail bad-mode
@@ -46,4 +47,10 @@ if "$bin" index "$d/empty.jsonl" "$d/s.db" >/dev/null 2>&1; then fail empty-inde
 get 'water' | grep -q 'b.example' || fail live-index-lost
 sqlite3 "$d/s.db" 'PRAGMA user_version=1'
 curl -s -o /dev/null -w '%{http_code}' "$url/health" | grep -qx 503 || fail old-index-reported
+"$bin" index "$d/c.jsonl" "$d/s.db" >/dev/null
+for p in privacy bot i18n.js; do
+    curl -s -o /dev/null -w '%{http_code}' "$url/$p" | grep -qx 200 || fail "page-$p"
+done
+codes=$(i=0; while [ $i -lt 150 ]; do curl -s -o /dev/null -w '%{http_code}\n' "$url/health" & i=$((i + 1)); done; wait)
+echo "$codes" | grep -qx 429 || fail rate-limit
 echo "NIYAH_SEARCHD_TEST=PASS"

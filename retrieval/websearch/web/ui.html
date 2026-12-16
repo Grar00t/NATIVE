@@ -3,103 +3,155 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>نية — بحث</title>
+<meta name="darkreader-lock">
+<title>نية</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <style>
-:root{color-scheme:light dark;--bg:#FAF8F3;--fg:#14211F;--link:#0E6B62;--line:#c9c5b8;--card:#fff}
-@media(prefers-color-scheme:dark){:root{--bg:#14211F;--fg:#FAF8F3;--link:#7FD1C5;--line:#3b4b48;--card:#1b2b28}}
+:root{--bg:#F7F8F7;--surface:#fff;--ink:#0B1F2A;--mute:#5B6B73;--line:#DCE2E1;--brand:#0E6B62;--on:#fff;--accent:#C8993A;color-scheme:light}
+:root[data-theme=dark]{--bg:#081419;--surface:#0F222A;--ink:#EDF3F2;--mute:#9BB0B5;--line:#22393F;--brand:#4FBFAF;--on:#04201C;color-scheme:dark}
 *{box-sizing:border-box}
-body{margin:0;font:16px/1.7 "IBM Plex Sans Arabic","Noto Sans Arabic",system-ui,sans-serif;background:var(--bg);color:var(--fg)}
-nav{display:flex;justify-content:flex-end;padding:12px 20px}
-select,button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:999px;padding:6px 16px;cursor:pointer}
-.wrap{max-width:700px;margin:0 auto;padding:0 20px 60px}
-header{display:flex;align-items:center;justify-content:center;gap:14px;margin:14vh 0 24px}
-header img{width:72px;height:72px}
-h1{font-size:52px;margin:0;color:var(--link)}
-body.has-results header{margin:0 0 12px;justify-content:flex-start}
-body.has-results header img{width:36px;height:36px}
-body.has-results h1{font-size:26px}
-form{display:flex;gap:8px}
-input{flex:1;min-width:0;font:inherit;font-size:18px;padding:12px 22px;border:1px solid var(--line);border-radius:999px;background:var(--card);color:inherit}
-input:focus-visible,button:focus-visible,select:focus-visible,a:focus-visible{outline:3px solid #C8993A;outline-offset:2px}
-article{margin:24px 0}
-article a{font-size:19px;color:var(--link);text-decoration:none}
-article a:hover{text-decoration:underline}
-article small{display:block;opacity:.7;overflow-wrap:anywhere}
-article p{margin:4px 0;overflow-wrap:anywhere}
-article button{font-size:13px;padding:2px 12px}
-.tr{border-inline-start:3px solid #C8993A;padding-inline-start:10px}
+[hidden]{display:none!important}
+html{background:var(--bg)}
+body{margin:0;min-height:100vh;display:flex;flex-direction:column;color:var(--ink);font:16px/1.7 "IBM Plex Sans Arabic","Noto Sans Arabic",Inter,system-ui,sans-serif}
+svg.i{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex:none}
+button,select{font:inherit;color:inherit;cursor:pointer}
+button:focus-visible,select:focus-visible,input:focus-visible,a:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+a{color:var(--brand);text-decoration:none}
+.bar{display:flex;align-items:center;gap:10px;padding:14px 28px;border-bottom:1px solid var(--line)}
+.logo{display:flex;align-items:center;gap:10px;font-weight:700;font-size:22px;color:var(--ink);margin-inline-end:auto}
+.logo img{width:34px;height:34px}
+.ctl{display:flex;align-items:center;gap:6px;background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:6px 10px}
+.ctl select{border:0;background:var(--surface);outline-offset:4px}
+main{width:100%;max-width:760px;margin:0 auto;padding:0 24px 56px;flex:1}
+.hero h1{font-size:clamp(30px,5vw,52px);line-height:1.25;letter-spacing:-.01em;margin:13vh 0 28px;text-align:center}
+.hero h1::after{content:"";display:block;width:64px;height:4px;background:var(--accent);margin:18px auto 0}
+body.results .hero h1{display:none}
+body.results .hero{margin-top:24px}
+form{display:flex;align-items:center;gap:8px;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:8px;box-shadow:0 10px 30px -18px rgba(11,31,42,.45)}
+form:focus-within{border-color:var(--brand)}
+form>svg.i{margin-inline-start:8px;color:var(--mute)}
+input[type=search]{flex:1;min-width:0;border:0;outline:0;background:var(--surface);color:var(--ink);font:inherit;font-size:19px;padding:8px 4px}
+.icon{display:inline-flex;align-items:center;justify-content:center;gap:8px;border:0;border-radius:8px;background:none;padding:8px}
+.go{background:var(--brand);color:var(--on);padding:10px 20px;font-weight:600}
+.opts{display:flex;justify-content:center;margin:14px 0;color:var(--mute);font-size:15px}
+.opts label{display:flex;gap:8px;align-items:center;cursor:pointer}
+#note{color:var(--mute);font-size:14px;min-height:1.7em;margin:18px 0 0}
+article{padding:22px 0;border-bottom:1px solid var(--line)}
+.src{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--mute);overflow-wrap:anywhere}
+.badge{width:26px;height:26px;border-radius:6px;background:var(--brand);color:var(--on);display:grid;place-items:center;font-weight:700;flex:none;text-transform:uppercase}
+article h2{font-size:20px;line-height:1.45;margin:8px 0 4px}
+article p{margin:0;overflow-wrap:anywhere}
+.acts{display:flex;gap:4px;margin-top:8px}
+.acts .icon{color:var(--mute);border:1px solid var(--line);font-size:13px;padding:4px 10px}
+.acts .icon:hover{color:var(--brand);border-color:var(--brand)}
+.tr{margin-top:10px;padding:10px 14px;border-inline-start:4px solid var(--accent);background:var(--surface)}
+.sk{height:96px;margin:22px 0;border-radius:10px;background:var(--line);opacity:.5;animation:p 1s infinite alternate}
+@keyframes p{to{opacity:.2}}
+@media(prefers-reduced-motion:reduce){.sk{animation:none}}
+#more{display:flex;margin:24px auto;border:1px solid var(--line);padding:10px 22px}
+#more[hidden]{display:none}
+footer{display:flex;gap:20px;justify-content:center;padding:18px;border-top:1px solid var(--line);font-size:14px}
+@media(max-width:560px){.bar{padding:10px 14px}.go span{display:none}.go{padding:10px}}
 </style>
 </head>
 <body>
-<nav><select id="lang" aria-label="language">
-<option value="ar">العربية</option><option value="en">English</option><option value="fr">Français</option>
-<option value="es">Español</option><option value="tr">Türkçe</option><option value="ur">اردو</option><option value="zh">中文</option>
-</select></nav>
-<div class="wrap">
-<header><img src="/logo.svg" alt=""><h1 id="h">نية</h1></header>
+<svg style="display:none" xmlns="http://www.w3.org/2000/svg">
+<symbol id="s" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></symbol>
+<symbol id="gs" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5M10.5 7.5c1.4 1.8 2.2 2.9 2.2 3.9a2.2 2.2 0 1 1-4.4 0c0-1 .8-2.1 2.2-3.9z"/></symbol>
+<symbol id="x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+<symbol id="tr" viewBox="0 0 24 24"><path d="M3 6h10M8 4v2M11 6c-1 4-4 7-8 8.500M6 9c1 2.500 3 4.500 6 5.500M13 20l4-9 4 9M14.500 17h5"/></symbol>
+<symbol id="cp" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></symbol>
+<symbol id="gl" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18-3-3-3-15 0-18"/></symbol>
+<symbol id="th" viewBox="0 0 24 24"><path d="M20 14.500A8.500 8.500 0 0 1 9.500 4a8.500 8.500 0 1 0 10.500 10.500z"/></symbol>
+<symbol id="dn" viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></symbol>
+</svg>
+<header class="bar">
+<a class="logo" href="/"><img src="/logo.svg" alt=""><span id="brand">نية</span></a>
+<label class="ctl"><svg class="i"><use href="#gl"/></svg><select id="lang" aria-label="language"></select></label>
+<button class="ctl" id="theme" type="button"><svg class="i"><use href="#th"/></svg></button>
+</header>
+<main>
+<div class="hero">
+<h1 id="headline"></h1>
 <form id="f" role="search">
+<svg class="i"><use href="#s"/></svg>
 <input id="q" type="search" dir="auto" maxlength="90" autofocus required aria-label="search">
-<button id="go">بحث</button>
+<button class="icon" id="clear" type="button" aria-label="clear" hidden><svg class="i"><use href="#x"/></svg></button>
+<button class="icon go"><svg class="i"><use href="#gs"/></svg><span id="go"></span></button>
 </form>
-<p id="status" role="status"></p>
-<main id="out"></main>
-<button id="more" type="button" hidden>المزيد</button>
+<div class="opts"><label><input type="checkbox" id="cross" checked><span id="crossT"></span></label></div>
 </div>
+<p id="note" role="status"></p>
+<div id="out"></div>
+<button class="icon" id="more" type="button" hidden><svg class="i"><use href="#dn"/></svg><span id="moreT"></span></button>
+</main>
+<footer><a href="/privacy" id="privacy"></a><a href="/bot" id="bot"></a></footer>
+<script src="/i18n.js"></script>
 <script>
-const T={ /* name, search, more, none, failed, translate, translating, translation unavailable */
-ar:["نية","بحث","المزيد","لا توجد نتائج","تعذّر البحث","ترجم","جارٍ الترجمة…","الترجمة غير متاحة"],
-en:["Niyah","Search","More","No results","Search failed","Translate","Translating…","Translation unavailable"],
-fr:["Niyah","Rechercher","Plus","Aucun résultat","Échec de la recherche","Traduire","Traduction…","Traduction indisponible"],
-es:["Niyah","Buscar","Más","Sin resultados","Error de búsqueda","Traducir","Traduciendo…","Traducción no disponible"],
-tr:["Niyah","Ara","Daha fazla","Sonuç yok","Arama başarısız","Çevir","Çevriliyor…","Çeviri kullanılamıyor"],
-ur:["نیہ","تلاش","مزید","کوئی نتیجہ نہیں","تلاش ناکام","ترجمہ کریں","ترجمہ ہو رہا ہے…","ترجمہ دستیاب نہیں"],
-zh:["Niyah","搜索","更多","没有结果","搜索失败","翻译","翻译中…","无法翻译"]};
 const $=id=>document.getElementById(id);
-let lang="ar",query="",offset=0;
-function setLang(l){if(!T[l])l="ar";lang=l;$("lang").value=l;document.documentElement.lang=l;
-  document.documentElement.dir=(l==="ar"||l==="ur")?"rtl":"ltr";
-  [$("h").textContent,$("go").textContent,$("more").textContent]=T[l];
-  document.title=T[l][0]+" — "+T[l][1];
-  for(const b of document.querySelectorAll("button.t"))b.textContent=T[l][5];
-  try{localStorage.setItem("lang",l);}catch(e){}}
+const RTL=["ar","fa","ur","he"];
+let lang="ar",T=[],query="",offset=0,run=0;
+function store(k,v){try{if(v===undefined)return localStorage.getItem(k);localStorage.setItem(k,v);}catch(e){}return null;}
+for(const [k,n] of Object.entries(NIYAH_NAMES)){const o=document.createElement("option");o.value=k;o.textContent=n;$("lang").append(o);}
+function setLang(l){if(!NIYAH_T[l])l="en";lang=l;T=NIYAH_T[l].split("|");store("lang",l);$("lang").value=l;
+  document.documentElement.lang=l;document.documentElement.dir=RTL.includes(l)?"rtl":"ltr";
+  const put={brand:0,headline:1,go:2,moreT:3,crossT:9,privacy:13,bot:14};
+  for(const [id,i] of Object.entries(put))$(id).textContent=T[i];
+  $("theme").setAttribute("aria-label",T[15]);document.title=query?query+" — "+T[0]:T[0];
+  for(const e of document.querySelectorAll("[data-t]"))e.textContent=T[+e.dataset.t];}
+function setTheme(t){document.documentElement.dataset.theme=t;}
+$("theme").onclick=()=>{const t=document.documentElement.dataset.theme==="dark"?"light":"dark";setTheme(t);store("theme",t);};
 $("lang").onchange=e=>setLang(e.target.value);
-function el(tag,text){const e=document.createElement(tag);e.textContent=text;e.dir="auto";return e;}
+function el(tag,text,cls){const e=document.createElement(tag);if(text!==undefined){e.textContent=text;e.dir="auto";}if(cls)e.className=cls;return e;}
+function icon(name){const ns="http://www.w3.org/2000/svg",s=document.createElementNS(ns,"svg"),u=document.createElementNS(ns,"use");
+  s.setAttribute("class","i");u.setAttribute("href","#"+name);s.append(u);return s;}
+function action(name,i,fn){const b=el("button",undefined,"icon");b.type="button";const t=el("span",T[i]);t.dataset.t=i;b.append(icon(name),t);b.onclick=()=>fn(b,t);return b;}
 async function translate(art,text,btn){
-  btn.disabled=true;const out=art.querySelector(".tr")||art.appendChild(el("p",""));out.className="tr";
-  out.textContent=T[lang][6];
+  btn.disabled=true;const out=art.querySelector(".tr")||art.appendChild(el("p","","tr"));out.textContent=T[7];
   try{const r=await fetch("/v1/translate?to="+lang+"&q="+encodeURIComponent([...text].slice(0,200).join("")));
     if(!r.ok)throw new Error(r.status);out.textContent=(await r.json()).text;
-  }catch(e){out.textContent=T[lang][7];}
+  }catch(e){out.textContent=T[8];}
   btn.disabled=false;}
+function card(x){
+  const u=new URL(x.url),art=document.createElement("article"),src=el("div",undefined,"src"),h=el("h2"),a=el("a",x.title||u.hostname);
+  src.append(el("span",u.hostname.replace(/^www\./,"")[0],"badge"));
+  let path=u.pathname;try{path=decodeURI(path);}catch(e){}
+  const bread=el("span",u.hostname+path.replace(/\/$/,"").split("/").join(" › "));bread.dir="ltr";src.append(bread);
+  a.href=x.url;a.rel="noreferrer noopener";h.append(a);
+  const acts=el("div",undefined,"acts");
+  acts.append(action("tr",6,b=>translate(art,x.title+". "+x.snippet,b)),
+    action("cp",11,(b,t)=>navigator.clipboard&&navigator.clipboard.writeText(x.url).then(()=>{t.textContent=T[12];setTimeout(()=>t.textContent=T[11],1500);})));
+  art.append(src,h,el("p",x.snippet),acts);return art;}
 async function load(){
-  const asked=query;
+  const mine=run;$("more").hidden=true;
+  const wait=[0,1,2].map(()=>el("div",undefined,"sk"));if(!offset)$("out").append(...wait);
   try{
-    const r=await fetch("/v1/search?limit=10&offset="+offset+"&q="+encodeURIComponent(asked));
+    const r=await fetch("/v1/search?limit=10&offset="+offset+($("cross").checked?"&x=1":"")+"&q="+encodeURIComponent(query));
     if(!r.ok)throw new Error(r.status);
-    const {results}=await r.json();
-    if(asked!==query)return;
-    for(const x of results){
-      if(!/^https?:\/\//i.test(x.url))continue;
-      const a=el("a",x.title||x.url);a.href=x.url;a.rel="noreferrer noopener";
-      const art=document.createElement("article");
-      const b=el("button",T[lang][5]);b.type="button";b.className="t";
-      b.onclick=()=>translate(art,(x.title+". "+x.snippet),b);
-      art.append(a,el("small",x.url),el("p",x.snippet),b);$("out").append(art);
-    }
-    offset+=results.length;
-    $("status").textContent=offset?"":T[lang][3];
-    $("more").hidden=results.length<10;
-  }catch(e){$("status").textContent=T[lang][4];}
+    const d=await r.json();if(mine!==run)return;
+    wait.forEach(e=>e.remove());
+    for(const x of d.results)if(/^https?:\/\//i.test(x.url))$("out").append(card(x));
+    offset+=d.results.length;
+    const note=[];
+    if(!offset)note.push(T[4]);else if(d.partial)note.push(T[10]);
+    if(d.also)note.push(T[16]+": "+d.also.split("\n").join(" · "));
+    $("note").textContent=note.join(" — ");
+    $("more").hidden=d.results.length<10;
+  }catch(e){if(mine===run){wait.forEach(e=>e.remove());$("note").textContent=T[5];}}
 }
-function start(){query=$("q").value.trim();offset=0;$("out").replaceChildren();$("more").hidden=true;
-  $("status").textContent="";document.body.classList.toggle("has-results",!!query);if(query)load();}
+function start(){run++;query=$("q").value.trim();offset=0;$("out").replaceChildren();$("note").textContent="";$("more").hidden=true;
+  $("clear").hidden=!$("q").value;document.body.classList.toggle("results",!!query);document.title=query?query+" — "+T[0]:T[0];if(query)load();}
 $("f").onsubmit=e=>{e.preventDefault();history.pushState(null,"","?q="+encodeURIComponent($("q").value));start();};
+$("q").oninput=()=>$("clear").hidden=!$("q").value;
+$("clear").onclick=()=>{$("q").value="";$("clear").hidden=true;$("q").focus();};
+$("cross").onchange=()=>{store("cross",$("cross").checked?"1":"0");if(query)start();};
 $("more").onclick=load;
+addEventListener("keydown",e=>{if(e.key==="/"&&document.activeElement!==$("q")){e.preventDefault();$("q").focus();}});
 function fromUrl(){$("q").value=new URLSearchParams(location.search).get("q")||"";start();}
 addEventListener("popstate",fromUrl);
-let saved=null;try{saved=localStorage.getItem("lang");}catch(e){}
-setLang(saved||(navigator.language||"ar").slice(0,2));
+setTheme(store("theme")||(matchMedia("(prefers-color-scheme:dark)").matches?"dark":"light"));
+$("cross").checked=store("cross")!=="0";
+setLang(store("lang")||(navigator.language||"ar").slice(0,2));
 fromUrl();
 </script>
 </body>
