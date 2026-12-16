@@ -4,10 +4,11 @@
 # Usage: crawl-big.sh SEEDS [LIMIT]
 set -eu
 lib=$HOME/.local/lib/niyah
-data=$HOME/niyah-data
+data=${NIYAH_BIG_DIR:-$HOME/niyah-data}
+mkdir -p "$data"
 out=$data/crawl.big.jsonl
-max_mb=${MAX_MB:-800}
-min_free_mb=${MIN_FREE_MB:-1800}
+max_mb=${MAX_MB:-2000}
+min_free_mb=${MIN_FREE_MB:-4200}
 "$lib/niyah-crawl" --seeds "$1" --out "$out" --limit "${2:-1000000}" \
     --concurrency "${CONCURRENCY:-160}" --max-per-host 60 --max-depth 2 \
     --max-text 6000 --keep-min-arabic 0.15 --report-sec 30 --dns-concurrency "${DNS:-96}" &
@@ -25,4 +26,7 @@ while kill -0 $pid 2>/dev/null; do
 done
 wait $pid || echo "crawler exit $?"
 "$lib/niyah-searchd" index "$out" "$data/search.db"
+if [ "$data" != "$HOME/niyah-data" ]; then      # serve the index from where it was built
+    ln -sfn "$data/search.db" "$HOME/niyah-data/search.db"
+fi
 echo done
