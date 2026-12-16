@@ -50,6 +50,7 @@ static struct {
     uint64_t limit;
     Scope scope;
     bool store_text;
+    double keep_arabic;       /* 0 keeps every page */
 } O = {
     .seeds_path = NULL, .out_path = "crawl.jsonl",
     .user_agent = "NiyahBot/1.0 (+https://github.com/Grar00t/NATIVE/blob/main/docs/crawl-policy.md)", .robots_token = "NiyahBot",
@@ -785,6 +786,8 @@ static void host_drop_queue(Host *h) {
     for (size_t i = h->qh; i < h->qn; i++) free(h->q[i].url);
     S.queued -= h->qn - h->qh;
     h->qh = h->qn = 0;
+    free(h->robots);
+    h->robots = NULL;
 }
 
 /* ------------------------------------------------------------------ transfers */
@@ -959,6 +962,12 @@ static long robots_crawl_delay(const char *body) {
     return O.delay_ms;
 }
 
+/* With a minimum set, a page is kept when it is Arabic enough or on an Arab ccTLD,
+ * so a very large run over mixed seeds does not fill the disk with other pages. */
+static bool keep_page(double ar, const char *auth) {
+    return O.keep_arabic <= 0 || ar >= O.keep_arabic || host_is_arab_cctld(auth);
+}
+
 static void on_page_done(Transfer *t, Host *h, long status) {
     char *eff = NULL;
     curl_easy_getinfo(t->e, CURLINFO_EFFECTIVE_URL, &eff);
@@ -1004,7 +1013,7 @@ static void on_page_done(Transfer *t, Host *h, long status) {
             S.links_kept++;
     }
 
-    if (out && !dup && pg.text.n > 0) {
+    if (out && !dup && pg.text.n > 0 && keep_page(ar, auth)) {
         fputs("{\"url\":", out);
         json_str(out, t->item.url, strlen(t->item.url), 4096);
         fputs(",\"final_url\":", out);
@@ -1172,6 +1181,10 @@ static int selftest(void) {
     CHECK(arabic_ratio(pg.text.p, pg.text.n) > 0.8);   /* link labels n, f are Latin */
     page_free(&pg);
 
+    O.keep_arabic = 0.15;
+    CHECK(keep_page(0.9, "example.com") && keep_page(0.0, "moe.gov.sa") && !keep_page(0.05, "example.com"));
+    O.keep_arabic = 0;
+    CHECK(keep_page(0.0, "example.com"));
     CHECK(path_is_skipped("https://a.com/img/logo.PNG"));
     CHECK(path_is_skipped("https://a.com/wp-login.php"));
     CHECK(path_is_skipped("https://a.com/a/b/a/b/a/b"));
@@ -1278,6 +1291,7 @@ int main(int argc, char **argv) {
         else if (OPT("--connect-ms")) O.connect_ms = strtol(v, NULL, 10);
         else if (OPT("--timeout-ms")) O.timeout_ms = strtol(v, NULL, 10);
         else if (OPT("--max-bytes")) O.max_bytes = (size_t)strtoull(v, NULL, 10);
+        else if (OPT("--keep-min-arabic")) O.keep_arabic = strtod(v, NULL);
         else if (OPT("--max-text")) O.max_text = strtol(v, NULL, 10);
         else if (OPT("--user-agent")) O.user_agent = v;
         else if (OPT("--robots-token")) O.robots_token = v;
