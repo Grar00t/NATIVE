@@ -65,7 +65,7 @@ NEXUS_LLVM_CC ?= clang
 .PHONY: verify-nexus-toolchains
 verify-nexus-toolchains:
 	rm -rf $(BIN)/t1
-	$(MAKE) --no-print-directory BIN=$(BIN)/t1/gnu CC=$(NEXUS_GNU_CC) $(addprefix $(BIN)/t1/gnu/,$(NEXUS_NAMES))
+	$(MAKE) --no-print-directory BIN=$(BIN)/t1/gnu "CC=$(NEXUS_GNU_CC) -Wa,-mx86-used-note=no" $(addprefix $(BIN)/t1/gnu/,$(NEXUS_NAMES))
 	$(MAKE) --no-print-directory BIN=$(BIN)/t1/llvm CC=$(NEXUS_LLVM_CC) $(addprefix $(BIN)/t1/llvm/,$(NEXUS_NAMES))
 	@for v in $(NEXUS_NAMES); do cmp $(BIN)/t1/gnu/$$v $(BIN)/t1/llvm/$$v || exit 1; sha256sum $(BIN)/t1/gnu/$$v; done
 
