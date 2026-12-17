@@ -32,6 +32,7 @@ typedef struct {
 typedef struct {
     uint8_t *ptr;
     size_t   size;
+    size_t   req_size;
     uint8_t  active;
 } k32_heap_entry_t;
 
@@ -218,6 +219,14 @@ static uint64_t k32_GetProcessHeap(const uint64_t *args) {
     return (rt != NULL && rt->peb != NULL) ? rt->peb->ProcessHeap : 0ULL;
 }
 
+static int align_heap_bytes(size_t bytes, size_t *out_bytes) {
+    if (bytes > SIZE_MAX - 15U) {
+        return 0;
+    }
+    *out_bytes = (bytes == 0U) ? 16U : ((bytes + 15U) & ~(size_t)15U);
+    return 1;
+}
+
 static uint64_t k32_HeapAlloc(const uint64_t *args) {
     win32_runtime_t *rt = win32_runtime_active();
     const win32_handle_t heap = args[0];
@@ -241,7 +250,11 @@ static uint64_t k32_HeapAlloc(const uint64_t *args) {
         return 0ULL;
     }
 
-    const size_t alloc_bytes = (bytes == 0U) ? 16U : ((bytes + 15U) & ~(size_t)15U);
+    size_t alloc_bytes = 0U;
+    if (!align_heap_bytes(bytes, &alloc_bytes)) {
+        win32_set_last_error(rt, WIN32_ERROR_NOT_ENOUGH_MEMORY);
+        return 0ULL;
+    }
     void *ptr = NULL;
     if (mem_pool_alloc(rt->pool, alloc_bytes, 16U, &ptr) != ERR_OK) {
         win32_set_last_error(rt, WIN32_ERROR_NOT_ENOUGH_MEMORY);
@@ -253,6 +266,7 @@ static uint64_t k32_HeapAlloc(const uint64_t *args) {
 
     g_heap_blocks[slot].ptr = (uint8_t *)ptr;
     g_heap_blocks[slot].size = alloc_bytes;
+    g_heap_blocks[slot].req_size = bytes;
     g_heap_blocks[slot].active = 1U;
     win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
     return (uint64_t)(uintptr_t)ptr;
@@ -276,27 +290,41 @@ static uint64_t k32_HeapReAlloc(const uint64_t *args) {
 
     for (uint32_t i = 0U; i < K32_MAX_HEAP_BLOCKS; ++i) {
         if (g_heap_blocks[i].active && g_heap_blocks[i].ptr == old_ptr) {
-            const size_t old_size = g_heap_blocks[i].size;
-            const size_t new_size = (bytes == 0U) ? 16U : ((bytes + 15U) & ~(size_t)15U);
-            if (new_size <= old_size) {
-                if ((flags & WIN32_HEAP_ZERO_MEMORY) != 0U && new_size < old_size) {
-                    scrub_avx512(old_ptr + new_size, old_size - new_size, 0U);
+            const size_t cap = g_heap_blocks[i].size;
+            const size_t old_req = g_heap_blocks[i].req_size;
+            size_t new_cap = 0U;
+            if (!align_heap_bytes(bytes, &new_cap)) {
+                win32_set_last_error(rt, WIN32_ERROR_NOT_ENOUGH_MEMORY);
+                return 0ULL;
+            }
+            if (new_cap <= cap) {
+                if ((flags & WIN32_HEAP_ZERO_MEMORY) != 0U && bytes > old_req) {
+                    scrub_avx512(old_ptr + old_req, bytes - old_req, 0U);
                 }
-                g_heap_blocks[i].size = new_size;
+                if (new_cap < cap) {
+                    if ((flags & WIN32_HEAP_ZERO_MEMORY) != 0U) {
+                        scrub_avx512(old_ptr + new_cap, cap - new_cap, 0U);
+                    }
+                    g_heap_blocks[i].size = new_cap;
+                }
+                g_heap_blocks[i].req_size = bytes;
                 win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
                 return (uint64_t)(uintptr_t)old_ptr;
             }
             void *new_ptr = NULL;
-            if (mem_pool_alloc(rt->pool, new_size, 16U, &new_ptr) != ERR_OK) {
+            if (mem_pool_alloc(rt->pool, new_cap, 16U, &new_ptr) != ERR_OK) {
                 win32_set_last_error(rt, WIN32_ERROR_NOT_ENOUGH_MEMORY);
                 return 0ULL;
             }
-            memcpy(new_ptr, old_ptr, old_size);
+            if (old_req > 0U) {
+                memcpy(new_ptr, old_ptr, old_req);
+            }
             if ((flags & WIN32_HEAP_ZERO_MEMORY) != 0U) {
-                scrub_avx512((uint8_t *)new_ptr + old_size, new_size - old_size, 0U);
+                scrub_avx512((uint8_t *)new_ptr + old_req, new_cap - old_req, 0U);
             }
             g_heap_blocks[i].ptr = (uint8_t *)new_ptr;
-            g_heap_blocks[i].size = new_size;
+            g_heap_blocks[i].size = new_cap;
+            g_heap_blocks[i].req_size = bytes;
             win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
             return (uint64_t)(uintptr_t)new_ptr;
         }

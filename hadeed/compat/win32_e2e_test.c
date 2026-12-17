@@ -236,13 +236,78 @@ static int run_cli_case(const uint8_t *pe, size_t size, int sse_enabled) {
     size_t k32_n = 0U;
     k32 = win32_kernel32_exports(&k32_n);
     win32_api_fn_t fn_create = NULL, fn_read = NULL, fn_close = NULL, fn_write = NULL;
+    win32_api_fn_t fn_get_heap = NULL, fn_heap_alloc = NULL, fn_heap_realloc = NULL, fn_heap_free = NULL;
     for (size_t i = 0U; i < k32_n; ++i) {
         if (w32_streq(k32[i].proc_name, "CreateFileA")) fn_create = k32[i].fn;
         if (w32_streq(k32[i].proc_name, "ReadFile")) fn_read = k32[i].fn;
         if (w32_streq(k32[i].proc_name, "CloseHandle")) fn_close = k32[i].fn;
         if (w32_streq(k32[i].proc_name, "WriteFile")) fn_write = k32[i].fn;
+        if (w32_streq(k32[i].proc_name, "GetProcessHeap")) fn_get_heap = k32[i].fn;
+        if (w32_streq(k32[i].proc_name, "HeapAlloc")) fn_heap_alloc = k32[i].fn;
+        if (w32_streq(k32[i].proc_name, "HeapReAlloc")) fn_heap_realloc = k32[i].fn;
+        if (w32_streq(k32[i].proc_name, "HeapFree")) fn_heap_free = k32[i].fn;
     }
-    if (!fn_create || !fn_read || !fn_close || !fn_write) return 8;
+    if (!fn_create || !fn_read || !fn_close || !fn_write ||
+        !fn_get_heap || !fn_heap_alloc || !fn_heap_realloc || !fn_heap_free) return 8;
+
+    const uint64_t heap_h = fn_get_heap(NULL);
+    if (heap_h == 0ULL) return 18;
+    uint64_t ha_ovf[3] = { heap_h, WIN32_HEAP_ZERO_MEMORY, (uint64_t)(SIZE_MAX - 14U) };
+    if (fn_heap_alloc(ha_ovf) != 0ULL || win32_get_last_error(&rt) != WIN32_ERROR_NOT_ENOUGH_MEMORY) return 18;
+    uint64_t ha_ok[3] = { heap_h, WIN32_HEAP_ZERO_MEMORY, 32ULL };
+    uint8_t *hptr = (uint8_t *)(uintptr_t)fn_heap_alloc(ha_ok);
+    if (hptr == NULL) return 18;
+    hptr[0] = 0x5AU;
+    uint64_t hr_ovf1[4] = { heap_h, WIN32_HEAP_ZERO_MEMORY, (uint64_t)(uintptr_t)hptr, (uint64_t)(SIZE_MAX - 14U) };
+    if (fn_heap_realloc(hr_ovf1) != 0ULL || win32_get_last_error(&rt) != WIN32_ERROR_NOT_ENOUGH_MEMORY) return 19;
+    uint64_t hr_ovf2[4] = { heap_h, WIN32_HEAP_ZERO_MEMORY, (uint64_t)(uintptr_t)hptr, (uint64_t)SIZE_MAX };
+    if (fn_heap_realloc(hr_ovf2) != 0ULL || win32_get_last_error(&rt) != WIN32_ERROR_NOT_ENOUGH_MEMORY) return 19;
+    if (hptr[0] != 0x5AU) return 19;
+    uint64_t hf_ok[3] = { heap_h, 0ULL, (uint64_t)(uintptr_t)hptr };
+    if (fn_heap_free(hf_ok) != WIN32_TRUE) return 19;
+
+    /* Sub-16-byte in-bucket and cross-bucket HeapReAlloc zeroing with dirty slack */
+    uint64_t ha_small[3] = { heap_h, 0ULL, 5ULL };
+    uint8_t *sptr = (uint8_t *)(uintptr_t)fn_heap_alloc(ha_small);
+    if (sptr == NULL) return 20;
+    for (size_t i = 0U; i < 5U; ++i) sptr[i] = (uint8_t)(0x10U + i);
+    for (size_t i = 5U; i < 16U; ++i) sptr[i] = 0xA5U;
+    uint64_t hr_grow12[4] = { heap_h, WIN32_HEAP_ZERO_MEMORY, (uint64_t)(uintptr_t)sptr, 12ULL };
+    uint8_t *sptr12 = (uint8_t *)(uintptr_t)fn_heap_realloc(hr_grow12);
+    if (sptr12 != sptr) return 20;
+    for (size_t i = 0U; i < 5U; ++i) {
+        if (sptr12[i] != (uint8_t)(0x10U + i)) return 20;
+    }
+    for (size_t i = 5U; i < 12U; ++i) {
+        if (sptr12[i] != 0U) return 20;
+    }
+    /* Shrink 12 -> 5, dirty [5..9], then grow 5 -> 10 with HEAP_ZERO_MEMORY */
+    for (size_t i = 5U; i < 12U; ++i) sptr12[i] = 0x5CU;
+    uint64_t hr_shrink5[4] = { heap_h, 0ULL, (uint64_t)(uintptr_t)sptr12, 5ULL };
+    if ((uint8_t *)(uintptr_t)fn_heap_realloc(hr_shrink5) != sptr12) return 21;
+    uint64_t hr_grow10[4] = { heap_h, WIN32_HEAP_ZERO_MEMORY, (uint64_t)(uintptr_t)sptr12, 10ULL };
+    uint8_t *sptr10 = (uint8_t *)(uintptr_t)fn_heap_realloc(hr_grow10);
+    if (sptr10 != sptr12) return 21;
+    for (size_t i = 0U; i < 5U; ++i) {
+        if (sptr10[i] != (uint8_t)(0x10U + i)) return 21;
+    }
+    for (size_t i = 5U; i < 10U; ++i) {
+        if (sptr10[i] != 0U) return 21;
+    }
+    /* Cross-bucket grow 5 -> 20 with HEAP_ZERO_MEMORY must zero [5..19] */
+    for (size_t i = 5U; i < 16U; ++i) sptr10[i] = 0x7EU;
+    if ((uint8_t *)(uintptr_t)fn_heap_realloc(hr_shrink5) != sptr10) return 22;
+    uint64_t hr_grow20[4] = { heap_h, WIN32_HEAP_ZERO_MEMORY, (uint64_t)(uintptr_t)sptr10, 20ULL };
+    uint8_t *sptr20 = (uint8_t *)(uintptr_t)fn_heap_realloc(hr_grow20);
+    if (sptr20 == NULL) return 22;
+    for (size_t i = 0U; i < 5U; ++i) {
+        if (sptr20[i] != (uint8_t)(0x10U + i)) return 22;
+    }
+    for (size_t i = 5U; i < 20U; ++i) {
+        if (sptr20[i] != 0U) return 22;
+    }
+    uint64_t hf_small[3] = { heap_h, 0ULL, (uint64_t)(uintptr_t)sptr20 };
+    if (fn_heap_free(hf_small) != WIN32_TRUE) return 22;
 
     uint64_t bad_args[7] = { (uint64_t)(uintptr_t)"D:\\NOPE.TXT", WIN32_GENERIC_READ, 0, 0, WIN32_OPEN_EXISTING, 0, 0 };
     if (fn_create(bad_args) != WIN32_INVALID_HANDLE_VALUE) return 9;

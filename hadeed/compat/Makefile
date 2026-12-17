@@ -40,7 +40,7 @@ SHEEN_FREE_OBJS := $(addprefix $(BUILD)/sheenbidi-free/,$(SHEEN_SRCS:.c=.o))
 WIN32_SRCS := win32_dispatch.c kernel32_stubs.c user32_gdi_bridge.c
 WIN32_HDRS := win32_abi.h win32_dispatch.h win32_internal.h
 
-.PHONY: all test test-host test-p1 test-p2 test-elf test-wat test-win32-host test-win32-san test-win32-elf test-win32-wat sanitize freestanding-check check-freestanding-objdump clean
+.PHONY: all test test-host test-p1 test-p2 test-elf test-wat test-win32-host test-win32-san test-win32-elf test-win32-wat sanitize freestanding-check check-freestanding-objdump check-win32-objdump clean
 all: $(BUILD)/test_pe_loader $(BUILD)/win32_e2e_test $(BUILD)/test_cli.exe $(BUILD)/test_gui.exe $(BUILD)/test_unresolved.exe
 
 $(BUILD):
@@ -77,15 +77,22 @@ $(BUILD)/test_pe_loader.elf: $(BUILD)/entry.o $(FREE_OBJS) linker.ld Makefile
 
 # memcpy, memmove and memset must not have been compiled into calls to themselves or each
 # other. Only the linked file names the call targets; an object still holds relocations.
-check-freestanding-objdump freestanding-check: $(BUILD)/test_pe_loader.elf
+define check_freestanding_elf
 	@set -eu; \
-	$(OBJDUMP) -d $< > $(BUILD)/test_pe_loader.dis; \
+	$(OBJDUMP) -d $(1) > $(2); \
 	awk '/^[0-9a-f]+ <.*>:$$/ { f = $$2; gsub(/[<>:]/, "", f) } \
 	     /(call|jmp)q? / && (f == "memcpy" || f == "memmove" || f == "memset") \
 	         && /<mem(cpy|move|set)>/ { print f ": " $$0; bad = 1 } \
 	     /^[0-9a-f]+ <mem(cpy|move|set)>:$$/ { ++seen } \
-	     END { exit bad || seen != 3 }' $(BUILD)/test_pe_loader.dis; \
-	echo "FREESTANDING_OBJDUMP_CHECK=PASS"
+	     END { exit bad || seen != 3 }' $(2); \
+	echo "$(3)=PASS"
+endef
+
+check-freestanding-objdump freestanding-check: $(BUILD)/test_pe_loader.elf
+	$(call check_freestanding_elf,$<,$(BUILD)/test_pe_loader.dis,FREESTANDING_OBJDUMP_CHECK)
+
+check-win32-objdump: $(BUILD)/test_win32.elf
+	$(call check_freestanding_elf,$<,$(BUILD)/test_win32.dis,WIN32_OBJDUMP_CHECK)
 
 # Exit 33 is the guest's success value; a triple fault exits 0 and fails.
 test-elf: $(BUILD)/test_pe_loader.elf
@@ -229,7 +236,7 @@ test-host: $(BUILD)/test_pe_loader
 test-p1: test-host $(BUILD)/test_pe_loader_san check-freestanding-objdump test-elf test-wat
 	ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 $(BUILD)/test_pe_loader_san
 
-test-p2: test-win32-host test-win32-san test-win32-elf test-win32-wat
+test-p2: test-win32-host test-win32-san check-win32-objdump test-win32-elf test-win32-wat
 
 test: test-p1 test-p2
 
