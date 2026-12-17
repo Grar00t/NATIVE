@@ -152,6 +152,19 @@ int niyah_web_fetch(const char *url,
     /* NIYAH_DOH_URL (e.g. https://1.1.1.1/dns-query) bypasses a slow local resolver. */
     const char *doh = getenv("NIYAH_DOH_URL");
     if (doh && doh[0]) curl_easy_setopt(curl, CURLOPT_DOH_URL, doh);
+#if CURL_AT_LEAST_VERSION(7, 85, 0)
+    if (curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "http,https") != CURLE_OK ||
+        curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, "http,https") != CURLE_OK) {
+        curl_easy_cleanup(curl);
+        return -2;
+    }
+#else
+    if (curl_easy_setopt(curl, CURLOPT_PROTOCOLS, CURLPROTO_HTTP | CURLPROTO_HTTPS) != CURLE_OK ||
+        curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS, CURLPROTO_HTTP | CURLPROTO_HTTPS) != CURLE_OK) {
+        curl_easy_cleanup(curl);
+        return -2;
+    }
+#endif
     curl_easy_setopt(curl, CURLOPT_OPENSOCKETFUNCTION, ssrf_opensocket_cb);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_cb);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &sink);
