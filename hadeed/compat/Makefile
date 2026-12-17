@@ -37,11 +37,12 @@ SHEEN_SRCS  := $(patsubst $(SHEEN_DIR)/Source/%,%,$(filter-out $(SHEEN_DIR)/Sour
 SHEEN_HOST_OBJS := $(addprefix $(BUILD)/sheenbidi-host/,$(SHEEN_SRCS:.c=.o))
 SHEEN_FREE_OBJS := $(addprefix $(BUILD)/sheenbidi-free/,$(SHEEN_SRCS:.c=.o))
 
-WIN32_SRCS := win32_dispatch.c kernel32_stubs.c user32_gdi_bridge.c
-WIN32_HDRS := win32_abi.h win32_dispatch.h win32_internal.h
+WIN32_SRCS := win32_dispatch.c kernel32_stubs.c kernel32_extra.c user32_gdi_bridge.c
+WIN32_HDRS := win32_abi.h win32_dispatch.h win32_internal.h kernel32_extra.h
+WIN32_WRAP_LDFLAGS := -Wl,--wrap=win32_kernel32_exports -Wl,--wrap=win32_kernel32_reset
 
-.PHONY: all test test-host test-p1 test-p2 test-elf test-wat test-win32-host test-win32-san test-win32-elf test-win32-wat sanitize freestanding-check check-freestanding-objdump check-win32-objdump clean
-all: $(BUILD)/test_pe_loader $(BUILD)/win32_e2e_test $(BUILD)/test_cli.exe $(BUILD)/test_gui.exe $(BUILD)/test_unresolved.exe
+.PHONY: all test test-host test-p1 test-p2 test-elf test-wat test-win32-host test-win32-extra test-win32-san test-win32-elf test-win32-wat sanitize freestanding-check check-freestanding-objdump check-win32-objdump clean
+all: $(BUILD)/test_pe_loader $(BUILD)/win32_e2e_test $(BUILD)/kernel32_extra_test $(BUILD)/test_cli.exe $(BUILD)/test_gui.exe $(BUILD)/test_unresolved.exe
 
 $(BUILD):
 	mkdir -p $(BUILD)
@@ -146,7 +147,14 @@ $(BUILD)/win32_e2e_test: win32_e2e_test.c $(WIN32_SRCS) $(WIN32_HDRS) mem_pool.c
 	$(CC) $(HOST_CFLAGS) -I. -I$(BUILD) -I$(TEXT_DIR) -I../desktop \
 	    win32_e2e_test.c $(WIN32_SRCS) mem_pool.c pe_loader.c \
 	    $(BUILD)/scrub_avx512.o $(BUILD)/win32_trampoline.o \
-	    $(BUILD)/text_host.o $(BUILD)/media_host.o $(SHEEN_HOST_OBJS) -o $@
+	    $(BUILD)/text_host.o $(BUILD)/media_host.o $(SHEEN_HOST_OBJS) $(WIN32_WRAP_LDFLAGS) -o $@
+
+$(BUILD)/kernel32_extra_test: kernel32_extra_test.c kernel32_extra.c kernel32_stubs.c win32_dispatch.c \
+                              user32_gdi_bridge.c mem_pool.c pe_loader.c $(HDRS) $(WIN32_HDRS) \
+                              $(BUILD)/scrub_avx512.o $(BUILD)/win32_trampoline.o Makefile | $(BUILD)
+	$(CC) $(HOST_CFLAGS) -I. kernel32_extra_test.c win32_dispatch.c kernel32_stubs.c kernel32_extra.c \
+	    user32_gdi_bridge.c mem_pool.c pe_loader.c $(BUILD)/scrub_avx512.o $(BUILD)/win32_trampoline.o \
+	    $(WIN32_WRAP_LDFLAGS) -o $@
 
 $(BUILD)/sheenbidi-host-san/%.o: $(SHEEN_DIR)/Source/%.c $(SHEEN_FILES)
 	mkdir -p $(dir $@)
@@ -159,7 +167,8 @@ $(BUILD)/win32_e2e_test_san: win32_e2e_test.c $(WIN32_SRCS) $(WIN32_HDRS) mem_po
 	$(CC) $(SAN_CFLAGS) -I. -I$(BUILD) -I$(TEXT_DIR) -I../desktop -I$(SHEEN_DIR)/Headers \
 	    win32_e2e_test.c $(WIN32_SRCS) mem_pool.c pe_loader.c $(TEXT_DIR)/text.c ../desktop/media.c \
 	    $(BUILD)/scrub_avx512.o $(BUILD)/win32_trampoline.o \
-	    $(patsubst $(SHEEN_DIR)/Source/%.c,$(BUILD)/sheenbidi-host-san/%.o,$(addprefix $(SHEEN_DIR)/Source/,$(SHEEN_SRCS))) -o $@
+	    $(patsubst $(SHEEN_DIR)/Source/%.c,$(BUILD)/sheenbidi-host-san/%.o,$(addprefix $(SHEEN_DIR)/Source/,$(SHEEN_SRCS))) \
+	    $(WIN32_WRAP_LDFLAGS) -o $@
 
 $(SHEEN_FREE_OBJS): $(BUILD)/sheenbidi-free/%.o: $(SHEEN_DIR)/Source/%.c $(SHEEN_FILES) $(wildcard $(TEXT_DIR)/libc/*.h)
 	mkdir -p $(dir $@)
@@ -182,6 +191,9 @@ $(BUILD)/free_win32_dispatch.o: win32_dispatch.c $(WIN32_HDRS) $(HDRS) | $(BUILD
 $(BUILD)/free_kernel32_stubs.o: kernel32_stubs.c $(WIN32_HDRS) $(HDRS) | $(BUILD)
 	$(CC) $(FREE_CFLAGS) -I. -c $< -o $@
 
+$(BUILD)/free_kernel32_extra.o: kernel32_extra.c $(WIN32_HDRS) $(HDRS) | $(BUILD)
+	$(CC) $(FREE_CFLAGS) -I. -c $< -o $@
+
 $(BUILD)/free_user32_gdi_bridge.o: user32_gdi_bridge.c $(WIN32_HDRS) $(HDRS) | $(BUILD)
 	$(CC) $(FREE_CFLAGS) -I. -c $< -o $@
 
@@ -195,17 +207,22 @@ $(BUILD)/win32_elf_entry.o: win32_elf_entry.asm $(BUILD)/test_cli.exe $(BUILD)/t
 	$(NASM) -f elf64 -Werror -i $(BUILD)/ $< -o $@
 
 WIN32_FREE_OBJS := $(BUILD)/free_mem_pool.o $(BUILD)/free_pe_loader.o \
-                   $(BUILD)/free_win32_dispatch.o $(BUILD)/free_kernel32_stubs.o $(BUILD)/free_user32_gdi_bridge.o \
+                   $(BUILD)/free_win32_dispatch.o $(BUILD)/free_kernel32_stubs.o \
+                   $(BUILD)/free_kernel32_extra.o $(BUILD)/free_user32_gdi_bridge.o \
                    $(BUILD)/free_win32_e2e_test.o $(BUILD)/free_win32_elf_main.o \
                    $(BUILD)/free_text.o $(BUILD)/free_media.o $(BUILD)/sheenbidi_free.o \
                    $(BUILD)/scrub_avx512.o $(BUILD)/win32_trampoline.o
 
 $(BUILD)/test_win32.elf: $(BUILD)/win32_elf_entry.o $(WIN32_FREE_OBJS) linker.ld Makefile
 	$(LD) -m elf_x86_64 -nostdlib -static -z noexecstack -z max-page-size=4096 --fatal-warnings \
+	    --wrap=win32_kernel32_exports --wrap=win32_kernel32_reset \
 	    -T linker.ld $(BUILD)/win32_elf_entry.o $(WIN32_FREE_OBJS) -o $@
 
 test-win32-host: $(BUILD)/win32_e2e_test $(BUILD)/test_cli.exe $(BUILD)/test_gui.exe $(BUILD)/test_unresolved.exe
 	$(BUILD)/win32_e2e_test $(BUILD)/test_cli.exe $(BUILD)/test_gui.exe $(BUILD)/test_unresolved.exe --fb-out $(BUILD)/win32_gui_fb.ppm
+
+test-win32-extra: $(BUILD)/kernel32_extra_test
+	$(BUILD)/kernel32_extra_test
 
 test-win32-san: $(BUILD)/win32_e2e_test_san $(BUILD)/test_cli.exe $(BUILD)/test_gui.exe $(BUILD)/test_unresolved.exe
 	ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
@@ -236,7 +253,7 @@ test-host: $(BUILD)/test_pe_loader
 test-p1: test-host $(BUILD)/test_pe_loader_san check-freestanding-objdump test-elf test-wat
 	ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 $(BUILD)/test_pe_loader_san
 
-test-p2: test-win32-host test-win32-san check-win32-objdump test-win32-elf test-win32-wat
+test-p2: test-win32-host test-win32-san test-win32-extra check-win32-objdump test-win32-elf test-win32-wat
 
 test: test-p1 test-p2
 

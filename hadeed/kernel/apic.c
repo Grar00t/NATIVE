@@ -12,18 +12,22 @@ typedef unsigned long apic_usize;
 #define LAPIC_SVR_VECTOR   0x000000FFU
 #define LAPIC_ICR_PENDING  0x00001000U
 
-#define IOAPIC_REG_ID      0x00U
 #define IOAPIC_REG_VER     0x01U
 #define IOAPIC_REG_ARB     0x02U
 #define IOAPIC_REDTBL_BASE 0x10U
 #define IOAPIC_REDTBL_END  0x3FU
 #define IOAPIC_REG_EOI     0x40U
 
+/* IOAPIC MMIO register selector/window offsets (not IOAPIC register indices). */
+#define IOREGSEL           0x00U
+#define IOWIN              0x10U
+
 #define IOAPIC_REDIR_WRITABLE 0x0001AF00U
 
 static volatile uint32_t *lapic_mmio;
 static volatile uint32_t *ioapic_mmio;
 static uint16_t ioapic_entries;
+static uint8_t ioapic_version;
 static uint8_t lapic_destination_id;
 
 static void debug_putc(char ch)
@@ -75,15 +79,15 @@ void lapic_write(uint32_t reg, uint32_t value)
 uint32_t ioapic_read(uint32_t reg)
 {
     if (!ioapic_mmio) return 0U;
-    *(volatile uint32_t *)((volatile unsigned char *)ioapic_mmio + IOAPIC_REG_ID) = reg;
-    return *(volatile uint32_t *)((volatile unsigned char *)ioapic_mmio + 0x10U);
+    *(volatile uint32_t *)((volatile unsigned char *)ioapic_mmio + IOREGSEL) = reg;
+    return *(volatile uint32_t *)((volatile unsigned char *)ioapic_mmio + IOWIN);
 }
 
 void ioapic_write(uint32_t reg, uint32_t value)
 {
     if (!ioapic_mmio) return;
-    *(volatile uint32_t *)((volatile unsigned char *)ioapic_mmio + IOAPIC_REG_ID) = reg;
-    *(volatile uint32_t *)((volatile unsigned char *)ioapic_mmio + 0x10U) = value;
+    *(volatile uint32_t *)((volatile unsigned char *)ioapic_mmio + IOREGSEL) = reg;
+    *(volatile uint32_t *)((volatile unsigned char *)ioapic_mmio + IOWIN) = value;
     __asm__ volatile ("" : : : "memory");
 }
 
@@ -132,6 +136,7 @@ int ioapic_init(uint64_t mmio_base)
     const uint32_t count = ((version >> 16U) & 0xFFU) + 1U;
     if (count == 0U || count > 240U) return -1;
     ioapic_entries = (uint16_t)count;
+    ioapic_version = (uint8_t)(version & 0xFFU);
 
     for (uint32_t i = 0U; i < count; ++i) {
         ioapic_write_redirection((uint8_t)i, IOAPIC_FLAG_MASKED, 0U);
@@ -152,7 +157,7 @@ int apic_init(void)
     uint64_t base;
 
     __asm__ volatile ("rdmsr" : "=a" (lo), "=d" (hi) : "c" (0x1BU));
-    base = ((uint64_t)lo & 0xFFFFF000ULL) | ((uint64_t)(hi & 0x0FU) << 32U);
+    base = ((uint64_t)lo & 0xFFFFF000ULL) | ((uint64_t)(hi & 0x000FFFFFU) << 32U);
     if (base == 0ULL) base = APIC_LAPIC_DEFAULT_BASE;
 
     if (lapic_init(base) != 0) return -1;
@@ -193,8 +198,9 @@ void lapic_eoi(void)
 void ioapic_eoi(uint8_t vector)
 {
     if (!ioapic_mmio) return;
-    /* The IOAPIC EOI register is 8 bits wide and takes the vector number. */
-    *(volatile uint8_t *)((volatile unsigned char *)ioapic_mmio + IOAPIC_REG_EOI) = vector;
+    /* The IOAPIC EOI register exists on version 0x20+ and takes a 32-bit vector. */
+    if (ioapic_version < 0x20U) return;
+    *(volatile uint32_t *)((volatile unsigned char *)ioapic_mmio + IOAPIC_REG_EOI) = (uint32_t)vector;
     __asm__ volatile ("" : : : "memory");
 }
 
