@@ -24,6 +24,6 @@ NiyahTruthClass niyah_truth_classify(const NiyahEvidenceStatus *s) {
 
 int niyah_truth_is_donkey(const NiyahEvidenceStatus *s) {
     if (!s) return 1;
-    if (s->source_count <= 1) return 1; // GPT/Grok/Gemini pattern
+    if (s->source_count <= 1) return 1;
     return 0;
 }
