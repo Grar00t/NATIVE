@@ -24,8 +24,8 @@ bool niyah_source_is_usable(const NiyahSource *source)
 }
 
 int niyah_source_donkey_type(const NiyahSource *source) {
-    if (!source || !source->uri || source->kind == NIYAH_SOURCE_UNKNOWN) return 1; // GPT
-    if (!source->verified) return 2; // Grok
-    if (!source->content_hash) return 3; // Gemini
+    if (!source || !source->uri || source->kind == NIYAH_SOURCE_UNKNOWN) return 1;
+    if (!source->verified) return 2;
+    if (!source->content_hash) return 3;
     return 0; // human
 }

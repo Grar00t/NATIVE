@@ -146,7 +146,12 @@ int niyah_web_fetch(const char *url,
     sink.max_bytes = max_bytes;
 
     curl_easy_setopt(curl, CURLOPT_URL, url);
-    curl_easy_setopt(curl, CURLOPT_USERAGENT, "NiyahCrawlerC/0.1");
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, "Mozilla/5.0 (compatible; NiyahCrawler/0.1)");
+    /* Threads + timeouts: never use SIGALRM for DNS. */
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    /* NIYAH_DOH_URL (e.g. https://1.1.1.1/dns-query) bypasses a slow local resolver. */
+    const char *doh = getenv("NIYAH_DOH_URL");
+    if (doh && doh[0]) curl_easy_setopt(curl, CURLOPT_DOH_URL, doh);
     curl_easy_setopt(curl, CURLOPT_OPENSOCKETFUNCTION, ssrf_opensocket_cb);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_cb);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &sink);
