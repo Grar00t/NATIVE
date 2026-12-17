@@ -5,16 +5,21 @@
 #define OLIVEC_IMPLEMENTATION
 #include "third_party/olive.c"
 #include "theme.h"
+#include "layout.h"
+#include "icon_grid.h"
 #include "icons.h"
 #include "text.h"
 #include "atlas.h"
 #include "rtc.h"
+#include "ata.h"
+#include "fat32.h"
+#include "document.h"
+#include "media.h"
+#include "win32_dispatch.h"
 
 #define BACK_BYTES ((usize)SCREEN_W * SCREEN_H * sizeof(u32))
 #define FB_VIRTUAL 0xffff800100000000UL
 #define BACK_VIRTUAL 0xffff800102000000UL
-#define WALL_VIRTUAL 0xffff800103000000UL
-#define BLUR_VIRTUAL 0xffff800104000000UL
 #define VIDEO_HANDOFF 0x6600UL
 
 struct video_handoff { u32 physical; u16 pitch, width, height; };
@@ -34,36 +39,56 @@ extern void pic_remap_irq0(void);
 extern void pit_init_100hz(void);
 
 static Olivec_Canvas canvas;
-static Olivec_Canvas wallpaper;
 static int launcher_open;
 static volatile u32 *framebuffer;
 static usize framebuffer_stride;
 static u64 usable_pages;
 static u32 backbuffer_order;
-static int window_open;
-static int window_x = 232;
-static int window_y = 168;
-static int dragging, drag_dx, drag_dy, drag_term;
+
+enum window_id { WIN_MEMORY, WIN_TERMINAL, WIN_DOCUMENT, WIN_COUNT, WIN_NONE = WIN_COUNT };
+static struct { int open; struct box r; } windows[WIN_COUNT] = {
+    [WIN_MEMORY] = {0, {WINDOW_X, WINDOW_Y, WINDOW_W, WINDOW_H}},
+    [WIN_TERMINAL] = {0, {TERM_X, TERM_Y, TERM_W, TERM_H}},
+    [WIN_DOCUMENT] = {0, {DOC_X, DOC_Y, DOC_W, DOC_H}},
+};
+static int z_order[WIN_COUNT] = {WIN_TERMINAL, WIN_MEMORY, WIN_DOCUMENT}; /* bottom to top */
+static int dragging, drag_dx, drag_dy, drag_window;
 
 /* The terminal window. */
-#define TERM_W 640
-#define TERM_H 400
+static struct { int theme; int rtl; } ui = {THEME_LIGHT, 1};
 #define TERM_COLS 64
 #define TERM_ROWS 15
 #define TERM_LINE 20
-static int term_open, term_x = 300, term_y = 110, term_above;
 static char term_lines[TERM_ROWS][TERM_COLS + 1];
 static int term_count;
 static char term_input[TERM_COLS + 1];
 static int term_len;
 
-/* The pointer is drawn straight to the framebuffer over the finished frame, so
- * moving it repaints only the pixels it covered. */
-#define CUR_W 16
-#define CUR_H 25
-static unsigned char cur_shadow[CUR_W * CUR_H], cur_edge[CUR_W * CUR_H],
-    cur_fill[CUR_W * CUR_H];
+/* The document window: a text with a caret, or a picture. */
+#define DOC_NAME_CHARS 48
+#define DOC_FILE_BYTES 65536U
+#define PICTURE_W 320
+#define PICTURE_H 240
+static struct document doc;
+static char doc_name[DOC_NAME_CHARS];
+static int doc_top_line, doc_arabic_keys = 1;
+static u32 picture_pixels[PICTURE_W * PICTURE_H];
+static struct media_surface picture = {
+    (unsigned char *)picture_pixels, sizeof picture_pixels, PICTURE_W * sizeof(u32), 0, 0};
+
+/* The test disk, when one is attached and holds a FAT32 volume. */
+static struct ata_device disk_device;
+static struct fat32_fs disk;
+static int disk_ready;
+
+/* The pointer is not part of the finished frame: it is added while copying to
+ * the framebuffer, so moving it repaints only the pixels it covers. */
 static int cursor_x = -1, cursor_y = -1;
+
+static unsigned channel(u32 color, unsigned index)
+{
+    return (color >> (index * THEME_CHANNEL_BITS)) & THEME_CHANNEL_MAX;
+}
 
 static void debug_text(const char *s)
 {
@@ -127,25 +152,12 @@ static void display_init(void)
         fail("backbuffer_map");
     canvas = olivec_canvas((u32 *)(usize)BACK_VIRTUAL, SCREEN_W, SCREEN_H, SCREEN_W);
 
-    /* The wallpaper is painted once and copied under every frame. */
-    back_physical = page_alloc(backbuffer_order);
-    if (!back_physical) fail("wallpaper_allocation");
-    if (map_span(back_physical, WALL_VIRTUAL, BACK_BYTES / HADEED_PAGE_SIZE))
-        fail("wallpaper_map");
-    wallpaper = olivec_canvas((u32 *)(usize)WALL_VIRTUAL, SCREEN_W, SCREEN_H, SCREEN_W);
-    theme_wallpaper(wallpaper);
-    /* Aero glass shows this blurred copy of the wallpaper. */
-    back_physical = page_alloc(backbuffer_order);
-    if (!back_physical) fail("glass_allocation");
-    if (map_span(back_physical, BLUR_VIRTUAL, BACK_BYTES / HADEED_PAGE_SIZE))
-        fail("glass_map");
-    theme_blur_wallpaper(wallpaper.pixels, (u32 *)(usize)BLUR_VIRTUAL);
 }
 
 static void plot_ink(void *context, int x, int y, unsigned alpha)
 {
     const u32 color = *(const u32 *)context;
-    put(canvas, x, y, (color & 0x00ffffffU) | ((u32)alpha << 24));
+    put(canvas, x, y, color, alpha);
 }
 
 enum align { ALIGN_LEFT, ALIGN_CENTER, ALIGN_RIGHT };
@@ -153,24 +165,21 @@ enum align { ALIGN_LEFT, ALIGN_CENTER, ALIGN_RIGHT };
 /* Draws one line of UTF-8 on a baseline. x is the left edge, the centre or the
  * right edge, as align says. Every string here is the desktop's own, so a
  * layout failure or a missing glyph is a defect. */
-static void write_text(const struct text_face *face, int x, int baseline, enum align align,
-                       const char *utf8, u32 color)
+static void write_text_in(const struct text_face *face, int x, int baseline, enum align align,
+                          enum text_direction direction, const char *utf8, u32 color)
 {
     static struct text_line line;
-    if (text_layout(face, utf8, TEXT_AUTO, &line)) fail("text_layout");
+    if (text_layout(face, utf8, direction, &line)) fail("text_layout");
     if (line.missing) fail("text_glyph_missing");
     if (align == ALIGN_CENTER) x -= line.width / 2;
     else if (align == ALIGN_RIGHT) x -= line.width;
     text_render(face, &line, x, baseline, plot_ink, &color);
 }
 
-static void icon(int x, int y, const struct pixel_icon *art)
+static void write_text(const struct text_face *face, int x, int baseline, enum align align,
+                       const char *utf8, u32 color)
 {
-    for (int row = 0; row < art->height; ++row)
-        for (int col = 0; col < art->width; ++col) {
-            const unsigned entry = art->pixel[row * art->width + col];
-            if (entry) put(canvas, x + col, y + row, icon_palette[entry]);
-        }
+    write_text_in(face, x, baseline, align, TEXT_AUTO, utf8, color);
 }
 
 /* Appends text, or a number in decimal, to a bounded string. */
@@ -244,12 +253,6 @@ static usize append_number(char *out, usize used, usize size, u64 value)
     return used;
 }
 
-static void write_number(int x, int baseline, u64 value, u32 color)
-{
-    char digits[24];
-    append_number(digits, 0, sizeof digits, value);
-    write_text(&face_ui, x, baseline, ALIGN_LEFT, digits, color);
-}
 
 static u64 free_page_count(void)
 {
@@ -266,6 +269,11 @@ static u64 free_page_count(void)
 }
 
 static void set_window(int value);
+static void open_file(const char *name);
+static void run_win32_file(const char *name);
+static void open_document(void);
+static void set_theme(int theme);
+static void set_language(int rtl);
 
 static int str_eq(const char *a, const char *b)
 {
@@ -329,7 +337,10 @@ static void term_run(const char *cmd)
                    "date     wall clock from the CMOS RTC\n"
                    "ver      kernel and desktop build\n"
                    "echo X   print X\n"
+                   "theme    switch theme: theme [light|dark]\n"
+                   "lang     switch language: lang [en|ar]\n"
                    "memwin   open or close the memory window\n"
+                   "open X   show text or picture X from disk D\n"
                    "clear    clear the screen\n"
                    "reboot   restart the machine");
     } else if (str_eq(cmd, "mem")) {
@@ -369,11 +380,27 @@ static void term_run(const char *cmd)
         }
     } else if (str_eq(cmd, "ver")) {
         term_print("Hadeed x86-64, freestanding C and assembly, no libc\n"
-                   "desktop: Olive.c renderer, VBE 1024x768x32, PS/2 input");
+                   "desktop: flat shell, VBE 1024x768x32, PS/2 input");
     } else if ((arg = after_word(cmd, "echo"))) {
         term_print(arg);
+    } else if ((arg = after_word(cmd, "theme"))) {
+        if (!*arg) set_theme(ui.theme == THEME_DARK ? THEME_LIGHT : THEME_DARK);
+        else if (str_eq(arg, "light")) set_theme(THEME_LIGHT);
+        else if (str_eq(arg, "dark")) set_theme(THEME_DARK);
+        else term_print("usage: theme [light|dark]");
+    } else if ((arg = after_word(cmd, "lang"))) {
+        if (!*arg) set_language(!ui.rtl);
+        else if (str_eq(arg, "en")) set_language(0);
+        else if (str_eq(arg, "ar")) set_language(1);
+        else term_print("usage: lang [en|ar]");
     } else if (str_eq(cmd, "memwin")) {
-        set_window(!window_open);
+        set_window(!windows[WIN_MEMORY].open);
+    } else if ((arg = after_word(cmd, "open"))) {
+        if (*arg) open_file(arg);
+        else open_document();
+    } else if ((arg = after_word(cmd, "win32"))) {
+        if (*arg) run_win32_file(arg);
+        else term_print("usage: win32 <file.exe>");
     } else if (str_eq(cmd, "clear")) {
         term_count = 0;
     } else if (str_eq(cmd, "reboot")) {
@@ -387,15 +414,54 @@ static void term_run(const char *cmd)
     }
 }
 
+static int top_window(void)
+{
+    for (int i = WIN_COUNT; i--;) if (windows[z_order[i]].open) return z_order[i];
+    return WIN_NONE;
+}
+
+static void raise_window(int id)
+{
+    int i = 0;
+    while (z_order[i] != id) ++i;
+    for (; i + 1 < WIN_COUNT; ++i) z_order[i] = z_order[i + 1];
+    z_order[i] = id;
+}
+
+/* Returns 1 when the window changed state. Opening also raises it. */
+static int show_window(int id, int value)
+{
+    if (windows[id].open == value) return 0;
+    windows[id].open = value;
+    dragging = 0;
+    if (value) raise_window(id);
+    return 1;
+}
+
 static void set_terminal(int value)
 {
-    if (term_open == value) return;
-    term_open = value;
-    if (value) term_above = 1;
-    dragging = 0;
+    if (!show_window(WIN_TERMINAL, value)) return;
     if (value && !term_count)
         term_print("Hadeed terminal. Type help for the commands.");
     debug_text(value ? "DESKTOP_TERMINAL_OPEN\n" : "DESKTOP_TERMINAL_CLOSE\n");
+}
+
+static void open_terminal(void)
+{
+    set_terminal(1);
+    raise_window(WIN_TERMINAL);
+}
+
+static void term_submit(const char *command)
+{
+    char echo[TERM_COLS + 16];
+    usize used = append(echo, 0, sizeof echo, "hadeed> ");
+    append(echo, used, sizeof echo, command);
+    term_print(echo);
+    debug_text("DESKTOP_TERMINAL_RUN ");
+    debug_text(command);
+    debug_text("\n");
+    term_run(command);
 }
 
 static void term_key(char c)
@@ -403,14 +469,7 @@ static void term_key(char c)
     if (c == '\b') {
         if (term_len) term_input[--term_len] = '\0';
     } else if (c == '\n') {
-        char echo[TERM_COLS + 16];
-        usize used = append(echo, 0, sizeof echo, "hadeed> ");
-        append(echo, used, sizeof echo, term_input);
-        term_print(echo);
-        debug_text("DESKTOP_TERMINAL_RUN ");
-        debug_text(term_input);
-        debug_text("\n");
-        term_run(term_input);
+        term_submit(term_input);
         term_len = 0;
         term_input[0] = '\0';
     } else if (c >= ' ' && c <= '~' && term_len < TERM_COLS - 9) {
@@ -419,18 +478,254 @@ static void term_key(char c)
     }
 }
 
-static int term_on_top(void)
-{
-    return term_open && (term_above || !window_open);
-}
-
 static void set_window(int value)
 {
-    if (window_open == value) return;
-    window_open = value;
-    dragging = 0;
-    if (value) term_above = 0;
-    debug_text(value ? "DESKTOP_WINDOW_OPEN\n" : "DESKTOP_WINDOW_CLOSE\n");
+    if (show_window(WIN_MEMORY, value))
+        debug_text(value ? "DESKTOP_WINDOW_OPEN\n" : "DESKTOP_WINDOW_CLOSE\n");
+}
+
+static void open_memory(void)
+{
+    set_window(1);
+    raise_window(WIN_MEMORY);
+}
+
+static int measure_document(void *context, const char *utf8, int bytes, int right_to_left)
+{
+    static struct text_line line;
+    static char part[DOCUMENT_LINE_BYTES + 1];
+    (void)context;
+    if (bytes > DOCUMENT_LINE_BYTES) fail("document_line");
+    for (int i = 0; i < bytes; ++i) part[i] = utf8[i];
+    part[bytes] = '\0';
+    if (text_layout(&face_ui, part, right_to_left ? TEXT_RTL : TEXT_LTR, &line))
+        fail("text_layout");
+    return line.width;
+}
+
+/* Wraps the text again and scrolls the caret into view. */
+static void update_document(void)
+{
+    document_layout(&doc, DOC_W - 2 * DOC_INSET, ui.rtl, measure_document, 0);
+    const int line = document_cursor_line(&doc);
+    if (line < doc_top_line) doc_top_line = line;
+    if (line >= doc_top_line + DOC_ROWS) doc_top_line = line - DOC_ROWS + 1;
+}
+
+static void set_document(int value)
+{
+    if (!show_window(WIN_DOCUMENT, value)) return;
+    if (value) update_document();
+    debug_text(value ? "DESKTOP_DOCUMENT_OPEN\n" : "DESKTOP_DOCUMENT_CLOSE\n");
+}
+
+static void open_document(void)
+{
+    set_document(1);
+    raise_window(WIN_DOCUMENT);
+}
+
+static void set_document_keys(int arabic)
+{
+    doc_arabic_keys = arabic;
+    debug_text(arabic ? "DESKTOP_DOCUMENT_KEYS ar\n" : "DESKTOP_DOCUMENT_KEYS en\n");
+}
+
+static void debug_value(const char *name, u64 value)
+{
+    debug_text(name);
+    debug_number(value);
+    debug_text("\n");
+}
+
+/* Opens a file of disk D. The contents decide whether it is a picture. */
+static void open_file(const char *name)
+{
+    static u8 bytes[DOC_FILE_BYTES];
+    char path[TERM_COLS + 4];
+    size_t size = 0;
+    append(path, append(path, 0, sizeof path, "D:\\"), sizeof path, name);
+    if (!disk_ready) { term_print("no FAT32 disk is attached"); return; }
+    const int result = fat32_read_file(&disk, path, bytes, sizeof bytes, &size);
+    if (result != FAT32_OK) {
+        term_print(result == FAT32_ERR_NOT_FOUND ? "file not found"
+                   : result == FAT32_ERR_IS_DIR ? "that is a directory"
+                   : result == FAT32_ERR_TOO_LARGE ? "file is larger than 64 KiB"
+                                                   : "disk read failed");
+        debug_text("DESKTOP_DOCUMENT_ERROR\n");
+        return;
+    }
+    if (media_probe(bytes, size)) {
+        /* Decode straight into the surface the window draws from. */
+        const enum media_result decoded = media_decode(bytes, size, &picture);
+        if (decoded) {
+            term_print(decoded == MEDIA_TOO_LARGE ? "picture is larger than 320x240"
+                                                  : "picture is damaged");
+            debug_text("DESKTOP_DOCUMENT_ERROR\n");
+            return;
+        }
+        debug_value("DESKTOP_DOCUMENT_PICTURE ", picture.width * (u64)picture.height);
+    } else {
+        picture.width = picture.height = 0;
+        if (document_load(&doc, bytes, size)) term_print("only the first 4096 bytes are shown");
+        doc_top_line = 0;
+        debug_value("DESKTOP_DOCUMENT_TEXT ", (u64)doc.length);
+    }
+    append(doc_name, 0, sizeof doc_name, name);
+    update_document();
+    open_document();
+}
+
+static void win32_hook_log(void *ctx, const char *s)
+{
+    (void)ctx;
+    debug_text(s);
+}
+
+static void win32_hook_console(void *ctx, int is_stderr, const char *data, size_t len)
+{
+    char buf[128];
+    size_t pos = 0U;
+    (void)ctx;
+    (void)is_stderr;
+    while (pos < len) {
+        size_t take = len - pos;
+        if (take >= sizeof buf) take = sizeof buf - 1U;
+        for (size_t i = 0U; i < take; ++i) buf[i] = data[pos + i];
+        buf[take] = '\0';
+        debug_text(buf);
+        term_print(buf);
+        pos += take;
+    }
+}
+
+static uint32_t win32_hook_file_read(void *ctx, const char *path, uint8_t *buf, size_t cap, size_t *out_size)
+{
+    (void)ctx;
+    if (!disk_ready) return WIN32_ERROR_FILE_NOT_FOUND;
+    const int rc = fat32_read_file(&disk, path, buf, cap, out_size);
+    if (rc == FAT32_OK) return WIN32_ERROR_SUCCESS;
+    if (rc == FAT32_ERR_NOT_FOUND) return WIN32_ERROR_FILE_NOT_FOUND;
+    return WIN32_ERROR_ACCESS_DENIED;
+}
+
+static void win32_hook_fill_rect(void *ctx, int x, int y, int w, int h, uint32_t abgr)
+{
+    (void)ctx;
+    fill(canvas, (struct box){x, y, w, h}, abgr);
+}
+
+static void win32_hook_blit_pixels(void *ctx, int dst_x, int dst_y, int w, int h,
+                                   const uint32_t *src, int src_x, int src_y,
+                                   int src_stride_px, int src_is_bgra)
+{
+    (void)ctx;
+    for (int row = 0; row < h; ++row) {
+        const int dy = dst_y + row;
+        if (dy < 0 || dy >= SCREEN_H) continue;
+        for (int col = 0; col < w; ++col) {
+            const int dx = dst_x + col;
+            if (dx < 0 || dx >= SCREEN_W) continue;
+            uint32_t px = src[(usize)(src_y + row) * (usize)src_stride_px + (usize)(src_x + col)];
+            if (src_is_bgra) {
+                px = (px & 0xFF00FF00U) | ((px & 0x00FF0000U) >> 16U) | ((px & 0x000000FFU) << 16U);
+            }
+            OLIVEC_PIXEL(canvas, dx, dy) = px;
+        }
+    }
+}
+
+struct win32_plot_clip { int x0, y0, x1, y1; u32 color; };
+
+static void win32_plot_ink_clip(void *context, int x, int y, unsigned alpha)
+{
+    const struct win32_plot_clip *c = (const struct win32_plot_clip *)context;
+    if (x >= c->x0 && x < c->x1 && y >= c->y0 && y < c->y1) {
+        put(canvas, x, y, c->color, alpha);
+    }
+}
+
+static int win32_hook_text_out(void *ctx, int x, int y, int cx, int cy, int cw, int ch,
+                               const char *utf8, uint32_t fg_abgr, uint32_t bg_abgr, int opaque)
+{
+    static struct text_line line;
+    struct win32_plot_clip clip;
+    (void)ctx;
+    if (text_layout(&face_ui, utf8, TEXT_AUTO, &line)) return -1;
+    if (opaque && line.width > 0) {
+        fill(canvas, (struct box){x, y, line.width, face_ui.ascent + face_ui.descent}, bg_abgr);
+    }
+    clip.x0 = cx < 0 ? 0 : cx;
+    clip.y0 = cy < 0 ? 0 : cy;
+    clip.x1 = (cx + cw) > SCREEN_W ? SCREEN_W : (cx + cw);
+    clip.y1 = (cy + ch) > SCREEN_H ? SCREEN_H : (cy + ch);
+    clip.color = fg_abgr;
+    text_render(&face_ui, &line, x, y + face_ui.ascent, win32_plot_ink_clip, &clip);
+    return 0;
+}
+
+static int win32_hook_fb_w(void *ctx) { (void)ctx; return SCREEN_W; }
+static int win32_hook_fb_h(void *ctx) { (void)ctx; return SCREEN_H; }
+
+static void blit_rect(int x0, int y0, int w, int h);
+
+static void run_win32_file(const char *name)
+{
+    static const win32_platform_hooks_t hooks = {
+        0, win32_hook_log, win32_hook_console, win32_hook_file_read,
+        win32_hook_fill_rect, win32_hook_blit_pixels, win32_hook_text_out,
+        win32_hook_fb_w, win32_hook_fb_h, 0, 0
+    };
+    char path[TERM_COLS + 4];
+    size_t size = 0U;
+    append(path, append(path, 0, sizeof path, "D:\\"), sizeof path, name);
+    if (!disk_ready) { term_print("no FAT32 disk is attached"); return; }
+
+    const u64 exe_phys = page_alloc(4U);  /* 64 KiB */
+    const u64 pool_phys = page_alloc(7U); /* 512 KiB */
+    if (!exe_phys || !pool_phys) {
+        if (exe_phys) page_free(exe_phys, 4U);
+        if (pool_phys) page_free(pool_phys, 7U);
+        term_print("win32: out of memory");
+        return;
+    }
+    u8 *const exe_bytes = (u8 *)(usize)exe_phys;
+    u8 *const pool_mem = (u8 *)(usize)pool_phys;
+    if (fat32_read_file(&disk, path, exe_bytes, DOC_FILE_BYTES, &size) != FAT32_OK) {
+        page_free(pool_phys, 7U);
+        page_free(exe_phys, 4U);
+        term_print("win32: cannot read PE32+ image");
+        return;
+    }
+    mem_pool_t pool;
+    win32_runtime_t rt;
+    if (mem_pool_init(&pool, pool_mem, 512U * 1024U) != ERR_OK ||
+        win32_runtime_init(&rt, &pool, &hooks, name, name, 0) != ERR_OK ||
+        win32_load_pe_image(&rt, exe_bytes, size) != ERR_OK) {
+        page_free(pool_phys, 7U);
+        page_free(exe_phys, 4U);
+        term_print("win32: PE32+ load failed");
+        return;
+    }
+    uint64_t exit_code = 0ULL;
+    const int rc = win32_run_pe_image(&rt, &exit_code);
+    page_free(pool_phys, 7U);
+    page_free(exe_phys, 4U);
+    blit_rect(0, 0, SCREEN_W, SCREEN_H);
+    char msg[64];
+    usize u = append(msg, 0, sizeof msg, rc == ERR_OK ? "win32 exit=" : "win32 trap=");
+    append_number(msg, u, sizeof msg, exit_code);
+    term_print(msg);
+    debug_value("DESKTOP_WIN32_EXIT ", exit_code);
+}
+
+static void document_key(char c)
+{
+    if (picture.width) return;
+    if (c == '\b') document_backspace(&doc);
+    else if (c == '\n') (void)document_insert(&doc, '\n');
+    else if (doc_arabic_keys) (void)document_insert_arabic_key(&doc, c);
+    else (void)document_insert(&doc, (unsigned char)c);
 }
 
 static void set_launcher(int value)
@@ -440,319 +735,587 @@ static void set_launcher(int value)
     debug_text(value ? "DESKTOP_LAUNCHER_OPEN\n" : "DESKTOP_LAUNCHER_CLOSE\n");
 }
 
+static int clamp(int value, int low, int high)
+{
+    return value < low ? low : value > high ? high : value;
+}
+
+/* Theme and language live only in ui. The tray, the icons, the launcher and
+ * the terminal all change them through these two functions. */
+static void set_theme(int theme)
+{
+    if (ui.theme == theme) return;
+    ui.theme = theme;
+    debug_text(theme == THEME_DARK ? "DESKTOP_THEME dark\n" : "DESKTOP_THEME light\n");
+}
+
+static void set_language(int rtl)
+{
+    if (ui.rtl == rtl) return;
+    ui.rtl = rtl;
+    dragging = 0;
+    for (int id = 0; id < WIN_COUNT; ++id) {
+        struct box *w = &windows[id].r;
+        w->x = clamp(SCREEN_W - (w->x + w->w), 0, SCREEN_W - w->w);
+        w->y = clamp(w->y, 0, TASK_Y - w->h);
+    }
+    update_document();
+    debug_text(rtl ? "DESKTOP_LANG ar\n" : "DESKTOP_LANG en\n");
+}
+
+static void run_action(int action)
+{
+    switch (action) {
+    case ACTION_TERMINAL: open_terminal(); break;
+    case ACTION_MEMORY: open_memory(); break;
+    case ACTION_DATE: open_terminal(); term_submit("date"); break;
+    case ACTION_VERSION: open_terminal(); term_submit("ver"); break;
+    case ACTION_THEME: set_theme(ui.theme == THEME_DARK ? THEME_LIGHT : THEME_DARK); break;
+    case ACTION_LANGUAGE: set_language(!ui.rtl); break;
+    case ACTION_DOCUMENT: open_document(); break;
+    default: break;
+    }
+}
+
+static const int launcher_actions[LAUNCHER_ROWS] = {
+    ACTION_MEMORY, ACTION_TERMINAL, ACTION_THEME, ACTION_LANGUAGE, ACTION_DOCUMENT,
+};
+
+static struct box memory_rect(void) { return windows[WIN_MEMORY].r; }
+static struct box terminal_rect(void) { return windows[WIN_TERMINAL].r; }
+static struct box document_rect(void) { return windows[WIN_DOCUMENT].r; }
+
+static void close_window(int id)
+{
+    switch (id) {
+    case WIN_MEMORY: set_window(0); break;
+    case WIN_TERMINAL: set_terminal(0); break;
+    case WIN_DOCUMENT: set_document(0); break;
+    default: break;
+    }
+}
+
+/* Lays out one line of the document for drawing and for placing the caret. */
+static const struct text_line *document_line(int index)
+{
+    static struct text_line line;
+    static char part[DOCUMENT_LINE_BYTES + 1];
+    const struct document_line *l = &doc.line[index];
+    const int n = l->end - l->start;
+    for (int i = 0; i < n; ++i) part[i] = doc.text[l->start + i];
+    part[n] = '\0';
+    if (text_layout(&face_ui, part, l->right_to_left ? TEXT_RTL : TEXT_LTR, &line))
+        fail("text_layout");
+    return &line;
+}
+
+static int document_line_x(int index, const struct text_line *line)
+{
+    const struct box r = document_rect();
+    return doc.line[index].right_to_left ? r.x + r.w - DOC_INSET - line->width : r.x + DOC_INSET;
+}
+
+/* Puts the caret at the gap between characters that is nearest to the click. */
+static void click_document(int x, int y)
+{
+    const struct box r = document_rect();
+    if (box_has(document_keys_box(r, ui.rtl), x, y)) {
+        set_document_keys(!doc_arabic_keys);
+        return;
+    }
+    const int row = (y - r.y - TITLE_H - DOC_PAD) / DOC_LINE_H;
+    if (picture.width || y < r.y + TITLE_H + DOC_PAD || row >= DOC_ROWS) return;
+    int index = doc_top_line + row;
+    if (index >= doc.line_count) index = doc.line_count - 1;
+    const struct text_line *line = document_line(index);
+    const int left = document_line_x(index, line);
+    int nearest = SCREEN_W * 2;
+    doc.cursor = doc.line[index].start;
+    const int codes = document_codes(&doc, doc.line[index].start, doc.line[index].end);
+    const int wrapped = index + 1 < doc.line_count &&
+                        doc.line[index + 1].start == doc.line[index].end;
+    int at = doc.cursor;
+    for (int i = 0; i + wrapped <= codes; ++i) {
+        int distance = left + text_caret_x(line, i) - x;
+        if (distance < 0) distance = -distance;
+        if (distance < nearest) { nearest = distance; at = doc.cursor; }
+        document_step(&doc, 1);
+    }
+    doc.cursor = at;
+    debug_value("DESKTOP_DOCUMENT_CURSOR ", (u64)doc.cursor);
+}
+
+/* A click inside an open window: close it, start a drag, or only raise it. */
+static void click_window(int id, int x, int y)
+{
+    const struct box r = windows[id].r;
+    raise_window(id);
+    if (box_has(window_close_box(r, ui.rtl), x, y)) {
+        if (id == WIN_MEMORY) debug_text("DESKTOP_CLOSE_CLICK\n");
+        close_window(id);
+    } else if (y < r.y + TITLE_H) {
+        dragging = 1;
+        drag_window = id;
+        drag_dx = x - r.x;
+        drag_dy = y - r.y;
+    } else if (id == WIN_DOCUMENT) click_document(x, y);
+}
+
+static void click_taskbar(int x, int y)
+{
+    if (box_has(box_mirror_rtl(task_memory_ltr, ui.rtl), x, y)) {
+        debug_text("DESKTOP_TASKBAR_CLICK\n");
+        if (top_window() == WIN_MEMORY) set_window(0);
+        else open_memory();
+    } else if (box_has(box_mirror_rtl(task_terminal_ltr, ui.rtl), x, y)) {
+        if (top_window() == WIN_TERMINAL) set_terminal(0);
+        else open_terminal();
+    } else if (windows[WIN_DOCUMENT].open &&
+               box_has(box_mirror_rtl(task_document_ltr, ui.rtl), x, y)) {
+        if (top_window() == WIN_DOCUMENT) set_document(0);
+        else open_document();
+    } else if (box_has(box_mirror_rtl(theme_toggle_ltr, ui.rtl), x, y)) {
+        run_action(ACTION_THEME);
+    } else if (box_has(box_mirror_rtl(lang_toggle_ltr, ui.rtl), x, y)) {
+        run_action(ACTION_LANGUAGE);
+    }
+}
+
+/* Hit-testing runs from the top of the Z order down: launcher, taskbar,
+ * windows, desktop icons. */
 static void click(int x, int y)
 {
-    if (box_has(launcher_button_box, x, y)) {
+    if (box_has(box_mirror_rtl(launcher_button_ltr, ui.rtl), x, y)) {
         set_launcher(!launcher_open);
         return;
     }
     if (launcher_open) {
-        if (box_has(launcher_terminal_box, x, y)) {
-            set_launcher(0);
-            set_terminal(1);
-            term_above = 1;
-            return;
-        }
-        if (box_has(launcher_memory_box, x, y)) {
-            set_launcher(0);
-            set_window(1);
-            return;
-        }
-        if (box_has(launcher_close_box, x, y)) {
-            set_launcher(0);
-            set_window(0);
-            return;
-        }
-        if (box_has(launcher_menu_box, x, y)) return;
+        const int inside = box_has(box_mirror_rtl(launcher_menu_ltr, ui.rtl), x, y);
+        for (int row = 0; row < LAUNCHER_ROWS; ++row)
+            if (box_has(launcher_row_box(row, ui.rtl), x, y)) {
+                set_launcher(0);
+                run_action(launcher_actions[row]);
+                return;
+            }
+        if (inside) return;
         set_launcher(0);
     }
-    if (box_has(task_terminal_box, x, y)) {
-        set_terminal(!term_open);
+    if (y >= TASK_Y) {
+        click_taskbar(x, y);
         return;
     }
-    const struct box term_rect = {term_x, term_y, TERM_W, TERM_H};
-    const int on_term = term_open && box_has(term_rect, x, y);
-    const int on_mem = window_open &&
-                       box_has((struct box){window_x, window_y, WINDOW_W, WINDOW_H}, x, y);
-    if (!box_has(task_memory_box, x, y) && on_term && (!on_mem || term_above)) {
-        term_above = 1;
-        if (box_has(window_close_box(term_x, term_y), x, y)) set_terminal(0);
-        else if (box_has((struct box){term_x, term_y, TERM_W, TITLE_H}, x, y)) {
-            dragging = 1;
-            drag_term = 1;
-            drag_dx = x - term_x;
-            drag_dy = y - term_y;
+    for (int i = WIN_COUNT; i--;) {
+        const int id = z_order[i];
+        if (windows[id].open && box_has(windows[id].r, x, y)) {
+            click_window(id, x, y);
+            return;
         }
-        return;
     }
-    if (on_mem) term_above = 0;
-    if (box_has(task_memory_box, x, y)) {
-        debug_text("DESKTOP_TASKBAR_CLICK\n");
-        set_window(!window_open);
-    } else if (window_open &&
-               (box_has(window_close_box(window_x, window_y), x, y) ||
-                box_has(window_button_box(window_x, window_y), x, y))) {
-        debug_text("DESKTOP_CLOSE_CLICK\n");
-        set_window(0);
-    } else if (window_open &&
-               box_has((struct box){window_x, window_y, WINDOW_W, TITLE_H}, x, y)) {
-        dragging = 1;
-        drag_term = 0;
-        drag_dx = x - window_x;
-        drag_dy = y - window_y;
-    }
+    for (int action = 0; action < ICON_COUNT; ++action)
+        if (box_has(icon_tile_box(action, ui.rtl), x, y)) {
+            run_action(action);
+            return;
+        }
 }
 
-/* Labels read from the right edge of the window; values sit at the left. */
-static void row(int x, int baseline, const char *name, u64 value)
+#define PAL (&palette[ui.theme])
+#define UI_BASELINE 21
+#define LAUNCHER_BASELINE 22
+#define STAMP_BASELINE 13
+#define MEMORY_FIRST_BASELINE 76
+#define MEMORY_ROW_PITCH 40
+#define MIB (1024UL * 1024UL)
+#define UTF8_LRI "\xe2\x81\xa6"
+#define UTF8_PDI "\xe2\x81\xa9"
+#define TERM_FIRST_BASELINE (TITLE_H + 22)
+#define CARET_W 9
+#define CARET_H 16
+#define CARET_ASCENT 13
+
+static const char *tr(const char *english, const char *arabic)
 {
-    write_text(&face_ui, x + WINDOW_W - 24, baseline, ALIGN_RIGHT, name, INK);
-    write_number(x + 28, baseline, value, INK_VALUE);
+    return ui.rtl ? arabic : english;
 }
 
-static void caption(int x, int baseline, const char *title);
+/* Text that starts at the leading edge of b: left in English, right in Arabic. */
+static void text_leading(struct box b, int inset, int baseline, const char *utf8, u32 color)
+{
+    if (ui.rtl) write_text(&face_ui, b.x + b.w - inset, baseline, ALIGN_RIGHT, utf8, color);
+    else write_text(&face_ui, b.x + inset, baseline, ALIGN_LEFT, utf8, color);
+}
+
+static void text_centered(struct box b, int baseline, const char *utf8, u32 color)
+{
+    write_text(&face_ui, b.x + b.w / 2, baseline, ALIGN_CENTER, utf8, color);
+}
+
+static void draw_background(void)
+{
+    for (int y = 0; y < TASK_Y; ++y)
+        for (int x = 0; x < SCREEN_W; ++x)
+            OLIVEC_PIXEL(canvas, x, y) =
+                x % GRID_PITCH == 0 || y % GRID_PITCH == 0 ? PAL->grid : PAL->bg_desktop;
+}
+
+static void draw_window_frame(struct box r, int active, const char *title,
+                              const struct desktop_input *input)
+{
+    fill(canvas, r, PAL->bg_surface);
+    fill(canvas, (struct box){r.x, r.y, r.w, TITLE_H}, active ? PAL->bg_surface : PAL->bg_panel);
+    fill(canvas, (struct box){r.x, r.y + TITLE_H - 1, r.w, 1}, PAL->border_subtle);
+    frame(canvas, r, PAL->border_control);
+    if (active) fill(canvas, (struct box){r.x, r.y, r.w, ACCENT_STRIP_H}, PAL->accent);
+    const struct box close = window_close_box(r, ui.rtl);
+    if (box_has(close, input->x, input->y)) fill(canvas, close, PAL->border_subtle);
+    frame(canvas, close, PAL->border_control);
+    text_centered(close, close.y + CLOSE_BASELINE, "\xc3\x97", PAL->text_primary);
+    text_leading(r, TEXT_INSET, r.y + UI_BASELINE + 1, title, PAL->text_primary);
+}
+
+static void memory_row(int row, const char *name, u64 value, const char *unit)
+{
+    char line[128];
+    usize used = append(line, 0, sizeof line, name);
+    used = append(line, used, sizeof line, ": ");
+    /* The number and its unit are one left-to-right run in both languages. */
+    used = append(line, used, sizeof line, UTF8_LRI);
+    used = append_number(line, used, sizeof line, value);
+    used = append(line, used, sizeof line, unit);
+    append(line, used, sizeof line, UTF8_PDI);
+    text_leading(memory_rect(), TEXT_INSET * 2,
+                 memory_rect().y + MEMORY_FIRST_BASELINE + row * MEMORY_ROW_PITCH, line,
+                 PAL->text_primary);
+}
 
 static void draw_window(const struct desktop_input *input)
 {
-    const int x = window_x, y = window_y;
-    const struct box close = window_close_box(x, y), button = window_button_box(x, y);
-    theme_window(canvas, x, y, box_has(close, input->x, input->y));
-    icon(close.x + 15, close.y + 3, &icon_close16);
-    icon(x + WINDOW_W - FRAME_SIDE - 22, y + 14, &icon_memory16);
-    caption(x + WINDOW_W - FRAME_SIDE - 30, y + 29, "الذاكرة");
-    write_text(&face_ui, x + WINDOW_W - 24, y + 82, ALIGN_RIGHT, "الذاكرة الفعلية", INK);
-    fill(canvas, x + 24, y + 103, WINDOW_W - 48, 1, RULE);
-    row(x, y + 136, "صفحات قابلة للاستخدام", usable_pages);
-    row(x, y + 174, "الصفحات الحرة", free_page_count());
-    write_text(&face_ui, x + WINDOW_W - 24, y + 212, ALIGN_RIGHT, "مخزن الرسم", INK);
-    write_text(&face_ui, x + 28, y + 212, ALIGN_LEFT, "3 MiB", INK_VALUE);
-    char reserved[64];
-    usize used = append(reserved, 0, sizeof reserved, "المحجوز: ");
-    used = append_number(reserved, used, sizeof reserved, (1UL << backbuffer_order) / 256UL);
-    append(reserved, used, sizeof reserved, " MiB");
-    write_text(&face_ui, x + WINDOW_W - 24, y + 250, ALIGN_RIGHT, reserved, INK);
-    theme_button(canvas, button, button_stops, 4, 6,
-                 box_has(button, input->x, input->y), 0);
-    write_text(&face_ui, button.x + button.w / 2, button.y + 23, ALIGN_CENTER, "إغلاق", INK);
+    draw_window_frame(memory_rect(), top_window() == WIN_MEMORY, tr("Memory", "الذاكرة"), input);
+    memory_row(0, tr("Usable pages", "صفحات قابلة للاستخدام"), usable_pages, "");
+    memory_row(1, tr("Free pages", "الصفحات الحرة"), free_page_count(), "");
+    memory_row(2, tr("Backbuffer", "مخزن الرسم"), (BACK_BYTES + MIB - 1UL) / MIB, " MiB");
+    memory_row(3, tr("Reserved", "المحجوز"),
+               ((1UL << backbuffer_order) * HADEED_PAGE_SIZE + MIB - 1UL) / MIB, " MiB");
 }
 
-static int text_width(const struct text_face *face, const char *utf8)
+static int mono_width(const char *ascii)
 {
     static struct text_line line;
-    if (!*utf8) return 0;
-    if (text_layout(face, utf8, TEXT_AUTO, &line)) fail("text_layout");
+    if (!*ascii) return 0;
+    if (text_layout(&face_mono, ascii, TEXT_LTR, &line)) fail("text_layout");
     return line.width;
 }
 
-/* Aero caption: dark text on a soft white glow, right aligned at x. */
-static void caption(int x, int baseline, const char *title)
-{
-    for (int gy = -2; gy <= 2; ++gy)
-        for (int gx = -3; gx <= 3; ++gx)
-            write_text(&face_title, x + gx, baseline + gy, ALIGN_RIGHT, title,
-                       THEME_RGBA(255, 255, 255, 34));
-    write_text(&face_title, x, baseline, ALIGN_RIGHT, title, INK);
-}
-
+/* The terminal is left to right in both languages. */
 static void draw_terminal(const struct desktop_input *input)
 {
-    const int x = term_x, y = term_y;
-    const struct box close = window_close_box(x, y);
-    theme_window_sized(canvas, x, y, TERM_W, TERM_H, box_has(close, input->x, input->y),
-                       THEME_RGB(12, 14, 20));
-    icon(close.x + 15, close.y + 3, &icon_close16);
-    write_text(&face_mono, x + TERM_W - FRAME_SIDE - 30, y + 28, ALIGN_LEFT, ">_",
-               THEME_RGB(20, 40, 70));
-    caption(x + TERM_W - FRAME_SIDE - 38, y + 29, "الطرفية");
-    const int left = x + FRAME_SIDE + 10;
-    int baseline = y + TITLE_H + 22;
+    const struct box r = terminal_rect();
+    draw_window_frame(r, top_window() == WIN_TERMINAL, tr("Terminal", "الطرفية"), input);
+    fill(canvas, (struct box){r.x + 1, r.y + TITLE_H, r.w - 2, r.h - TITLE_H - 1}, PAL->term_bg);
+    const int left = r.x + TEXT_INSET;
+    int baseline = r.y + TERM_FIRST_BASELINE;
     for (int i = 0; i < term_count; ++i, baseline += TERM_LINE)
         if (term_lines[i][0])
-            write_text(&face_mono, left, baseline, ALIGN_LEFT, term_lines[i],
-                       term_lines[i][0] == 'h' && term_lines[i][6] == '>' ?
-                       THEME_RGB(120, 226, 150) : THEME_RGB(206, 214, 226));
-    write_text(&face_mono, left, baseline, ALIGN_LEFT, "hadeed>", THEME_RGB(120, 226, 150));
-    const int input_x = left + text_width(&face_mono, "hadeed> ");
+            write_text_in(&face_mono, left, baseline, ALIGN_LEFT, TEXT_LTR, term_lines[i],
+                          after_word(term_lines[i], "hadeed>") ? PAL->term_prompt : PAL->term_fg);
+    write_text_in(&face_mono, left, baseline, ALIGN_LEFT, TEXT_LTR, "hadeed>", PAL->term_prompt);
+    const int input_x = left + mono_width("hadeed> ");
     if (term_len)
-        write_text(&face_mono, input_x, baseline, ALIGN_LEFT, term_input, WHITE);
-    if (term_on_top() && (g_ticks / 50UL) % 2UL == 0UL)
-        fill(canvas, input_x + text_width(&face_mono, term_input), baseline - 13, 9, 16,
-             THEME_RGBA(220, 230, 240, 220));
+        write_text_in(&face_mono, input_x, baseline, ALIGN_LEFT, TEXT_LTR, term_input, PAL->term_fg);
+    if (top_window() == WIN_TERMINAL && (g_ticks / 50UL) % 2UL == 0UL)
+        fill(canvas, (struct box){input_x + mono_width(term_input), baseline - CARET_ASCENT,
+                                  CARET_W, CARET_H}, PAL->term_fg);
 }
 
-/* One launcher entry: the icon on the right, its label to the left of it. */
-static void menu_item(const struct desktop_input *input, struct box b,
-                      const struct pixel_icon *art, const char *name)
+static void draw_picture(struct box body)
 {
-    if (box_has(b, input->x, input->y))
-        theme_button(canvas, b, amber_stops, 4, 7, 0, 0);
-    icon(b.x + b.w - 42, b.y + 6, art);
-    write_text(&face_ui, b.x + b.w - 52, b.y + 28, ALIGN_RIGHT, name, WHITE);
+    const int x0 = body.x + (body.w - (int)picture.width) / 2;
+    const int y0 = body.y + (body.h - (int)picture.height) / 2;
+    for (int y = 0; y < (int)picture.height; ++y)
+        for (int x = 0; x < (int)picture.width; ++x) {
+            const u32 color = picture_pixels[y * PICTURE_W + x];
+            put(canvas, x0 + x, y0 + y, color, channel(color, 3U));
+        }
+}
+
+/* Document text comes from the user: characters outside the face show as "?". */
+static void draw_document(const struct desktop_input *input)
+{
+    const struct box r = document_rect();
+    const int active = top_window() == WIN_DOCUMENT;
+    draw_window_frame(r, active, tr("Document", "المستند"), input);
+    const struct box footer = {r.x + 1, r.y + r.h - DOC_FOOTER_H - 1, r.w - 2, DOC_FOOTER_H};
+    fill(canvas, footer, PAL->bg_panel);
+    fill(canvas, (struct box){footer.x, footer.y, footer.w, 1}, PAL->border_subtle);
+
+    char status[128];
+    usize used = append(status, 0, sizeof status, UTF8_LRI);
+    if (doc_name[0]) {
+        used = append(status, used, sizeof status, doc_name);
+        used = append(status, used, sizeof status, "  ");
+    }
+    if (picture.width) {
+        used = append_number(status, used, sizeof status, picture.width);
+        used = append(status, used, sizeof status, "x");
+        used = append_number(status, used, sizeof status, picture.height);
+    } else {
+        used = append_number(status, used, sizeof status, (u64)doc.length);
+        used = append(status, used, sizeof status, "/");
+        used = append_number(status, used, sizeof status, DOCUMENT_BYTES);
+    }
+    append(status, used, sizeof status, UTF8_PDI);
+    const struct box keys = document_keys_box(r, ui.rtl);
+    text_leading(footer, TEXT_INSET + keys.w, footer.y + DOC_STATUS_BASELINE, status,
+                 PAL->text_muted);
+
+    const struct box body = {r.x + 1, r.y + TITLE_H, r.w - 2, r.h - TITLE_H - DOC_FOOTER_H - 1};
+    if (picture.width) { draw_picture(body); return; }
+    fill(canvas, keys, box_has(keys, input->x, input->y) ? PAL->border_subtle : PAL->bg_surface);
+    frame(canvas, keys, PAL->border_control);
+    text_centered(keys, keys.y + DOC_KEYS_BASELINE, doc_arabic_keys ? "AR" : "EN",
+                  PAL->text_primary);
+
+    u32 ink = PAL->text_primary;
+    const int cursor_line = document_cursor_line(&doc);
+    for (int row = 0; row < DOC_ROWS && doc_top_line + row < doc.line_count; ++row) {
+        const int index = doc_top_line + row, top = body.y + DOC_PAD + row * DOC_LINE_H;
+        const struct text_line *line = document_line(index);
+        const int left = document_line_x(index, line);
+        text_render(&face_ui, line, left, top + DOC_BASELINE, plot_ink, &ink);
+        if (active && index == cursor_line) {
+            const int before = document_codes(&doc, doc.line[index].start, doc.cursor);
+            fill(canvas, (struct box){left + text_caret_x(line, before) - 1, top + DOC_CARET_TOP,
+                                      DOC_CARET_W, DOC_LINE_H - DOC_CARET_TOP}, PAL->accent);
+        }
+    }
+}
+
+static void draw_task_item(const struct desktop_input *input, struct box ltr,
+                           const char *label, int active)
+{
+    const struct box b = box_mirror_rtl(ltr, ui.rtl);
+    fill(canvas, b, box_has(b, input->x, input->y) ? PAL->bg_panel : PAL->bg_surface);
+    frame(canvas, b, PAL->border_control);
+    if (active)
+        fill(canvas, (struct box){b.x, b.y + b.h - TAB_INDICATOR_H, b.w, TAB_INDICATOR_H},
+             PAL->accent);
+    text_centered(b, b.y + UI_BASELINE, label, PAL->text_primary);
+}
+
+static void draw_taskbar(const struct desktop_input *input)
+{
+    fill(canvas, (struct box){0, TASK_Y, SCREEN_W, TASK_H}, PAL->bg_surface);
+    fill(canvas, (struct box){0, TASK_Y, SCREEN_W, 1}, PAL->border_control);
+    const struct box start = box_mirror_rtl(launcher_button_ltr, ui.rtl);
+    fill(canvas, start, PAL->accent);
+    text_centered(start, start.y + UI_BASELINE, tr("NATIVE", "حديد"), PAL->accent_text);
+    draw_task_item(input, task_memory_ltr, tr("Memory", "الذاكرة"),
+                   top_window() == WIN_MEMORY);
+    draw_task_item(input, task_terminal_ltr, tr("Terminal", "الطرفية"),
+                   top_window() == WIN_TERMINAL);
+    /* This tab exists only while its window is open. */
+    if (windows[WIN_DOCUMENT].open)
+        draw_task_item(input, task_document_ltr, tr("Document", "المستند"),
+                       top_window() == WIN_DOCUMENT);
+    draw_task_item(input, lang_toggle_ltr, ui.rtl ? "AR" : "EN", 0);
+    draw_task_item(input, theme_toggle_ltr,
+                   ui.theme == THEME_DARK ? tr("Dark", "داكن") : tr("Light", "فاتح"), 0);
+    char clock[RTC_TIME_CHARS] = "--:--:--";
+    struct rtc_time now;
+    if (rtc_read(&now)) rtc_format_time(&now, clock);
+    const struct box tray = box_mirror_rtl(clock_ltr, ui.rtl);
+    write_text_in(&face_ui, tray.x + tray.w / 2, tray.y + UI_BASELINE, ALIGN_CENTER, TEXT_LTR,
+                  clock, PAL->text_primary);
 }
 
 static void draw_launcher(const struct desktop_input *input)
 {
-    const struct box menu = launcher_menu_box;
-    theme_shadow(canvas, menu, 10);
-    theme_glass(canvas, menu, 10);
-    write_text(&face_title, menu.x + menu.w - 20, menu.y + 30, ALIGN_RIGHT, "حديد", WHITE);
-    menu_item(input, launcher_terminal_box, &icon_anvil32, "الطرفية");
-    menu_item(input, launcher_memory_box, &icon_memory32, "الذاكرة");
-    menu_item(input, launcher_close_box, &icon_close32, "إغلاق");
-}
-
-/* Even-odd test of a point against a polygon; coordinates in 1/40 pixel. */
-static int inside(const int (*v)[2], int n, int px, int py)
-{
-    int in = 0;
-    for (int i = 0, j = n - 1; i < n; j = i++) {
-        const int xi = v[i][0], yi = v[i][1], xj = v[j][0], yj = v[j][1];
-        if ((yi > py) != (yj > py)) {
-            const long cross = xi + (long)(py - yi) * (xj - xi) / (yj - yi);
-            if (px < cross) in = !in;
-        }
+    const struct box menu = box_mirror_rtl(launcher_menu_ltr, ui.rtl);
+    fill(canvas, menu, PAL->bg_surface);
+    frame(canvas, menu, PAL->border_control);
+    const char *labels[LAUNCHER_ROWS] = {
+        tr("Memory", "الذاكرة"), tr("Terminal", "الطرفية"),
+        tr("Theme", "المظهر"), tr("Language", "اللغة"), tr("Document", "المستند"),
+    };
+    for (int row = 0; row < LAUNCHER_ROWS; ++row) {
+        const struct box b = launcher_row_box(row, ui.rtl);
+        if (box_has(b, input->x, input->y)) fill(canvas, b, PAL->bg_panel);
+        text_leading(b, TEXT_INSET, b.y + LAUNCHER_BASELINE, labels[row], PAL->text_primary);
     }
-    return in;
-}
-
-/* Coverage 0..16 of pixel (x, y) by polygon v shifted by (dx, dy) tenths. */
-static unsigned poly_cover(const int (*v)[2], int n, int x, int y, int dx, int dy)
-{
-    unsigned c = 0;
-    for (int sy = 0; sy < 4; ++sy)
-        for (int sx = 0; sx < 4; ++sx)
-            c += (unsigned)inside(v, n, x * 40 + 5 + 10 * sx - dx * 4,
-                                  y * 40 + 5 + 10 * sy - dy * 4);
-    return c;
-}
-
-/* An arrow pointer: white body, dark edge, soft drop shadow. Vertices in
- * tenths of a pixel, scaled to 1/40 below. */
-static void cursor_init(void)
-{
-    static const int outer10[7][2] = {{0, 0}, {0, 180}, {45, 140}, {75, 210},
-                                      {100, 200}, {70, 130}, {125, 130}};
-    static const int inner10[7][2] = {{13, 31}, {13, 150}, {49, 118}, {81, 193},
-                                      {84, 186}, {53, 117}, {96, 117}};
-    int outer[7][2], inner[7][2];
-    for (int i = 0; i < 7; ++i)
-        for (int k = 0; k < 2; ++k) {
-            outer[i][k] = outer10[i][k] * 4;
-            inner[i][k] = inner10[i][k] * 4;
-        }
-    for (int y = 0; y < CUR_H; ++y)
-        for (int x = 0; x < CUR_W; ++x) {
-            const int i = y * CUR_W + x;
-            cur_edge[i] = (unsigned char)(poly_cover((const int (*)[2])outer, 7, x, y, 0, 0) * 255U / 16U);
-            cur_fill[i] = (unsigned char)(poly_cover((const int (*)[2])inner, 7, x, y, 0, 0) * 255U / 16U);
-            unsigned sh = 0;
-            for (int oy = 0; oy < 3; ++oy)
-                for (int ox = 0; ox < 3; ++ox)
-                    sh += poly_cover((const int (*)[2])outer, 7, x, y, 5 + 10 * ox, 10 + 10 * oy);
-            cur_shadow[i] = (unsigned char)(sh * 90U / (16U * 9U));
-        }
-}
-
-static u32 blend_xrgb(u32 dst, u32 rgb, unsigned a)
-{
-    u32 out = 0;
-    for (unsigned shift = 0; shift < 24; shift += 8) {
-        const unsigned d = (dst >> shift) & 255U, s = (rgb >> shift) & 255U;
-        out |= ((s * a + d * (255U - a)) / 255U) << shift;
-    }
-    return out;
 }
 
 static u32 to_xrgb(u32 color)
 {
-    /* Olive ABGR -> the boot-validated VBE XRGB8888 layout. */
-    return ((color & 0x000000ffU) << 16) | (color & 0x0000ff00U) |
-           ((color >> 16) & 0x000000ffU);
+    /* Olive ABGR -> the boot-validated VBE XRGB8888 layout: swap red and blue. */
+    return THEME_RGBA(channel(color, 2U), channel(color, 1U), channel(color, 0U), 0U);
 }
 
-/* Copies a rectangle of the finished frame to the screen. */
+enum { CURSOR_EDGE_ROLE = 1, CURSOR_FILL_ROLE = 2 };
+
+/* The pointer's colour at a screen position, or the finished frame's. */
+static u32 composed_pixel(int x, int y)
+{
+    const struct pixel_icon *art = &icon_cursor;
+    const struct box pointer = {cursor_x, cursor_y, art->width, art->height};
+    u32 color = canvas.pixels[y * canvas.stride + x];
+    if (box_has(pointer, x, y)) {
+        const unsigned role = art->pixel[(y - cursor_y) * art->width + x - cursor_x];
+        if (role) color = role == CURSOR_FILL_ROLE ? PAL->cursor_fill : PAL->cursor_edge;
+    }
+    return to_xrgb(color);
+}
+
+/* Copies a rectangle to the screen with the pointer already in place, so the
+ * pointer never disappears while a frame is being copied. */
 static void blit_rect(int x0, int y0, int w, int h)
 {
-    for (int y = y0 < 0 ? 0 : y0; y < y0 + h && y < (int)SCREEN_H; ++y)
+    for (int y = y0 < 0 ? 0 : y0; y < y0 + h && y < (int)SCREEN_H; ++y) {
+        const int plain = y < cursor_y || y >= cursor_y + icon_cursor.height;
         for (int x = x0 < 0 ? 0 : x0; x < x0 + w && x < (int)SCREEN_W; ++x)
-            framebuffer[y * framebuffer_stride + x] = to_xrgb(canvas.pixels[y * canvas.stride + x]);
-}
-
-static void cursor_paint(int cx, int cy)
-{
-    for (int y = 0; y < CUR_H; ++y)
-        for (int x = 0; x < CUR_W; ++x) {
-            const int sx = cx + x, sy = cy + y;
-            if (sx >= (int)SCREEN_W || sy >= (int)SCREEN_H) continue;
-            const int i = y * CUR_W + x;
-            u32 p = to_xrgb(canvas.pixels[sy * canvas.stride + sx]);
-            if (cur_shadow[i]) p = blend_xrgb(p, 0x000000U, cur_shadow[i]);
-            if (cur_edge[i]) p = blend_xrgb(p, 0x101418U, cur_edge[i]);
-            if (cur_fill[i]) p = blend_xrgb(p, 0xffffffU, cur_fill[i]);
-            framebuffer[sy * framebuffer_stride + sx] = p;
-        }
-    cursor_x = cx;
-    cursor_y = cy;
+            framebuffer[y * framebuffer_stride + x] =
+                plain ? to_xrgb(canvas.pixels[y * canvas.stride + x]) : composed_pixel(x, y);
+    }
 }
 
 static void cursor_move(int cx, int cy)
 {
-    if (cursor_x >= 0) blit_rect(cursor_x, cursor_y, CUR_W, CUR_H);
-    cursor_paint(cx, cy);
+    const int old_x = cursor_x, old_y = cursor_y;
+    cursor_x = cx;
+    cursor_y = cy;
+    if (old_x >= 0) blit_rect(old_x, old_y, icon_cursor.width, icon_cursor.height);
+    blit_rect(cx, cy, icon_cursor.width, icon_cursor.height);
 }
 
 /* Which interactive element the pointer is over; a change needs a redraw. */
 static int hover_id(int x, int y)
 {
-    const struct box boxes[] = {
-        launcher_button_box, task_memory_box, task_terminal_box,
-        window_close_box(window_x, window_y), window_button_box(window_x, window_y),
-        window_close_box(term_x, term_y), launcher_terminal_box, launcher_memory_box,
-        launcher_close_box,
+    int id = 1;
+    const struct box fixed_boxes[] = {
+        launcher_button_ltr, task_memory_ltr, task_terminal_ltr, lang_toggle_ltr, theme_toggle_ltr,
     };
-    for (int i = 0; i < (int)(sizeof boxes / sizeof boxes[0]); ++i)
-        if (box_has(boxes[i], x, y)) return i + 1;
+    for (usize i = 0; i < sizeof fixed_boxes / sizeof fixed_boxes[0]; ++i, ++id)
+        if (box_has(box_mirror_rtl(fixed_boxes[i], ui.rtl), x, y)) return id;
+    for (int row = 0; row < LAUNCHER_ROWS; ++row, ++id)
+        if (launcher_open && box_has(launcher_row_box(row, ui.rtl), x, y)) return id;
+    for (int w = 0; w < WIN_COUNT; ++w, ++id)
+        if (windows[w].open && box_has(window_close_box(windows[w].r, ui.rtl), x, y)) return id;
+    if (windows[WIN_DOCUMENT].open) {
+        if (box_has(document_keys_box(document_rect(), ui.rtl), x, y)) return id;
+        if (box_has(box_mirror_rtl(task_document_ltr, ui.rtl), x, y)) return id + 1;
+    }
+    id += 2;
+    for (int action = 0; action < ICON_COUNT; ++action, ++id)
+        if (box_has(icon_tile_box(action, ui.rtl), x, y)) return id;
     return 0;
 }
 
 static void draw(const struct desktop_input *input)
 {
-    for (usize i = 0; i < (usize)SCREEN_W * SCREEN_H; ++i)
-        canvas.pixels[i] = wallpaper.pixels[i];
-    write_text(&face_headline, SCREEN_W - 48, 58, ALIGN_RIGHT, "حديد", WHITE);
-    if (!window_open)
-        write_text(&face_ui, SCREEN_W / 2, 350, ALIGN_CENTER, "افتح الذاكرة من شريط المهام",
-                   WHITE);
-    if (term_open && !term_above) draw_terminal(input);
-    if (window_open) draw_window(input);
-    if (term_open && term_above) draw_terminal(input);
-    theme_taskbar(canvas);
-
-    theme_task_button(canvas, task_memory_box,
-                      box_has(task_memory_box, input->x, input->y), window_open);
-    icon(task_memory_box.x + task_memory_box.w - 40, task_memory_box.y + 4, &icon_memory32);
-    write_text(&face_title, task_memory_box.x + (task_memory_box.w - 40) / 2,
-               task_memory_box.y + 27, ALIGN_CENTER, "الذاكرة", WHITE);
-    theme_task_button(canvas, task_terminal_box,
-                      box_has(task_terminal_box, input->x, input->y), term_open);
-    write_text(&face_mono, task_terminal_box.x + task_terminal_box.w - 34,
-               task_terminal_box.y + 27, ALIGN_LEFT, ">_", THEME_RGB(120, 226, 150));
-    write_text(&face_title, task_terminal_box.x + (task_terminal_box.w - 40) / 2,
-               task_terminal_box.y + 27, ALIGN_CENTER, "الطرفية", WHITE);
-
-    theme_orb(canvas, launcher_button_box,
-              box_has(launcher_button_box, input->x, input->y), launcher_open);
-    icon(launcher_button_box.x + (launcher_button_box.w - 32) / 2,
-         launcher_button_box.y + (launcher_button_box.h - 32) / 2, &icon_anvil32);
-
-    char clock[RTC_TIME_CHARS] = "--:--:--";
-    struct rtc_time now;
-    if (rtc_read(&now)) rtc_format_time(&now, clock);
-    write_text(&face_ui, 24, 747, ALIGN_LEFT, clock, WHITE);
-    icon(clock_tray_box.x + clock_tray_box.w - 24, clock_tray_box.y + 10, &icon_anvil16);
+    draw_background();
+    const struct box stamp = box_mirror_rtl(build_stamp_ltr, ui.rtl);
+    write_text_in(&face_mono, stamp.x, stamp.y + STAMP_BASELINE, ALIGN_LEFT, TEXT_LTR,
+                  "HADEED64 1024x768x32", PAL->text_muted);
+    for (int action = 0; action < ICON_COUNT; ++action)
+        icon_draw(canvas, action, ui.rtl, PAL,
+                  box_has(icon_tile_box(action, ui.rtl), input->x, input->y));
+    for (int i = 0; i < WIN_COUNT; ++i) {
+        if (!windows[z_order[i]].open) continue;
+        if (z_order[i] == WIN_MEMORY) draw_window(input);
+        else if (z_order[i] == WIN_TERMINAL) draw_terminal(input);
+        else draw_document(input);
+    }
+    draw_taskbar(input);
     if (launcher_open) draw_launcher(input);
+    cursor_x = input->x;
+    cursor_y = input->y;
     blit_rect(0, 0, SCREEN_W, SCREEN_H);
-    cursor_paint(input->x, input->y);
+}
+
+/* Reads the screen back and compares every pixel with the finished frame and
+ * the pointer over it, so the mapping and the stride hold for all of it. */
+static void check_framebuffer(void)
+{
+    for (int y = 0; y < SCREEN_H; ++y)
+        for (int x = 0; x < SCREEN_W; ++x) {
+            if ((framebuffer[(usize)y * framebuffer_stride + x] ^ composed_pixel(x, y)) & 0xffffffU)
+                fail("framebuffer_readback");
+        }
+    debug_text("FRAMEBUFFER_READBACK=PASS\n");
+}
+
+extern int compat_self_test(void (*log_fn)(const char *));
+
+static int ata_fat32_read(void *ctx, uint64_t lba, uint8_t *buf512)
+{
+    return ata_read_sectors((const struct ata_device *)ctx, lba, 1U, buf512);
+}
+
+static void check_storage_fat32(void)
+{
+    static uint8_t multi_buf[16384];
+    struct ata_device master;
+    struct fat32_fs fs;
+
+    if (ata_identify(ATA_DRIVE_MASTER, &master) != 0 || master.sectors != 2880ULL) {
+        fail("ata_master_identify");
+    }
+    if (fat32_mount(&fs, ata_fat32_read, &master, master.sectors) != FAT32_ERR_BAD_FS) {
+        fail("ata_master_not_fat32");
+    }
+    if (ata_identify(ATA_DRIVE_SLAVE, &disk_device) == 0 && disk_device.present) {
+        uint8_t s0_28[ATA_SECTOR_SIZE], s0_48[ATA_SECTOR_SIZE];
+        uint8_t small_buf[64];
+        size_t out_sz = 0U;
+
+        if (ata_read_sectors_lba28(&disk_device, 0U, 1U, s0_28) != 0) fail("ata_lba28");
+        if (disk_device.lba48) {
+            if (ata_read_sectors_lba48(&disk_device, 0ULL, 1U, s0_48) != 0) fail("ata_lba48");
+            for (size_t i = 0U; i < ATA_SECTOR_SIZE; ++i) {
+                if (s0_28[i] != s0_48[i]) fail("ata_lba28_48_mismatch");
+            }
+        }
+        if (fat32_mount(&disk, ata_fat32_read, &disk_device, disk_device.sectors) != FAT32_OK) {
+            fail("fat32_slave_mount");
+        }
+        if (fat32_read_file(&disk, "D:\\HELLO.TXT", small_buf, sizeof(small_buf), &out_sz) != FAT32_OK ||
+            out_sz != 16U) {
+            fail("fat32_hello");
+        }
+        static const char expected_hello[] = "HADEED FAT32 OK\n";
+        for (size_t i = 0U; i < 16U; ++i) {
+            if (small_buf[i] != (uint8_t)expected_hello[i]) fail("fat32_hello_bytes");
+        }
+        if (fat32_read_file(&disk, "D:\\SUB\\MULTI.BIN", multi_buf, sizeof(multi_buf), &out_sz) != FAT32_OK ||
+            out_sz != sizeof(multi_buf)) {
+            fail("fat32_multi");
+        }
+        for (size_t i = 0U; i < sizeof(multi_buf); ++i) {
+            if (multi_buf[i] != (uint8_t)((i * 7U + 3U) & 0xFFU)) fail("fat32_multi_bytes");
+        }
+        if (fat32_read_file(&disk, "D:\\NOPE.TXT", small_buf, sizeof(small_buf), &out_sz) != FAT32_ERR_NOT_FOUND ||
+            fat32_read_file(&disk, "D:\\SUB", small_buf, sizeof(small_buf), &out_sz) != FAT32_ERR_IS_DIR) {
+            fail("fat32_negative");
+        }
+        disk_ready = 1;
+        debug_text("FAT32_SLAVE_TEST=PASS\n");
+    }
+}
+
+static void check_high_paging(void)
+{
+    const u64 high_phys = page_alloc(0U);
+    volatile u32 *const direct = (volatile u32 *)(usize)high_phys;
+    u64 va = 0UL;
+    if (high_phys < 0x00200000UL) fail("high_paging_phys_low");
+    *direct = 0xCAFEBABEU;
+    for (u64 i = 0UL; i < 20UL; ++i) {
+        va = 0xffff800110000000UL + i * 0x00200000UL;
+        if (map_page_4k(high_phys, va) != 0) fail("high_paging_map");
+    }
+    volatile u32 *const mapped = (volatile u32 *)(usize)va;
+    if (*mapped != 0xCAFEBABEU) fail("high_paging_readback");
+    *mapped = 0x12345678U;
+    if (*direct != 0x12345678U) fail("high_paging_writeback");
+    debug_text("HIGH_PAGING_TEST=PASS\n");
 }
 
 void kmain(void)
@@ -767,12 +1330,20 @@ void kmain(void)
     if (!usable_pages) fail("memory_map");
     heap_init();
     display_init();
-    cursor_init();
+    check_high_paging();
+    if (compat_self_test(debug_text) != 0) fail("compat_pe_test");
+    check_storage_fat32();
+    for (int id = 0; id < WIN_COUNT; ++id)
+        windows[id].r = box_mirror_rtl(windows[id].r, ui.rtl);
+    document_load(&doc, 0, 0);
+    update_document();
     if (desktop_input_init(&input, SCREEN_W, SCREEN_H)) fail("ps2_initialization");
     pic_remap_irq0();
+    desktop_input_irq_enable();
     pit_init_100hz();
     __asm__ volatile ("sti" : : : "memory");
     draw(&input);
+    check_framebuffer();
     last_second = g_ticks / 50UL;
     debug_text("HADEED_DESKTOP_READY 1024x768 olive.c\nUSABLE_PAGES ");
     debug_number(usable_pages);
@@ -791,23 +1362,47 @@ void kmain(void)
         }
     }
 
+    int irq_reported = 0;
     for (;;) {
         const int old_x = input.x, old_y = input.y;
         int changed = 0;
         desktop_input_poll(&input);
-        const int typing = term_on_top() && !launcher_open;
+        if (!irq_reported && desktop_input_irq_count(0) && desktop_input_irq_count(1)) {
+            debug_text("PS2_INTERRUPTS=PASS\n");
+            irq_reported = 1;
+        }
+        const int focus = launcher_open ? WIN_NONE : top_window();
+        const int editing = focus == WIN_DOCUMENT;
+        const int typing = focus == WIN_TERMINAL || editing;
         if (typing && input.text_len) {
-            for (unsigned i = 0; i < input.text_len; ++i) term_key(input.text[i]);
+            for (unsigned i = 0; i < input.text_len; ++i) {
+                if (editing) document_key(input.text[i]);
+                else term_key(input.text[i]);
+            }
+            if (editing) {
+                update_document();
+                debug_value("DESKTOP_DOCUMENT_BYTES ", (u64)doc.length);
+            }
+            changed = 1;
+        }
+        /* In the document the arrows move the caret, by what is on screen:
+         * the left key goes forward in a right-to-left line. */
+        if (editing && input.key >= DESKTOP_KEY_LEFT && input.key <= DESKTOP_KEY_DOWN) {
+            const int rtl = doc.line[document_cursor_line(&doc)].right_to_left;
+            if (input.key == DESKTOP_KEY_LEFT) document_step(&doc, rtl);
+            else if (input.key == DESKTOP_KEY_RIGHT) document_step(&doc, !rtl);
+            else document_step_line(&doc, input.key == DESKTOP_KEY_DOWN);
+            input.key = DESKTOP_KEY_NONE;
+            update_document();
             changed = 1;
         }
         switch (input.key) {
         case DESKTOP_KEY_MEMORY:
-            if (!typing) { set_window(!window_open); changed = 1; }
+            if (!typing) { set_window(!windows[WIN_MEMORY].open); changed = 1; }
             break;
         case DESKTOP_KEY_ESCAPE:
             if (launcher_open) set_launcher(0);
-            else if (typing) set_terminal(0);
-            else set_window(0);
+            else close_window(top_window());
             changed = 1;
             break;
         case DESKTOP_KEY_LEFT: input.x -= 12; break;
@@ -825,15 +1420,14 @@ void kmain(void)
         if (input.y >= (int)SCREEN_H) input.y = SCREEN_H - 1;
         if (input.pressed & 1U) { click(input.x, input.y); changed = 1; }
         if (dragging && ((input.buttons | input.released) & 1U)) {
-            int *wx = drag_term ? &term_x : &window_x, *wy = drag_term ? &term_y : &window_y;
-            const int ww = drag_term ? TERM_W : WINDOW_W, wh = drag_term ? TERM_H : WINDOW_H;
-            *wx = input.x - drag_dx;
-            *wy = input.y - drag_dy;
-            if (*wx < 0) *wx = 0;
-            if (*wx > (int)SCREEN_W - ww) *wx = SCREEN_W - ww;
-            if (*wy < 0) *wy = 0;
-            if (*wy > TASK_Y - wh) *wy = TASK_Y - wh;
-            changed = 1;
+            struct box *w = &windows[drag_window].r;
+            const int x = clamp(input.x - drag_dx, 0, SCREEN_W - w->w);
+            const int y = clamp(input.y - drag_dy, 0, TASK_Y - w->h);
+            if (x != w->x || y != w->y) {
+                w->x = x;
+                w->y = y;
+                changed = 1;
+            }
         }
         if (input.released & 1U) dragging = 0;
         /* Half-second steps: the clock and the terminal caret. */

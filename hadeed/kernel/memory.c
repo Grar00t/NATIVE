@@ -12,6 +12,19 @@
 #define PT_POOL_TABLES 24U
 #define BUDDY_TOTAL_BITS 131071UL
 
+#ifdef HADEED_HOST_TEST
+extern u64 *hadeed_test_pml4(void);
+extern u64 *hadeed_test_phys_to_ptr(u64 phys);
+extern u64 hadeed_test_ptr_to_phys(const void *ptr);
+#define PML4_PTR() hadeed_test_pml4()
+#define PHYS_TO_PTR(phys) hadeed_test_phys_to_ptr(phys)
+#define PTR_TO_PHYS(ptr) hadeed_test_ptr_to_phys(ptr)
+#else
+#define PML4_PTR() ((u64 *)PML4_ADDR)
+#define PHYS_TO_PTR(phys) ((u64 *)(usize)(phys))
+#define PTR_TO_PHYS(ptr) ((u64)(usize)(ptr))
+#endif
+
 __attribute__((used, section(".rodata.m4")))
 const u64 m4_e820_info_addr = E820_INFO_ADDR;
 __attribute__((used, section(".rodata.m4")))
@@ -217,9 +230,20 @@ __attribute__((noinline)) void page_free(u64 physical_page, u32 order)
     buddy_mark_free(page, order);
 }
 
-static u64 *new_table(void)
+static u64 *alloc_page_table(u64 *out_phys, int *from_buddy)
 {
-    u64 *table = page_table_pool[page_table_pool_used++];
+    u64 *table;
+    if (page_table_pool_used < PT_POOL_TABLES) {
+        table = page_table_pool[page_table_pool_used++];
+        *out_phys = PTR_TO_PHYS(table);
+        *from_buddy = 0;
+    } else {
+        const u64 phys = page_alloc(0U);
+        if (!phys) return 0;
+        *out_phys = phys;
+        *from_buddy = 1;
+        table = PHYS_TO_PTR(phys);
+    }
     bytes_zero((u8 *)table, HADEED_PAGE_SIZE);
     return table;
 }
@@ -228,7 +252,7 @@ __attribute__((noinline)) int map_pages_4k(u64 physical_page, u64 virtual_addres
 {
     const u64 first = (virtual_address >> 12) & 511UL;
     const u64 top = virtual_address >> 47;
-    u64 *table = (u64 *)PML4_ADDR;
+    u64 *table = PML4_PTR();
     unsigned shift;
     usize i;
 
@@ -241,17 +265,35 @@ __attribute__((noinline)) int map_pages_4k(u64 physical_page, u64 virtual_addres
         u64 *slot = &table[(virtual_address >> shift) & 511UL];
         if ((*slot & PTE_PRESENT) != 0) {
             if ((*slot & PTE_PS) != 0 || (*slot & PTE_WRITE) == 0) return -1;
-            table = (u64 *)(usize)(*slot & PTE_ADDR_MASK);
+            table = PHYS_TO_PTR(*slot & PTE_ADDR_MASK);
             continue;
         }
         /* Below the first absent entry the rest of the subtree is empty. */
-        if ((shift - 12U) / 9U > PT_POOL_TABLES - page_table_pool_used) return -1;
-        do {
-            table = new_table();
-            *slot = (u64)(usize)table | PTE_PRESENT | PTE_WRITE;
-            shift -= 9U;
-            slot = &table[(virtual_address >> shift) & 511UL];
-        } while (shift > 12U);
+        {
+            const unsigned needed = (shift - 12U) / 9U;
+            u64 *tables[3];
+            u64 table_phys[3];
+            int from_buddy[3];
+            const u32 saved_pool_used = page_table_pool_used;
+            unsigned k;
+            for (k = 0U; k < needed; ++k) {
+                tables[k] = alloc_page_table(&table_phys[k], &from_buddy[k]);
+                if (!tables[k]) {
+                    while (k > 0U) {
+                        --k;
+                        if (from_buddy[k]) page_free(table_phys[k], 0U);
+                    }
+                    page_table_pool_used = saved_pool_used;
+                    return -1;
+                }
+            }
+            for (k = 0U; k < needed; ++k) {
+                table = tables[k];
+                *slot = table_phys[k] | PTE_PRESENT | PTE_WRITE;
+                shift -= 9U;
+                slot = &table[(virtual_address >> shift) & 511UL];
+            }
+        }
         break;
     }
 
@@ -262,10 +304,14 @@ __attribute__((noinline)) int map_pages_4k(u64 physical_page, u64 virtual_addres
             return -1;
     }
     for (i = 0; i < count; ++i) {
+#ifndef HADEED_HOST_TEST
         u64 va = virtual_address + i * HADEED_PAGE_SIZE;
+#endif
         if (!(table[first + i] & PTE_PRESENT)) {
             table[first + i] = (physical_page + i * HADEED_PAGE_SIZE) | PTE_PRESENT | PTE_WRITE;
+#ifndef HADEED_HOST_TEST
             __asm__ volatile ("invlpg (%0)" : : "r" (va) : "memory");
+#endif
         }
     }
     return 0;

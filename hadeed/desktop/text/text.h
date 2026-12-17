@@ -33,6 +33,8 @@ struct text_line {
         unsigned int code; /* code point drawn, after shaping and mirroring */
         const struct text_glyph *glyph;
         int x;
+        int source;        /* index of the code point in the input */
+        int right_to_left; /* direction of the run it belongs to */
     } item[TEXT_MAX];
 };
 
@@ -45,6 +47,10 @@ int text_layout(const struct text_face *face, const char *utf8,
  * at x and sits on the given baseline. */
 void text_render(const struct text_face *face, const struct text_line *line, int x, int baseline,
                  void (*plot)(void *context, int x, int y, unsigned alpha), void *context);
+
+/* Horizontal caret position, from the line's left edge, for an insertion point
+ * before code point index. */
+int text_caret_x(const struct text_line *line, int index);
 
 /* Largest number of arena bytes any layout has used. */
 size_t text_arena_peak(void);

@@ -4,7 +4,7 @@ NATIVE contains an Arabic programming language that compiles to x86-64, two mode
 
 ## Build and run
 
-Use x86-64 Linux or WSL. The host build needs C11 and C++17 compilers, static C and math libraries, Make, CMake 3.20 or later, GNU binutils, and NASM. The boot test uses `qemu-system-x86_64`. Build on a Linux filesystem, including when using WSL.
+Use x86-64 Linux or WSL. The host build needs C11 and C++17 compilers, static C and math libraries, Make, CMake 3.20 or later, GNU binutils, NASM, and the WebAssembly Binary Toolkit (`wabt`). The boot test uses `qemu-system-x86_64`. Build on a Linux filesystem, including when using WSL.
 
 ~~~sh
 make -j2
@@ -75,7 +75,7 @@ The desktop client opens local `.dalw` files and searches one or more indexes to
 | `engine/` | FP32 transformer, tokenizer, optimizer, training checkpoints, and generation CLI. CPU is the default backend. OpenMP and CUDA are optional |
 | `model/` | Raw FP32 model training and inference, a mapped GGUF decoder, and local query and proof tools |
 | `retrieval/` | Index builder, search API, command-line tools, and desktop client |
-| `hadeed/` | BIOS bootloader and x86-64 kernel with timer interrupts, page and heap allocators, and a signed matrix self-test |
+| `hadeed/` | BIOS bootloader and x86-64 kernel with timer interrupts, page and heap allocators, a signed matrix self-test, and a desktop image with light and dark themes and English and Arabic layouts. See [the desktop](hadeed/desktop/README.md). |
 | `ribat/` | Typed object IDs, streaming SHA-256 and versioned in-memory capabilities. See [Ribat in NATIVE](docs/ribat.md). |
 
 ## Verification

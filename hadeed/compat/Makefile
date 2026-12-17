@@ -1,0 +1,237 @@
+CC      ?= cc
+HOSTCC  ?= $(CC)
+NASM    ?= nasm
+OBJDUMP ?= objdump
+LD      ?= ld
+QEMU    ?= qemu-system-x86_64
+WAT2WASM ?= wat2wasm
+WAST2JSON ?= wast2json
+SPECTEST ?= spectest-interp
+FT_CFLAGS ?= -I/usr/include/freetype2
+FT_LIBS   ?= -lfreetype
+BUILD   ?= ../build/compat
+
+HOST_CFLAGS := -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror
+SAN_CFLAGS  := -std=c11 -O2 -g -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer
+FREE_CFLAGS := -std=c11 -Os -Wall -Wextra -Wpedantic -Werror -ffreestanding -nostdlib \
+               -fno-builtin -fno-builtin-memcpy -fno-builtin-memset -fno-stack-protector \
+               -fno-pic -fno-pie -mno-red-zone -m64 -mgeneral-regs-only \
+               -fno-tree-loop-distribute-patterns -DPE_FREESTANDING
+
+SRCS := mem_pool.c pe_loader.c test_pe_loader.c
+HDRS := err.h mem_pool.h pe_loader.h
+
+TEXT_DIR   := ../desktop/text
+SHEEN_DIR  := ../desktop/third_party/sheenbidi
+ATLAS_FONTS := $(wildcard ../desktop/third_party/fonts/*.ttf)
+SHEEN_DEFS := -DSB_CONFIG_DISABLE_SCRATCH_MEMORY -DNDEBUG \
+              -Dmalloc=text_arena_malloc -Drealloc=text_arena_realloc -Dfree=text_arena_free
+SHEEN_USED := SBAlgorithmCreate SBAlgorithmCreateParagraph SBAlgorithmRelease \
+              SBParagraphCreateLine SBParagraphGetLength SBParagraphRelease \
+              SBLineGetRunCount SBLineGetRunsPtr SBLineRelease SBMirrorLocatorCreate \
+              SBMirrorLocatorLoadLine SBMirrorLocatorGetAgent SBMirrorLocatorMoveNext \
+              SBMirrorLocatorRelease
+SHEEN_FILES := $(shell find $(SHEEN_DIR) -name '*.[ch]')
+SHEEN_SRCS  := $(patsubst $(SHEEN_DIR)/Source/%,%,$(filter-out $(SHEEN_DIR)/Source/SheenBidi.c, \
+               $(filter $(SHEEN_DIR)/Source/%.c,$(SHEEN_FILES))))
+SHEEN_HOST_OBJS := $(addprefix $(BUILD)/sheenbidi-host/,$(SHEEN_SRCS:.c=.o))
+SHEEN_FREE_OBJS := $(addprefix $(BUILD)/sheenbidi-free/,$(SHEEN_SRCS:.c=.o))
+
+WIN32_SRCS := win32_dispatch.c kernel32_stubs.c user32_gdi_bridge.c
+WIN32_HDRS := win32_abi.h win32_dispatch.h win32_internal.h
+
+.PHONY: all test test-host test-p1 test-p2 test-elf test-wat test-win32-host test-win32-san test-win32-elf test-win32-wat sanitize freestanding-check check-freestanding-objdump clean
+all: $(BUILD)/test_pe_loader $(BUILD)/win32_e2e_test $(BUILD)/test_cli.exe $(BUILD)/test_gui.exe $(BUILD)/test_unresolved.exe
+
+$(BUILD):
+	mkdir -p $(BUILD)
+
+$(BUILD)/scrub_avx512.o: scrub_avx512.asm | $(BUILD)
+	$(NASM) -f elf64 -Werror $< -o $@
+
+$(BUILD)/test_pe_loader: $(SRCS) $(HDRS) $(BUILD)/scrub_avx512.o Makefile | $(BUILD)
+	$(CC) $(HOST_CFLAGS) $(SRCS) $(BUILD)/scrub_avx512.o -o $@
+
+$(BUILD)/test_pe_loader_san: $(SRCS) $(HDRS) $(BUILD)/scrub_avx512.o Makefile | $(BUILD)
+	$(CC) $(SAN_CFLAGS) $(SRCS) $(BUILD)/scrub_avx512.o -o $@
+
+$(BUILD)/free_mem_pool.o: mem_pool.c err.h mem_pool.h Makefile | $(BUILD)
+	$(CC) $(FREE_CFLAGS) -c $< -o $@
+
+$(BUILD)/free_pe_loader.o: pe_loader.c err.h mem_pool.h pe_loader.h Makefile | $(BUILD)
+	$(CC) $(FREE_CFLAGS) -c $< -o $@
+
+$(BUILD)/free_test_pe_loader.o: test_pe_loader.c err.h mem_pool.h pe_loader.h Makefile | $(BUILD)
+	$(CC) $(FREE_CFLAGS) -c $< -o $@
+
+$(BUILD)/entry.o: entry.asm | $(BUILD)
+	$(NASM) -f elf64 -Werror $< -o $@
+
+FREE_OBJS := $(BUILD)/free_mem_pool.o $(BUILD)/free_pe_loader.o \
+             $(BUILD)/free_test_pe_loader.o $(BUILD)/scrub_avx512.o
+
+# No undefined symbol is allowed, so a hidden libc dependency fails the link.
+$(BUILD)/test_pe_loader.elf: $(BUILD)/entry.o $(FREE_OBJS) linker.ld Makefile
+	$(LD) -m elf_x86_64 -nostdlib -static -z noexecstack -z max-page-size=4096 --fatal-warnings \
+	    -T linker.ld $(BUILD)/entry.o $(FREE_OBJS) -o $@
+
+# memcpy, memmove and memset must not have been compiled into calls to themselves or each
+# other. Only the linked file names the call targets; an object still holds relocations.
+check-freestanding-objdump freestanding-check: $(BUILD)/test_pe_loader.elf
+	@set -eu; \
+	$(OBJDUMP) -d $< > $(BUILD)/test_pe_loader.dis; \
+	awk '/^[0-9a-f]+ <.*>:$$/ { f = $$2; gsub(/[<>:]/, "", f) } \
+	     /(call|jmp)q? / && (f == "memcpy" || f == "memmove" || f == "memset") \
+	         && /<mem(cpy|move|set)>/ { print f ": " $$0; bad = 1 } \
+	     /^[0-9a-f]+ <mem(cpy|move|set)>:$$/ { ++seen } \
+	     END { exit bad || seen != 3 }' $(BUILD)/test_pe_loader.dis; \
+	echo "FREESTANDING_OBJDUMP_CHECK=PASS"
+
+# Exit 33 is the guest's success value; a triple fault exits 0 and fails.
+test-elf: $(BUILD)/test_pe_loader.elf
+	@status=0; timeout 60 $(QEMU) -machine pc,accel=tcg -nic none -kernel $< -serial stdio \
+	    -display none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
+	    </dev/null || status=$$?; \
+	if [ "$$status" -ne 33 ]; then echo "COMPAT_ELF_TEST=FAIL exit=$$status" >&2; exit 1; fi; \
+	echo "COMPAT_ELF_TEST=PASS exit=33"
+
+$(BUILD)/loader.wasm: loader.wat | $(BUILD)
+	$(WAT2WASM) $< -o $@
+
+test-wat: $(BUILD)/loader.wasm loader_test.wast
+	cat loader.wat loader_test.wast > $(BUILD)/loader_test.wast
+	$(WAST2JSON) $(BUILD)/loader_test.wast -o $(BUILD)/loader_test.json
+	$(SPECTEST) $(BUILD)/loader_test.json
+	@echo "COMPAT_WAT_TEST=PASS"
+
+$(BUILD)/win32_trampoline.o: win32_trampoline.asm | $(BUILD)
+	$(NASM) -f elf64 -Werror $< -o $@
+
+$(BUILD)/test_cli.exe: test_cli.asm pe64_macros.inc | $(BUILD)
+	$(NASM) -f bin -Werror $< -o $@
+
+$(BUILD)/test_gui.exe: test_gui.asm pe64_macros.inc | $(BUILD)
+	$(NASM) -f bin -Werror $< -o $@
+
+$(BUILD)/test_unresolved.exe: test_unresolved.asm pe64_macros.inc | $(BUILD)
+	$(NASM) -f bin -Werror $< -o $@
+
+$(BUILD)/atlas: $(TEXT_DIR)/atlas.c | $(BUILD)
+	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -Werror -D_POSIX_C_SOURCE=200809L $(FT_CFLAGS) $< -o $@ $(FT_LIBS)
+
+$(BUILD)/atlas.h: $(BUILD)/atlas $(TEXT_DIR)/atlas.spec $(ATLAS_FONTS)
+	@out=$$(cd $(dir $@) && pwd)/atlas.h; cov=$$(cd $(dir $@) && pwd)/coverage.tsv; tool=$$(cd $(dir $<) && pwd)/atlas; \
+	(cd .. && "$$tool" desktop/text/atlas.spec "$$out" --coverage "$$cov")
+
+$(SHEEN_HOST_OBJS): $(BUILD)/sheenbidi-host/%.o: $(SHEEN_DIR)/Source/%.c $(SHEEN_FILES)
+	mkdir -p $(dir $@)
+	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror $(SHEEN_DEFS) -I$(SHEEN_DIR)/Headers -I$(SHEEN_DIR)/Source -c $< -o $@
+
+$(BUILD)/text_host.o: $(TEXT_DIR)/text.c $(TEXT_DIR)/text.h $(TEXT_DIR)/arabic_forms.h $(TEXT_DIR)/utf8.h $(BUILD)/atlas.h | $(BUILD)
+	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -I$(BUILD) -I$(SHEEN_DIR)/Headers -c $< -o $@
+
+$(BUILD)/media_host.o: ../desktop/media.c ../desktop/media.h | $(BUILD)
+	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -c $< -o $@
+
+$(BUILD)/win32_e2e_test: win32_e2e_test.c $(WIN32_SRCS) $(WIN32_HDRS) mem_pool.c pe_loader.c $(HDRS) \
+                         $(BUILD)/scrub_avx512.o $(BUILD)/win32_trampoline.o \
+                         $(BUILD)/text_host.o $(BUILD)/media_host.o $(SHEEN_HOST_OBJS) $(BUILD)/atlas.h Makefile | $(BUILD)
+	$(CC) $(HOST_CFLAGS) -I. -I$(BUILD) -I$(TEXT_DIR) -I../desktop \
+	    win32_e2e_test.c $(WIN32_SRCS) mem_pool.c pe_loader.c \
+	    $(BUILD)/scrub_avx512.o $(BUILD)/win32_trampoline.o \
+	    $(BUILD)/text_host.o $(BUILD)/media_host.o $(SHEEN_HOST_OBJS) -o $@
+
+$(BUILD)/sheenbidi-host-san/%.o: $(SHEEN_DIR)/Source/%.c $(SHEEN_FILES)
+	mkdir -p $(dir $@)
+	$(HOSTCC) $(SAN_CFLAGS) $(SHEEN_DEFS) -I$(SHEEN_DIR)/Headers -I$(SHEEN_DIR)/Source -c $< -o $@
+
+$(BUILD)/win32_e2e_test_san: win32_e2e_test.c $(WIN32_SRCS) $(WIN32_HDRS) mem_pool.c pe_loader.c $(HDRS) \
+                             $(BUILD)/scrub_avx512.o $(BUILD)/win32_trampoline.o \
+                             $(TEXT_DIR)/text.c ../desktop/media.c $(BUILD)/atlas.h \
+                             $(patsubst $(SHEEN_DIR)/Source/%.c,$(BUILD)/sheenbidi-host-san/%.o,$(addprefix $(SHEEN_DIR)/Source/,$(SHEEN_SRCS))) Makefile | $(BUILD)
+	$(CC) $(SAN_CFLAGS) -I. -I$(BUILD) -I$(TEXT_DIR) -I../desktop -I$(SHEEN_DIR)/Headers \
+	    win32_e2e_test.c $(WIN32_SRCS) mem_pool.c pe_loader.c $(TEXT_DIR)/text.c ../desktop/media.c \
+	    $(BUILD)/scrub_avx512.o $(BUILD)/win32_trampoline.o \
+	    $(patsubst $(SHEEN_DIR)/Source/%.c,$(BUILD)/sheenbidi-host-san/%.o,$(addprefix $(SHEEN_DIR)/Source/,$(SHEEN_SRCS))) -o $@
+
+$(SHEEN_FREE_OBJS): $(BUILD)/sheenbidi-free/%.o: $(SHEEN_DIR)/Source/%.c $(SHEEN_FILES) $(wildcard $(TEXT_DIR)/libc/*.h)
+	mkdir -p $(dir $@)
+	$(CC) $(FREE_CFLAGS) -ffunction-sections -fdata-sections \
+	    -nostdinc -isystem $(shell $(CC) -print-file-name=include) -I$(TEXT_DIR)/libc \
+	    -I$(SHEEN_DIR)/Headers -I$(SHEEN_DIR)/Source $(SHEEN_DEFS) -c $< -o $@
+
+$(BUILD)/sheenbidi_free.o: $(SHEEN_FREE_OBJS)
+	$(LD) -m elf_x86_64 -r --gc-sections $(addprefix -u ,$(SHEEN_USED)) -o $@ $^
+
+$(BUILD)/free_text.o: $(TEXT_DIR)/text.c $(TEXT_DIR)/text.h $(TEXT_DIR)/arabic_forms.h $(TEXT_DIR)/utf8.h $(BUILD)/atlas.h | $(BUILD)
+	$(CC) $(FREE_CFLAGS) -I$(BUILD) -I$(SHEEN_DIR)/Headers -c $< -o $@
+
+$(BUILD)/free_media.o: ../desktop/media.c ../desktop/media.h | $(BUILD)
+	$(CC) $(FREE_CFLAGS) -c $< -o $@
+
+$(BUILD)/free_win32_dispatch.o: win32_dispatch.c $(WIN32_HDRS) $(HDRS) | $(BUILD)
+	$(CC) $(FREE_CFLAGS) -I. -c $< -o $@
+
+$(BUILD)/free_kernel32_stubs.o: kernel32_stubs.c $(WIN32_HDRS) $(HDRS) | $(BUILD)
+	$(CC) $(FREE_CFLAGS) -I. -c $< -o $@
+
+$(BUILD)/free_user32_gdi_bridge.o: user32_gdi_bridge.c $(WIN32_HDRS) $(HDRS) | $(BUILD)
+	$(CC) $(FREE_CFLAGS) -I. -c $< -o $@
+
+$(BUILD)/free_win32_e2e_test.o: win32_e2e_test.c $(WIN32_HDRS) $(HDRS) $(BUILD)/atlas.h | $(BUILD)
+	$(CC) $(FREE_CFLAGS) -I. -I$(BUILD) -I$(TEXT_DIR) -I../desktop -c $< -o $@
+
+$(BUILD)/free_win32_elf_main.o: win32_elf_main.c | $(BUILD)
+	$(CC) $(FREE_CFLAGS) -c $< -o $@
+
+$(BUILD)/win32_elf_entry.o: win32_elf_entry.asm $(BUILD)/test_cli.exe $(BUILD)/test_gui.exe $(BUILD)/test_unresolved.exe | $(BUILD)
+	$(NASM) -f elf64 -Werror -i $(BUILD)/ $< -o $@
+
+WIN32_FREE_OBJS := $(BUILD)/free_mem_pool.o $(BUILD)/free_pe_loader.o \
+                   $(BUILD)/free_win32_dispatch.o $(BUILD)/free_kernel32_stubs.o $(BUILD)/free_user32_gdi_bridge.o \
+                   $(BUILD)/free_win32_e2e_test.o $(BUILD)/free_win32_elf_main.o \
+                   $(BUILD)/free_text.o $(BUILD)/free_media.o $(BUILD)/sheenbidi_free.o \
+                   $(BUILD)/scrub_avx512.o $(BUILD)/win32_trampoline.o
+
+$(BUILD)/test_win32.elf: $(BUILD)/win32_elf_entry.o $(WIN32_FREE_OBJS) linker.ld Makefile
+	$(LD) -m elf_x86_64 -nostdlib -static -z noexecstack -z max-page-size=4096 --fatal-warnings \
+	    -T linker.ld $(BUILD)/win32_elf_entry.o $(WIN32_FREE_OBJS) -o $@
+
+test-win32-host: $(BUILD)/win32_e2e_test $(BUILD)/test_cli.exe $(BUILD)/test_gui.exe $(BUILD)/test_unresolved.exe
+	$(BUILD)/win32_e2e_test $(BUILD)/test_cli.exe $(BUILD)/test_gui.exe $(BUILD)/test_unresolved.exe --fb-out $(BUILD)/win32_gui_fb.ppm
+
+test-win32-san: $(BUILD)/win32_e2e_test_san $(BUILD)/test_cli.exe $(BUILD)/test_gui.exe $(BUILD)/test_unresolved.exe
+	ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+	    $(BUILD)/win32_e2e_test_san $(BUILD)/test_cli.exe $(BUILD)/test_gui.exe $(BUILD)/test_unresolved.exe
+
+test-win32-elf: $(BUILD)/test_win32.elf
+	@status=0; timeout 60 $(QEMU) -machine pc,accel=tcg -nic none -kernel $< -serial stdio \
+	    -display none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
+	    </dev/null || status=$$?; \
+	if [ "$$status" -ne 33 ]; then echo "WIN32_ELF_TEST=FAIL exit=$$status" >&2; exit 1; fi; \
+	echo "WIN32_ELF_TEST=PASS exit=33"
+
+$(BUILD)/wasm_gdi_host.wasm: wasm_gdi_host.wat | $(BUILD)
+	$(WAT2WASM) $< -o $@
+
+test-win32-wat: $(BUILD)/wasm_gdi_host.wasm wasm_gdi_host_test.wast
+	cat wasm_gdi_host.wat wasm_gdi_host_test.wast > $(BUILD)/wasm_gdi_host_test.wast
+	$(WAST2JSON) $(BUILD)/wasm_gdi_host_test.wast -o $(BUILD)/wasm_gdi_host_test.json
+	$(SPECTEST) $(BUILD)/wasm_gdi_host_test.json
+	@echo "WIN32_WAT_TEST=PASS"
+
+sanitize: $(BUILD)/test_pe_loader_san test-win32-san
+	ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 $(BUILD)/test_pe_loader_san
+
+test-host: $(BUILD)/test_pe_loader
+	$(BUILD)/test_pe_loader
+
+test-p1: test-host $(BUILD)/test_pe_loader_san check-freestanding-objdump test-elf test-wat
+	ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 $(BUILD)/test_pe_loader_san
+
+test-p2: test-win32-host test-win32-san test-win32-elf test-win32-wat
+
+test: test-p1 test-p2
+
+clean:
+	rm -rf $(BUILD)

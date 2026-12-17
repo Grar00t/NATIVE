@@ -150,7 +150,7 @@ m4-trace-verify: $(BUILD)/hadeed.img $(BUILD)/kernel.elf $(BUILD)/m4_trace_verif
 	./$(BUILD)/m4_trace_verify
 
 $(BUILD)/memory_test: tests/memory_test.c kernel/memory.c kernel/memory.h | $(BUILD)
-	$(CC) $(HOST_CFLAGS) -Ikernel tests/memory_test.c kernel/memory.c $(HOST_LDFLAGS) -o $@
+	$(CC) $(HOST_CFLAGS) -DHADEED_HOST_TEST -Ikernel tests/memory_test.c kernel/memory.c $(HOST_LDFLAGS) -o $@
 
 memory-test: $(BUILD)/memory_test
 	./$(BUILD)/memory_test

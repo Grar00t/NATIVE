@@ -1,0 +1,120 @@
+/* Copyright (c) 2026 Suliman Alshammari. MIT; see ../LICENSE. */
+#ifndef HADEED_WIN32_INTERNAL_H
+#define HADEED_WIN32_INTERNAL_H
+
+#include "win32_dispatch.h"
+
+#ifndef PE_FREESTANDING
+#include <string.h>
+#endif
+
+static inline size_t w32_strlen(const char *s) {
+    size_t n = 0U;
+    if (s == NULL) {
+        return 0U;
+    }
+    while (s[n] != '\0') {
+        ++n;
+    }
+    return n;
+}
+
+static inline char w32_tolower(char c) {
+    if (c >= 'A' && c <= 'Z') {
+        return (char)(c + ('a' - 'A'));
+    }
+    return c;
+}
+
+static inline int w32_streq(const char *a, const char *b) {
+    if (a == NULL || b == NULL) {
+        return 0;
+    }
+    while (*a != '\0' && *a == *b) {
+        ++a;
+        ++b;
+    }
+    return *a == *b;
+}
+
+static inline int w32_strieq(const char *a, const char *b) {
+    if (a == NULL || b == NULL) {
+        return 0;
+    }
+    while (*a != '\0' && w32_tolower(*a) == w32_tolower(*b)) {
+        ++a;
+        ++b;
+    }
+    return *a == *b;
+}
+
+static inline size_t w32_strlcpy(char *dst, const char *src, size_t cap) {
+    if (dst == NULL || cap == 0U) {
+        return 0U;
+    }
+    if (src == NULL) {
+        dst[0] = '\0';
+        return 0U;
+    }
+    size_t i = 0U;
+    while (src[i] != '\0' && (i + 1U) < cap) {
+        dst[i] = src[i];
+        ++i;
+    }
+    dst[i] = '\0';
+    return i;
+}
+
+static inline size_t w32_fmt_str(char *buf, size_t pos, size_t cap, const char *s) {
+    if (buf == NULL || cap == 0U || s == NULL) {
+        return pos;
+    }
+    while (*s != '\0' && (pos + 1U) < cap) {
+        buf[pos++] = *s++;
+    }
+    buf[pos] = '\0';
+    return pos;
+}
+
+static inline size_t w32_fmt_u64(char *buf, size_t pos, size_t cap, uint64_t val) {
+    char tmp[24];
+    size_t n = 0U;
+    if (buf == NULL || cap == 0U) {
+        return pos;
+    }
+    do {
+        tmp[n++] = (char)('0' + (val % 10ULL));
+        val /= 10ULL;
+    } while (val != 0ULL && n < sizeof(tmp));
+    while (n > 0U && (pos + 1U) < cap) {
+        buf[pos++] = tmp[--n];
+    }
+    buf[pos] = '\0';
+    return pos;
+}
+
+static inline size_t w32_fmt_hex(char *buf, size_t pos, size_t cap, uint64_t val) {
+    static const char hex[] = "0123456789abcdef";
+    char tmp[16];
+    size_t n = 0U;
+    if (buf == NULL || cap == 0U) {
+        return pos;
+    }
+    do {
+        tmp[n++] = hex[val & 0xFU];
+        val >>= 4U;
+    } while (val != 0ULL && n < sizeof(tmp));
+    while (n > 0U && (pos + 1U) < cap) {
+        buf[pos++] = tmp[--n];
+    }
+    buf[pos] = '\0';
+    return pos;
+}
+
+static inline void w32_log(const win32_runtime_t *rt, const char *s) {
+    if (rt != NULL && rt->hooks != NULL && rt->hooks->log_text != NULL && s != NULL) {
+        rt->hooks->log_text(rt->hooks->ctx, s);
+    }
+}
+
+#endif /* HADEED_WIN32_INTERNAL_H */

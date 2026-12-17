@@ -54,7 +54,11 @@ Fonts are SIL Open Font License 1.1; license texts are in
   Uyghur and other languages outside that list are not in the atlas and break joining.
 - Scripts that need complex shaping, such as Indic scripts, Thai positioning, Khmer or
   Myanmar, and CJK are absent.
-- Layout is one line of at most 128 code points. No line breaking and no text input.
+- `text.c` lays out one line of at most 128 code points. The document window breaks
+  paragraphs into lines at spaces (`document.c`) and resolves the bidirectional algorithm for
+  each line by itself, so an embedding or isolate does not continue on the next line.
+- The terminal accepts ASCII. The document window also accepts the Arabic (101) layout,
+  without its vowel mark keys.
 - Advances are rounded to whole pixels. Glyphs are rendered without hinting.
 
 ## Measurements
@@ -93,6 +97,14 @@ Glyphs mapped and 4-bit bitmap bytes at 18 px, measured with `text/atlas.c`:
 Noto Sans Arabic was chosen: it maps the whole of Forms B and the Persian forms, and is the
 family the earlier desktop labels used. One further candidate was not evaluated because its
 name carries a company name.
+
+## Numbers with units
+
+European digits that follow Arabic letters are Arabic numbers to the bidirectional
+algorithm, so `المحجوز: 4 MiB` draws with the unit and the number swapped. The desktop wraps
+a number and its unit in U+2066 (LRI) and U+2069 (PDI). The host test has both lines:
+`mixed-reserved` without the isolate and `mixed-reserved-isolated` with it. The terminal and
+the clock are laid out with `TEXT_LTR`.
 
 ## Golden images
 

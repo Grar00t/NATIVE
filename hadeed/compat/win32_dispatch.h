@@ -1,0 +1,120 @@
+/* Copyright (c) 2026 Suliman Alshammari. MIT; see ../LICENSE. */
+#ifndef HADEED_WIN32_DISPATCH_H
+#define HADEED_WIN32_DISPATCH_H
+
+#include "pe_loader.h"
+#include "win32_abi.h"
+
+#define WIN32_MAX_IMPORT_DIAG 128U
+
+typedef uint64_t (*win32_api_fn_t)(const uint64_t *args);
+
+typedef struct {
+    const char    *dll_name;   /* lowercase, e.g. "kernel32.dll" */
+    const char    *proc_name;  /* exact Win32 export name */
+    uint16_t       ordinal;    /* optional non-zero ordinal */
+    uint8_t        arg_count;  /* 0..WIN32_MAX_TRAMP_ARGS */
+    win32_api_fn_t fn;
+} win32_export_entry_t;
+
+typedef struct {
+    char     dll_name[64];
+    char     func_name[64];
+    uint64_t ordinal;
+    uint32_t iat_rva;
+    uint32_t slot;
+    uint8_t  is_ordinal;
+    uint8_t  resolved;
+} win32_import_diag_t;
+
+typedef struct {
+    void *ctx;
+    void (*log_text)(void *ctx, const char *s);
+    void (*console_write)(void *ctx, int is_stderr, const char *data, size_t len);
+    /* Returns WIN32_ERROR_SUCCESS (0) on success, or Win32 error code (2=NOT_FOUND, 5=ACCESS_DENIED). */
+    uint32_t (*file_read)(void *ctx, const char *path, uint8_t *buf, size_t cap, size_t *out_size);
+    void (*fb_fill_rect)(void *ctx, int x, int y, int w, int h, uint32_t abgr);
+    void (*fb_blit_pixels)(void *ctx, int dst_x, int dst_y, int w, int h,
+                           const uint32_t *src, int src_x, int src_y,
+                           int src_stride_px, int src_is_bgra);
+    int  (*fb_text_out)(void *ctx, int x, int y, int clip_x, int clip_y, int clip_w, int clip_h,
+                        const char *utf8, uint32_t fg_abgr, uint32_t bg_abgr, int opaque);
+    int  (*fb_width)(void *ctx);
+    int  (*fb_height)(void *ctx);
+    int  (*poll_input)(void *ctx, uint32_t *out_msg, uint64_t *out_wp, int64_t *out_lp);
+    void (*abort_trap)(void *ctx, const char *reason);
+} win32_platform_hooks_t;
+
+typedef struct {
+    mem_pool_t                   *pool;
+    pe_loaded_image_t             image;
+    WIN32_TEB                    *teb;
+    WIN32_PEB                    *peb;
+    char                         *cmdline_ptr;
+    char                          module_name[64];
+    uint32_t                      last_error;
+    int                           exited;
+    uint32_t                      exit_code;
+    int                           trapped;
+    int                           strict_imports;
+    const win32_platform_hooks_t *hooks;
+} win32_runtime_t;
+
+/* Initialize runtime state (TEB/PEB/handles/GDI/import diagnostics).
+ * sse_enabled must be 1 on host (to save/restore XMM6..XMM15) and 0 on no-SSE bare-metal. */
+int win32_runtime_init(
+    win32_runtime_t              *rt,
+    mem_pool_t                   *pool,
+    const win32_platform_hooks_t *hooks,
+    const char                   *module_name,
+    const char                   *cmdline,
+    int                           sse_enabled
+);
+
+/* Reset subsystem tables between guest runs without touching pool memory outside reset. */
+void win32_runtime_set_active(win32_runtime_t *rt);
+win32_runtime_t *win32_runtime_active(void);
+
+/* Load PE32+ image via Phase 1 pe_load_image, bind IAT thunks & unresolved trap thunks,
+ * populate PEB->ImageBaseAddress and annotate IAT RVAs in diagnostic table. */
+int win32_load_pe_image(
+    win32_runtime_t *rt,
+    const uint8_t   *pe_bytes,
+    size_t           pe_size
+);
+
+/* Execute the loaded PE32+ entry point (after configuring GS base on supported target). */
+int win32_run_pe_image(win32_runtime_t *rt, uint64_t *out_exit_code);
+
+/* pe_import_resolver_fn callback compatible with pe_load_image. */
+void *win32_import_resolver(
+    void       *ctx,
+    const char *dll_name,
+    const char *func_name,
+    uint16_t    hint,
+    uint64_t    ordinal,
+    int        *error
+);
+
+/* Diagnostics */
+uint32_t win32_dispatch_resolved_count(void);
+uint32_t win32_dispatch_unresolved_count(void);
+const win32_import_diag_t *win32_dispatch_get_diag(uint32_t index);
+void win32_dispatch_dump_unresolved(void);
+
+/* Subsystem registration tables (defined in kernel32_stubs.c and user32_gdi_bridge.c). */
+const win32_export_entry_t *win32_kernel32_exports(size_t *out_count);
+const win32_export_entry_t *win32_user32_exports(size_t *out_count);
+const win32_export_entry_t *win32_gdi32_exports(size_t *out_count);
+
+void win32_kernel32_reset(win32_runtime_t *rt);
+void win32_user32_gdi_reset(win32_runtime_t *rt);
+
+void win32_set_last_error(win32_runtime_t *rt, uint32_t err);
+uint32_t win32_get_last_error(const win32_runtime_t *rt);
+
+/* Platform-specific GS-base setup (MSR on ring-0 bare-metal, arch_prctl on Linux host). */
+int win32_bind_teb_gs(const WIN32_TEB *teb, uint64_t *out_prev_gs);
+void win32_restore_gs(uint64_t prev_gs);
+
+#endif /* HADEED_WIN32_DISPATCH_H */

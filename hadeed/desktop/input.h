@@ -28,6 +28,11 @@ struct desktop_input {
 
 int desktop_input_init(struct desktop_input *state,
                        unsigned width, unsigned height);
+/* Routes IRQ1 and IRQ12 to the input queue. Call with interrupts off, after
+ * idt_install and pic_remap_irq0. */
+void desktop_input_irq_enable(void);
+/* Interrupts taken so far from the keyboard (0) or the mouse (1). */
+unsigned desktop_input_irq_count(int mouse);
 void desktop_input_poll(struct desktop_input *state);
 
 #endif

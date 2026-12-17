@@ -1,0 +1,964 @@
+{
+  "$description": "C11 identity tokens. DTCG Format Module 2025.10. Colours sampled from the C11 mockups, adjusted only where WCAG AA failed.",
+  "color": {
+    "shell": {
+      "$type": "color",
+      "$description": "Flat desktop shell palettes. generate_tokens.c emits them as palette[theme].",
+      "light": {
+        "bgDesktop": {"$value": {"colorSpace": "srgb", "components": [0.9451, 0.9529, 0.9647], "hex": "#F1F3F6"}},
+        "grid": {"$value": {"colorSpace": "srgb", "components": [0.8941, 0.9098, 0.9333], "hex": "#E4E8EE"}},
+        "bgSurface": {"$value": {"colorSpace": "srgb", "components": [1.0000, 1.0000, 1.0000], "hex": "#FFFFFF"}},
+        "bgPanel": {"$value": {"colorSpace": "srgb", "components": [0.9647, 0.9725, 0.9804], "hex": "#F6F8FA"}},
+        "textPrimary": {"$value": {"colorSpace": "srgb", "components": [0.0588, 0.0902, 0.1647], "hex": "#0F172A"}},
+        "textMuted": {"$value": {"colorSpace": "srgb", "components": [0.2784, 0.3333, 0.4118], "hex": "#475569"}},
+        "borderSubtle": {"$value": {"colorSpace": "srgb", "components": [0.7961, 0.8353, 0.8824], "hex": "#CBD5E1"}},
+        "borderControl": {"$value": {"colorSpace": "srgb", "components": [0.4667, 0.5098, 0.5608], "hex": "#77828F"}},
+        "accent": {"$value": {"colorSpace": "srgb", "components": [0.7098, 0.2784, 0.0314], "hex": "#B54708"}},
+        "accentText": {"$value": {"colorSpace": "srgb", "components": [1.0000, 1.0000, 1.0000], "hex": "#FFFFFF"}},
+        "termBg": {"$value": {"colorSpace": "srgb", "components": [1.0000, 1.0000, 1.0000], "hex": "#FFFFFF"}},
+        "termFg": {"$value": {"colorSpace": "srgb", "components": [0.0588, 0.0902, 0.1647], "hex": "#0F172A"}},
+        "termPrompt": {"$value": {"colorSpace": "srgb", "components": [0.7098, 0.2784, 0.0314], "hex": "#B54708"}},
+        "cursorEdge": {"$value": {"colorSpace": "srgb", "components": [0.0588, 0.0902, 0.1647], "hex": "#0F172A"}},
+        "cursorFill": {"$value": {"colorSpace": "srgb", "components": [1.0000, 1.0000, 1.0000], "hex": "#FFFFFF"}}
+      },
+      "dark": {
+        "bgDesktop": {"$value": {"colorSpace": "srgb", "components": [0.0863, 0.0941, 0.1137], "hex": "#16181D"}},
+        "grid": {"$value": {"colorSpace": "srgb", "components": [0.1216, 0.1373, 0.1686], "hex": "#1F232B"}},
+        "bgSurface": {"$value": {"colorSpace": "srgb", "components": [0.1176, 0.1294, 0.1569], "hex": "#1E2128"}},
+        "bgPanel": {"$value": {"colorSpace": "srgb", "components": [0.1451, 0.1608, 0.1961], "hex": "#252932"}},
+        "textPrimary": {"$value": {"colorSpace": "srgb", "components": [0.9020, 0.9137, 0.9373], "hex": "#E6E9EF"}},
+        "textMuted": {"$value": {"colorSpace": "srgb", "components": [0.6118, 0.6471, 0.7216], "hex": "#9CA5B8"}},
+        "borderSubtle": {"$value": {"colorSpace": "srgb", "components": [0.1961, 0.2157, 0.2667], "hex": "#323744"}},
+        "borderControl": {"$value": {"colorSpace": "srgb", "components": [0.4196, 0.4549, 0.5333], "hex": "#6B7488"}},
+        "accent": {"$value": {"colorSpace": "srgb", "components": [0.8784, 0.4784, 0.2471], "hex": "#E07A3F"}},
+        "accentText": {"$value": {"colorSpace": "srgb", "components": [0.0863, 0.0941, 0.1137], "hex": "#16181D"}},
+        "termBg": {"$value": {"colorSpace": "srgb", "components": [0.0784, 0.0863, 0.1059], "hex": "#14161B"}},
+        "termFg": {"$value": {"colorSpace": "srgb", "components": [0.9020, 0.9137, 0.9373], "hex": "#E6E9EF"}},
+        "termPrompt": {"$value": {"colorSpace": "srgb", "components": [0.8784, 0.4784, 0.2471], "hex": "#E07A3F"}},
+        "cursorEdge": {"$value": {"colorSpace": "srgb", "components": [0.0863, 0.0941, 0.1137], "hex": "#16181D"}},
+        "cursorFill": {"$value": {"colorSpace": "srgb", "components": [0.9020, 0.9137, 0.9373], "hex": "#E6E9EF"}}
+      }
+    },
+    "$type": "color",
+    "primitive": {
+      "ember": {
+        "300": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              1.0,
+              0.6431,
+              0.3608
+            ],
+            "hex": "#FFA45C"
+          }
+        },
+        "500": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.9804,
+              0.4784,
+              0.0392
+            ],
+            "hex": "#FA7A0A"
+          },
+          "$description": "Brand orange, sampled from the mockup mark and memory bar."
+        },
+        "600": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.8784,
+              0.3961,
+              0.0392
+            ],
+            "hex": "#E0650A"
+          }
+        },
+        "700": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.702,
+              0.2902,
+              0.0314
+            ],
+            "hex": "#B34A08"
+          },
+          "$description": "Orange for icons and large text on light surfaces."
+        },
+        "800": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.5608,
+              0.2275,
+              0.0235
+            ],
+            "hex": "#8F3A06"
+          },
+          "$description": "Orange for body text on light surfaces."
+        }
+      },
+      "charcoal": {
+        "950": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.0275,
+              0.0314,
+              0.0431
+            ],
+            "hex": "#07080B"
+          },
+          "$description": "Sampled from the dark top bar."
+        },
+        "900": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.051,
+              0.0549,
+              0.0706
+            ],
+            "hex": "#0D0E12"
+          },
+          "$description": "Sampled from the dark wallpaper sky."
+        },
+        "800": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.0863,
+              0.0902,
+              0.1098
+            ],
+            "hex": "#16171C"
+          }
+        },
+        "700": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.1412,
+              0.149,
+              0.1765
+            ],
+            "hex": "#24262D"
+          }
+        },
+        "600": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.2275,
+              0.2392,
+              0.2745
+            ],
+            "hex": "#3A3D46"
+          }
+        },
+        "400": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.4392,
+              0.4549,
+              0.498
+            ],
+            "hex": "#70747F"
+          },
+          "$description": "Strong border on dark. 4.3:1 on surface, 3.8:1 on raised card."
+        }
+      },
+      "sand": {
+        "50": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              1.0,
+              0.9647,
+              0.9333
+            ],
+            "hex": "#FFF6EE"
+          }
+        },
+        "100": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.9843,
+              0.902,
+              0.8314
+            ],
+            "hex": "#FBE6D4"
+          },
+          "$description": "Sampled from the light wallpaper sky."
+        },
+        "200": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.949,
+              0.8275,
+              0.7294
+            ],
+            "hex": "#F2D3BA"
+          }
+        },
+        "600": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.5412,
+              0.4588,
+              0.3961
+            ],
+            "hex": "#8A7565"
+          },
+          "$description": "Strong border on light. 4.1:1 on surface, 3.6:1 on raised card."
+        }
+      },
+      "ink": {
+        "900": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.102,
+              0.0902,
+              0.0863
+            ],
+            "hex": "#1A1716"
+          }
+        },
+        "600": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.3529,
+              0.3216,
+              0.302
+            ],
+            "hex": "#5A524D"
+          }
+        }
+      },
+      "fog": {
+        "100": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.949,
+              0.949,
+              0.9569
+            ],
+            "hex": "#F2F2F4"
+          }
+        },
+        "300": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.7255,
+              0.7333,
+              0.7608
+            ],
+            "hex": "#B9BBC2"
+          }
+        },
+        "400": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.5569,
+              0.5686,
+              0.6039
+            ],
+            "hex": "#8E919A"
+          }
+        }
+      },
+      "silver": {
+        "400": {
+          "$value": {
+            "colorSpace": "srgb",
+            "components": [
+              0.7882,
+              0.7961,
+              0.8157
+            ],
+            "hex": "#C9CBD0"
+          },
+          "$description": "The 11 numeral metal tone. Decoration only: 1.5:1 on light surface, so it must never be the only carrier of information."
+        }
+      }
+    },
+    "theme": {
+      "dark": {
+        "surface": {
+          "$value": "{color.primitive.charcoal.950}"
+        },
+        "surfaceRaised": {
+          "$value": "{color.primitive.charcoal.800}"
+        },
+        "border": {
+          "$value": "{color.primitive.charcoal.600}",
+          "$description": "Decorative divider only (below 3:1). Where a border is the only sign of a control's edge, use borderStrong."
+        },
+        "borderStrong": {
+          "$value": "{color.primitive.charcoal.400}",
+          "$description": "Edge of inputs and controls; meets WCAG 1.4.11 (3:1)."
+        },
+        "text": {
+          "$value": "{color.primitive.fog.100}"
+        },
+        "textMuted": {
+          "$value": "{color.primitive.fog.400}"
+        },
+        "accent": {
+          "$value": "{color.primitive.ember.500}"
+        },
+        "accentText": {
+          "$value": "{color.primitive.ember.500}"
+        },
+        "onAccent": {
+          "$value": "{color.primitive.charcoal.950}",
+          "$description": "Text and icons on an accent fill. Light text on orange fails (2.4:1)."
+        },
+        "focusRing": {
+          "$value": "{color.primitive.ember.300}"
+        },
+        "meterTrack": {
+          "$value": "{color.primitive.charcoal.700}"
+        },
+        "meterFill": {
+          "$value": "{color.primitive.ember.500}"
+        }
+      },
+      "light": {
+        "surface": {
+          "$value": "{color.primitive.sand.50}"
+        },
+        "surfaceRaised": {
+          "$value": "{color.primitive.sand.100}"
+        },
+        "border": {
+          "$value": "{color.primitive.sand.200}",
+          "$description": "Decorative divider only (below 3:1). Where a border is the only sign of a control's edge, use borderStrong."
+        },
+        "borderStrong": {
+          "$value": "{color.primitive.sand.600}",
+          "$description": "Edge of inputs and controls; meets WCAG 1.4.11 (3:1)."
+        },
+        "text": {
+          "$value": "{color.primitive.ink.900}"
+        },
+        "textMuted": {
+          "$value": "{color.primitive.ink.600}"
+        },
+        "accent": {
+          "$value": "{color.primitive.ember.500}",
+          "$description": "Fills and large marks only. Fails as text on light (2.5:1)."
+        },
+        "accentText": {
+          "$value": "{color.primitive.ember.800}"
+        },
+        "onAccent": {
+          "$value": "{color.primitive.charcoal.950}",
+          "$description": "Text and icons on an accent fill. Light text on orange fails (2.4:1)."
+        },
+        "focusRing": {
+          "$value": "{color.primitive.ember.700}"
+        },
+        "meterTrack": {
+          "$value": "{color.primitive.sand.200}"
+        },
+        "meterFill": {
+          "$value": "{color.primitive.ember.700}"
+        }
+      }
+    }
+  },
+  "space": {
+    "$type": "dimension",
+    "1": {
+      "$value": {
+        "value": 4,
+        "unit": "px"
+      }
+    },
+    "2": {
+      "$value": {
+        "value": 8,
+        "unit": "px"
+      }
+    },
+    "3": {
+      "$value": {
+        "value": 12,
+        "unit": "px"
+      }
+    },
+    "4": {
+      "$value": {
+        "value": 16,
+        "unit": "px"
+      }
+    },
+    "6": {
+      "$value": {
+        "value": 24,
+        "unit": "px"
+      }
+    },
+    "8": {
+      "$value": {
+        "value": 32,
+        "unit": "px"
+      }
+    }
+  },
+  "radius": {
+    "$type": "dimension",
+    "sm": {
+      "$value": {
+        "value": 4,
+        "unit": "px"
+      }
+    },
+    "md": {
+      "$value": {
+        "value": 8,
+        "unit": "px"
+      }
+    },
+    "lg": {
+      "$value": {
+        "value": 12,
+        "unit": "px"
+      }
+    }
+  },
+  "font": {
+    "family": {
+      "$type": "fontFamily",
+      "ui": {
+        "$value": [
+          "Noto Sans Arabic",
+          "Noto Sans"
+        ],
+        "$description": "One stack for both scripts. Vendored OFL font files, no network fetch."
+      },
+      "mono": {
+        "$value": [
+          "Noto Sans Mono"
+        ]
+      }
+    },
+    "weight": {
+      "$type": "fontWeight",
+      "regular": {
+        "$value": 400
+      },
+      "medium": {
+        "$value": 500
+      },
+      "bold": {
+        "$value": 700
+      }
+    }
+  },
+  "duration": {
+    "$type": "duration",
+    "fast": {
+      "$value": {
+        "value": 120,
+        "unit": "ms"
+      }
+    },
+    "base": {
+      "$value": {
+        "value": 200,
+        "unit": "ms"
+      }
+    }
+  },
+  "typography": {
+    "$type": "typography",
+    "body": {
+      "$value": {
+        "fontFamily": "{font.family.ui}",
+        "fontSize": {
+          "value": 14,
+          "unit": "px"
+        },
+        "fontWeight": "{font.weight.regular}",
+        "letterSpacing": {
+          "value": 0,
+          "unit": "px"
+        },
+        "lineHeight": 1.6
+      },
+      "$description": "lineHeight 1.6 leaves room for Arabic marks."
+    },
+    "label": {
+      "$value": {
+        "fontFamily": "{font.family.ui}",
+        "fontSize": {
+          "value": 13,
+          "unit": "px"
+        },
+        "fontWeight": "{font.weight.medium}",
+        "letterSpacing": {
+          "value": 0,
+          "unit": "px"
+        },
+        "lineHeight": 1.5
+      }
+    },
+    "metric": {
+      "$value": {
+        "fontFamily": "{font.family.ui}",
+        "fontSize": {
+          "value": 24,
+          "unit": "px"
+        },
+        "fontWeight": "{font.weight.bold}",
+        "letterSpacing": {
+          "value": 0,
+          "unit": "px"
+        },
+        "lineHeight": 1.2
+      },
+      "$description": "Memory widget value. Tabular figures."
+    }
+  },
+  "component": {
+    "memoryMeter": {
+      "height": {
+        "$type": "dimension",
+        "$value": {
+          "value": 6,
+          "unit": "px"
+        }
+      },
+      "radius": {
+        "$type": "dimension",
+        "$value": "{radius.sm}"
+      },
+      "warnAt": {
+        "$type": "number",
+        "$value": 0.85,
+        "$description": "used/total ratio at which the fill switches to warning."
+      }
+    }
+  },
+  "easing": {
+    "$type": "cubicBezier",
+    "$description": "Motion curves.",
+    "standard": {
+      "$value": [
+        0.2,
+        0,
+        0,
+        1
+      ]
+    },
+    "exit": {
+      "$value": [
+        0.4,
+        0,
+        1,
+        1
+      ]
+    }
+  },
+  "transition": {
+    "$type": "transition",
+    "fast": {
+      "$value": {
+        "duration": "{duration.fast}",
+        "delay": {
+          "value": 0,
+          "unit": "ms"
+        },
+        "timingFunction": "{easing.standard}"
+      }
+    },
+    "base": {
+      "$value": {
+        "duration": "{duration.base}",
+        "delay": {
+          "value": 0,
+          "unit": "ms"
+        },
+        "timingFunction": "{easing.standard}"
+      }
+    }
+  },
+  "border": {
+    "$type": "border",
+    "$description": "Control edges. Width 1 px, solid.",
+    "control": {
+      "dark": {
+        "$value": {
+          "color": "{color.theme.dark.borderStrong}",
+          "width": {
+            "value": 1,
+            "unit": "px"
+          },
+          "style": "solid"
+        }
+      },
+      "light": {
+        "$value": {
+          "color": "{color.theme.light.borderStrong}",
+          "width": {
+            "value": 1,
+            "unit": "px"
+          },
+          "style": "solid"
+        }
+      }
+    }
+  },
+  "shadow": {
+    "$type": "shadow",
+    "$description": "Elevation. Off below 24 px marks (see IDENTITY.md section 4).",
+    "raised": {
+      "$value": {
+        "color": {
+          "colorSpace": "srgb",
+          "components": [
+            0,
+            0,
+            0
+          ],
+          "alpha": 0.4,
+          "hex": "#000000"
+        },
+        "offsetX": {
+          "value": 0,
+          "unit": "px"
+        },
+        "offsetY": {
+          "value": 2,
+          "unit": "px"
+        },
+        "blur": {
+          "value": 8,
+          "unit": "px"
+        },
+        "spread": {
+          "value": 0,
+          "unit": "px"
+        }
+      }
+    }
+  },
+  "$extensions": {
+    "sa.c11.contrastPairs": [
+      {
+        "fg": "color.shell.light.textPrimary",
+        "bg": "color.shell.light.bgDesktop",
+        "min": 4.5,
+        "use": "light shell textPrimary on bgDesktop"
+      },
+      {
+        "fg": "color.shell.light.textPrimary",
+        "bg": "color.shell.light.bgSurface",
+        "min": 4.5,
+        "use": "light shell textPrimary on bgSurface"
+      },
+      {
+        "fg": "color.shell.light.textPrimary",
+        "bg": "color.shell.light.bgPanel",
+        "min": 4.5,
+        "use": "light shell textPrimary on bgPanel"
+      },
+      {
+        "fg": "color.shell.light.textMuted",
+        "bg": "color.shell.light.bgDesktop",
+        "min": 4.5,
+        "use": "light shell textMuted on bgDesktop"
+      },
+      {
+        "fg": "color.shell.light.textMuted",
+        "bg": "color.shell.light.grid",
+        "min": 4.5,
+        "use": "light shell textMuted on grid"
+      },
+      {
+        "fg": "color.shell.light.textMuted",
+        "bg": "color.shell.light.bgSurface",
+        "min": 4.5,
+        "use": "light shell textMuted on bgSurface"
+      },
+      {
+        "fg": "color.shell.light.textMuted",
+        "bg": "color.shell.light.bgPanel",
+        "min": 4.5,
+        "use": "light shell textMuted on bgPanel"
+      },
+      {
+        "fg": "color.shell.light.accentText",
+        "bg": "color.shell.light.accent",
+        "min": 4.5,
+        "use": "light shell accentText on accent"
+      },
+      {
+        "fg": "color.shell.light.termFg",
+        "bg": "color.shell.light.termBg",
+        "min": 4.5,
+        "use": "light shell termFg on termBg"
+      },
+      {
+        "fg": "color.shell.light.termPrompt",
+        "bg": "color.shell.light.termBg",
+        "min": 4.5,
+        "use": "light shell termPrompt on termBg"
+      },
+      {
+        "fg": "color.shell.light.borderControl",
+        "bg": "color.shell.light.bgDesktop",
+        "min": 3,
+        "use": "light shell borderControl on bgDesktop"
+      },
+      {
+        "fg": "color.shell.light.borderControl",
+        "bg": "color.shell.light.grid",
+        "min": 3,
+        "use": "light shell borderControl on grid"
+      },
+      {
+        "fg": "color.shell.light.borderControl",
+        "bg": "color.shell.light.bgSurface",
+        "min": 3,
+        "use": "light shell borderControl on bgSurface"
+      },
+      {
+        "fg": "color.shell.light.borderControl",
+        "bg": "color.shell.light.bgPanel",
+        "min": 3,
+        "use": "light shell borderControl on bgPanel"
+      },
+      {
+        "fg": "color.shell.light.accent",
+        "bg": "color.shell.light.bgSurface",
+        "min": 3,
+        "use": "light shell accent on bgSurface"
+      },
+      {
+        "fg": "color.shell.light.cursorEdge",
+        "bg": "color.shell.light.cursorFill",
+        "min": 3,
+        "use": "light shell cursorEdge on cursorFill"
+      },
+      {
+        "fg": "color.shell.dark.textPrimary",
+        "bg": "color.shell.dark.bgDesktop",
+        "min": 4.5,
+        "use": "dark shell textPrimary on bgDesktop"
+      },
+      {
+        "fg": "color.shell.dark.textPrimary",
+        "bg": "color.shell.dark.bgSurface",
+        "min": 4.5,
+        "use": "dark shell textPrimary on bgSurface"
+      },
+      {
+        "fg": "color.shell.dark.textPrimary",
+        "bg": "color.shell.dark.bgPanel",
+        "min": 4.5,
+        "use": "dark shell textPrimary on bgPanel"
+      },
+      {
+        "fg": "color.shell.dark.textMuted",
+        "bg": "color.shell.dark.bgDesktop",
+        "min": 4.5,
+        "use": "dark shell textMuted on bgDesktop"
+      },
+      {
+        "fg": "color.shell.dark.textMuted",
+        "bg": "color.shell.dark.grid",
+        "min": 4.5,
+        "use": "dark shell textMuted on grid"
+      },
+      {
+        "fg": "color.shell.dark.textMuted",
+        "bg": "color.shell.dark.bgSurface",
+        "min": 4.5,
+        "use": "dark shell textMuted on bgSurface"
+      },
+      {
+        "fg": "color.shell.dark.textMuted",
+        "bg": "color.shell.dark.bgPanel",
+        "min": 4.5,
+        "use": "dark shell textMuted on bgPanel"
+      },
+      {
+        "fg": "color.shell.dark.accentText",
+        "bg": "color.shell.dark.accent",
+        "min": 4.5,
+        "use": "dark shell accentText on accent"
+      },
+      {
+        "fg": "color.shell.dark.termFg",
+        "bg": "color.shell.dark.termBg",
+        "min": 4.5,
+        "use": "dark shell termFg on termBg"
+      },
+      {
+        "fg": "color.shell.dark.termPrompt",
+        "bg": "color.shell.dark.termBg",
+        "min": 4.5,
+        "use": "dark shell termPrompt on termBg"
+      },
+      {
+        "fg": "color.shell.dark.borderControl",
+        "bg": "color.shell.dark.bgDesktop",
+        "min": 3,
+        "use": "dark shell borderControl on bgDesktop"
+      },
+      {
+        "fg": "color.shell.dark.borderControl",
+        "bg": "color.shell.dark.grid",
+        "min": 3,
+        "use": "dark shell borderControl on grid"
+      },
+      {
+        "fg": "color.shell.dark.borderControl",
+        "bg": "color.shell.dark.bgSurface",
+        "min": 3,
+        "use": "dark shell borderControl on bgSurface"
+      },
+      {
+        "fg": "color.shell.dark.borderControl",
+        "bg": "color.shell.dark.bgPanel",
+        "min": 3,
+        "use": "dark shell borderControl on bgPanel"
+      },
+      {
+        "fg": "color.shell.dark.accent",
+        "bg": "color.shell.dark.bgSurface",
+        "min": 3,
+        "use": "dark shell accent on bgSurface"
+      },
+      {
+        "fg": "color.shell.dark.cursorEdge",
+        "bg": "color.shell.dark.cursorFill",
+        "min": 3,
+        "use": "dark shell cursorEdge on cursorFill"
+      },
+      {
+        "fg": "color.theme.dark.text",
+        "bg": "color.theme.dark.surface",
+        "min": 4.5,
+        "use": "dark body text"
+      },
+      {
+        "fg": "color.theme.dark.text",
+        "bg": "color.theme.dark.surfaceRaised",
+        "min": 4.5,
+        "use": "dark card text"
+      },
+      {
+        "fg": "color.theme.dark.textMuted",
+        "bg": "color.theme.dark.surfaceRaised",
+        "min": 4.5,
+        "use": "dark muted text"
+      },
+      {
+        "fg": "color.theme.dark.borderStrong",
+        "bg": "color.theme.dark.surface",
+        "min": 3,
+        "use": "dark control edge on surface"
+      },
+      {
+        "fg": "color.theme.dark.borderStrong",
+        "bg": "color.theme.dark.surfaceRaised",
+        "min": 3,
+        "use": "dark control edge on surfaceRaised"
+      },
+      {
+        "fg": "color.theme.dark.accentText",
+        "bg": "color.theme.dark.surface",
+        "min": 4.5,
+        "use": "dark orange text"
+      },
+      {
+        "fg": "color.theme.dark.onAccent",
+        "bg": "color.theme.dark.accent",
+        "min": 4.5,
+        "use": "dark text on accent fill"
+      },
+      {
+        "fg": "color.theme.dark.meterFill",
+        "bg": "color.theme.dark.meterTrack",
+        "min": 3,
+        "use": "dark meter fill vs track"
+      },
+      {
+        "fg": "color.theme.dark.focusRing",
+        "bg": "color.theme.dark.surface",
+        "min": 3,
+        "use": "dark focus ring"
+      },
+      {
+        "fg": "color.theme.light.text",
+        "bg": "color.theme.light.surface",
+        "min": 4.5,
+        "use": "light body text"
+      },
+      {
+        "fg": "color.theme.light.text",
+        "bg": "color.theme.light.surfaceRaised",
+        "min": 4.5,
+        "use": "light card text"
+      },
+      {
+        "fg": "color.theme.light.textMuted",
+        "bg": "color.theme.light.surfaceRaised",
+        "min": 4.5,
+        "use": "light muted text"
+      },
+      {
+        "fg": "color.theme.light.borderStrong",
+        "bg": "color.theme.light.surface",
+        "min": 3,
+        "use": "light control edge on surface"
+      },
+      {
+        "fg": "color.theme.light.borderStrong",
+        "bg": "color.theme.light.surfaceRaised",
+        "min": 3,
+        "use": "light control edge on surfaceRaised"
+      },
+      {
+        "fg": "color.theme.light.accentText",
+        "bg": "color.theme.light.surface",
+        "min": 4.5,
+        "use": "light orange text"
+      },
+      {
+        "fg": "color.theme.light.onAccent",
+        "bg": "color.theme.light.accent",
+        "min": 4.5,
+        "use": "light text on accent fill"
+      },
+      {
+        "fg": "color.theme.light.meterFill",
+        "bg": "color.theme.light.meterTrack",
+        "min": 3,
+        "use": "light meter fill vs track"
+      },
+      {
+        "fg": "color.theme.light.focusRing",
+        "bg": "color.theme.light.surface",
+        "min": 3,
+        "use": "light focus ring"
+      }
+    ]
+  }
+}

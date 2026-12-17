@@ -1,0 +1,484 @@
+/* Copyright (c) 2026 Suliman Alshammari. MIT; see ../LICENSE. */
+#include "win32_internal.h"
+
+typedef struct {
+    const win32_export_entry_t *entry;
+    uint32_t                    diag_index;
+} win32_slot_binding_t;
+
+static win32_runtime_t      *g_active_rt = NULL;
+static win32_slot_binding_t  g_slots[WIN32_MAX_IMPORT_SLOTS];
+static uint32_t              g_slot_count = 0U;
+static win32_import_diag_t   g_diags[WIN32_MAX_IMPORT_DIAG];
+static uint32_t              g_diag_count = 0U;
+static uint32_t              g_unresolved_slots[WIN32_MAX_UNRESOLVED_SLOTS];
+static uint32_t              g_unresolved_count = 0U;
+
+static uint32_t rd_u32_le(const uint8_t *p) {
+    return ((uint32_t)p[0]) | ((uint32_t)p[1] << 8U) |
+           ((uint32_t)p[2] << 16U) | ((uint32_t)p[3] << 24U);
+}
+
+static uint64_t rd_u64_le(const uint8_t *p) {
+    return ((uint64_t)rd_u32_le(p)) | ((uint64_t)rd_u32_le(p + 4U) << 32U);
+}
+
+#ifdef PE_FREESTANDING
+static uint64_t rdmsr_u64(uint32_t msr) {
+    uint32_t lo = 0U, hi = 0U;
+    __asm__ volatile ("rdmsr" : "=a"(lo), "=d"(hi) : "c"(msr));
+    return ((uint64_t)hi << 32U) | (uint64_t)lo;
+}
+
+static void wrmsr_u64(uint32_t msr, uint64_t val) {
+    const uint32_t lo = (uint32_t)(val & 0xFFFFFFFFU);
+    const uint32_t hi = (uint32_t)(val >> 32U);
+    __asm__ volatile ("wrmsr" : : "c"(msr), "a"(lo), "d"(hi));
+}
+
+int win32_bind_teb_gs(const WIN32_TEB *teb, uint64_t *out_prev_gs) {
+    if (teb == NULL) {
+        return -1;
+    }
+    if (out_prev_gs != NULL) {
+        *out_prev_gs = rdmsr_u64(0xC0000101U);
+    }
+    wrmsr_u64(0xC0000101U, (uint64_t)(uintptr_t)teb);
+    return 0;
+}
+
+void win32_restore_gs(uint64_t prev_gs) {
+    wrmsr_u64(0xC0000101U, prev_gs);
+}
+#else
+static long host_arch_prctl(int code, unsigned long addr) {
+    long ret = 0;
+    __asm__ volatile (
+        "syscall"
+        : "=a"(ret)
+        : "a"(158L), "D"((long)code), "S"(addr)
+        : "rcx", "r11", "memory"
+    );
+    return ret;
+}
+
+static long host_mprotect(void *addr, size_t len, int prot) {
+    long ret = 0;
+    __asm__ volatile (
+        "syscall"
+        : "=a"(ret)
+        : "a"(10L), "D"(addr), "S"(len), "d"((long)prot)
+        : "rcx", "r11", "memory"
+    );
+    return ret;
+}
+
+int win32_bind_teb_gs(const WIN32_TEB *teb, uint64_t *out_prev_gs) {
+    unsigned long prev = 0UL;
+    if (teb == NULL) {
+        return -1;
+    }
+    if (host_arch_prctl(0x1004, (unsigned long)(uintptr_t)&prev) != 0L) {
+        prev = 0UL;
+    }
+    if (out_prev_gs != NULL) {
+        *out_prev_gs = (uint64_t)prev;
+    }
+    if (host_arch_prctl(0x1001, (unsigned long)(uintptr_t)teb) != 0L) {
+        return -1;
+    }
+    return 0;
+}
+
+void win32_restore_gs(uint64_t prev_gs) {
+    (void)host_arch_prctl(0x1001, (unsigned long)prev_gs);
+}
+#endif
+
+void win32_runtime_set_active(win32_runtime_t *rt) {
+    g_active_rt = rt;
+}
+
+win32_runtime_t *win32_runtime_active(void) {
+    return g_active_rt;
+}
+
+void win32_set_last_error(win32_runtime_t *rt, uint32_t err) {
+    if (rt == NULL) {
+        return;
+    }
+    rt->last_error = err;
+    if (rt->teb != NULL) {
+        rt->teb->LastErrorValue = err;
+    }
+}
+
+uint32_t win32_get_last_error(const win32_runtime_t *rt) {
+    if (rt == NULL) {
+        return WIN32_ERROR_INVALID_PARAMETER;
+    }
+    return (rt->teb != NULL) ? rt->teb->LastErrorValue : rt->last_error;
+}
+
+static const win32_export_entry_t *lookup_in_table(
+    const win32_export_entry_t *tbl,
+    size_t                      count,
+    const char                 *dll_name,
+    const char                 *func_name,
+    uint64_t                    ordinal
+) {
+    for (size_t i = 0U; i < count; ++i) {
+        if (!w32_strieq(tbl[i].dll_name, dll_name)) {
+            continue;
+        }
+        if (func_name != NULL) {
+            if (w32_streq(tbl[i].proc_name, func_name)) {
+                return &tbl[i];
+            }
+        } else if (tbl[i].ordinal != 0U && (uint64_t)tbl[i].ordinal == ordinal) {
+            return &tbl[i];
+        }
+    }
+    return NULL;
+}
+
+static const win32_export_entry_t *win32_lookup_export(
+    const char *dll_name,
+    const char *func_name,
+    uint64_t    ordinal
+) {
+    size_t n = 0U;
+    const win32_export_entry_t *tbl = NULL;
+    const win32_export_entry_t *hit = NULL;
+
+    tbl = win32_kernel32_exports(&n);
+    hit = lookup_in_table(tbl, n, dll_name, func_name, ordinal);
+    if (hit != NULL) {
+        return hit;
+    }
+
+    tbl = win32_user32_exports(&n);
+    hit = lookup_in_table(tbl, n, dll_name, func_name, ordinal);
+    if (hit != NULL) {
+        return hit;
+    }
+
+    tbl = win32_gdi32_exports(&n);
+    return lookup_in_table(tbl, n, dll_name, func_name, ordinal);
+}
+
+int win32_runtime_init(
+    win32_runtime_t              *rt,
+    mem_pool_t                   *pool,
+    const win32_platform_hooks_t *hooks,
+    const char                   *module_name,
+    const char                   *cmdline,
+    int                           sse_enabled
+) {
+    void *ptr = NULL;
+    int rc = ERR_OK;
+
+    if (rt == NULL || pool == NULL) {
+        return ERR_INVALID_ARG;
+    }
+    memset(rt, 0, sizeof(*rt));
+    rt->pool = pool;
+    rt->hooks = hooks;
+    w32_strlcpy(rt->module_name, (module_name != NULL) ? module_name : "app.exe",
+                sizeof(rt->module_name));
+
+    win32_trampoline_sse = sse_enabled ? 1U : 0U;
+
+    rc = mem_pool_alloc_zero(pool, sizeof(WIN32_TEB), 64U, &ptr);
+    if (rc != ERR_OK) {
+        return rc;
+    }
+    rt->teb = (WIN32_TEB *)ptr;
+
+    rc = mem_pool_alloc_zero(pool, sizeof(WIN32_PEB), 64U, &ptr);
+    if (rc != ERR_OK) {
+        return rc;
+    }
+    rt->peb = (WIN32_PEB *)ptr;
+
+    const char *cl = (cmdline != NULL) ? cmdline : rt->module_name;
+    const size_t cl_len = w32_strlen(cl) + 1U;
+    rc = mem_pool_alloc_zero(pool, cl_len, 16U, &ptr);
+    if (rc != ERR_OK) {
+        return rc;
+    }
+    rt->cmdline_ptr = (char *)ptr;
+    memcpy(rt->cmdline_ptr, cl, cl_len);
+
+    rt->teb->Self = (uint64_t)(uintptr_t)rt->teb;
+    rt->teb->ProcessEnvironmentBlock = (uint64_t)(uintptr_t)rt->peb;
+    rt->teb->LastErrorValue = 0U;
+    rt->peb->ProcessHeap = 0x00000000BEEF0001ULL;
+
+    g_slot_count = 0U;
+    g_diag_count = 0U;
+    g_unresolved_count = 0U;
+    memset(g_slots, 0, sizeof(g_slots));
+    memset(g_diags, 0, sizeof(g_diags));
+    memset(g_unresolved_slots, 0, sizeof(g_unresolved_slots));
+
+    g_active_rt = rt;
+    win32_kernel32_reset(rt);
+    win32_user32_gdi_reset(rt);
+    return ERR_OK;
+}
+
+void *win32_import_resolver(
+    void       *ctx,
+    const char *dll_name,
+    const char *func_name,
+    uint16_t    hint,
+    uint64_t    ordinal,
+    int        *error
+) {
+    win32_runtime_t *rt = (win32_runtime_t *)ctx;
+    (void)hint;
+
+    if (error == NULL || rt == NULL || dll_name == NULL) {
+        if (error != NULL) {
+            *error = 1;
+        }
+        return NULL;
+    }
+
+    const win32_export_entry_t *exp = win32_lookup_export(dll_name, func_name, ordinal);
+    if (exp != NULL) {
+        if (g_slot_count >= WIN32_MAX_IMPORT_SLOTS || g_diag_count >= WIN32_MAX_IMPORT_DIAG) {
+            *error = 1;
+            return NULL;
+        }
+        const uint32_t slot = g_slot_count++;
+        const uint32_t d_idx = g_diag_count++;
+        win32_import_diag_t *d = &g_diags[d_idx];
+        w32_strlcpy(d->dll_name, dll_name, sizeof(d->dll_name));
+        if (func_name != NULL) {
+            w32_strlcpy(d->func_name, func_name, sizeof(d->func_name));
+            d->is_ordinal = 0U;
+        } else {
+            d->func_name[0] = '\0';
+            d->is_ordinal = 1U;
+        }
+        d->ordinal = ordinal;
+        d->slot = slot;
+        d->resolved = 1U;
+        g_slots[slot].entry = exp;
+        g_slots[slot].diag_index = d_idx;
+        *error = 0;
+        return win32_get_thunk_ptr(slot);
+    }
+
+    if (rt->strict_imports) {
+        *error = 1;
+        return NULL;
+    }
+
+    if (g_unresolved_count >= WIN32_MAX_UNRESOLVED_SLOTS || g_diag_count >= WIN32_MAX_IMPORT_DIAG) {
+        *error = 1;
+        return NULL;
+    }
+
+    const uint32_t uslot = g_unresolved_count++;
+    const uint32_t d_idx = g_diag_count++;
+    win32_import_diag_t *d = &g_diags[d_idx];
+    w32_strlcpy(d->dll_name, dll_name, sizeof(d->dll_name));
+    if (func_name != NULL) {
+        w32_strlcpy(d->func_name, func_name, sizeof(d->func_name));
+        d->is_ordinal = 0U;
+    } else {
+        d->func_name[0] = '\0';
+        d->is_ordinal = 1U;
+    }
+    d->ordinal = ordinal;
+    d->slot = uslot;
+    d->resolved = 0U;
+    g_unresolved_slots[uslot] = d_idx;
+
+    *error = 0;
+    return win32_get_unresolved_ptr(uslot);
+}
+
+static void win32_annotate_iat_rvas(const pe_loaded_image_t *img) {
+    if (img == NULL || img->image_base == NULL) {
+        return;
+    }
+    if (img->opt.number_of_rva_and_sizes <= IMAGE_DIRECTORY_ENTRY_IMPORT) {
+        return;
+    }
+    const image_data_directory_t dir = img->opt.data_directory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if (dir.virtual_address == 0U || dir.size == 0U) {
+        return;
+    }
+    const size_t dir_rva = (size_t)dir.virtual_address;
+    const size_t dir_end = dir_rva + (size_t)dir.size;
+    for (size_t off = dir_rva; off + sizeof(image_import_descriptor_t) <= dir_end;
+         off += sizeof(image_import_descriptor_t)) {
+        const uint8_t *d = img->image_base + off;
+        const uint32_t oft  = rd_u32_le(d + 0U);
+        const uint32_t ts   = rd_u32_le(d + 4U);
+        const uint32_t fwd  = rd_u32_le(d + 8U);
+        const uint32_t name = rd_u32_le(d + 12U);
+        const uint32_t ft   = rd_u32_le(d + 16U);
+        if (oft == 0U && ts == 0U && fwd == 0U && name == 0U && ft == 0U) {
+            break;
+        }
+        size_t iat_rva = (size_t)ft;
+        while (iat_rva + sizeof(uint64_t) <= img->image_size) {
+            const uint64_t val = rd_u64_le(img->image_base + iat_rva);
+            if (val == 0ULL) {
+                break;
+            }
+            for (uint32_t i = 0U; i < g_diag_count; ++i) {
+                const void *ptr = g_diags[i].resolved
+                                      ? win32_get_thunk_ptr(g_diags[i].slot)
+                                      : win32_get_unresolved_ptr(g_diags[i].slot);
+                if ((uint64_t)(uintptr_t)ptr == val && g_diags[i].iat_rva == 0U) {
+                    g_diags[i].iat_rva = (uint32_t)iat_rva;
+                    break;
+                }
+            }
+            iat_rva += sizeof(uint64_t);
+        }
+    }
+}
+
+int win32_load_pe_image(
+    win32_runtime_t *rt,
+    const uint8_t   *pe_bytes,
+    size_t           pe_size
+) {
+    if (rt == NULL || rt->pool == NULL || pe_bytes == NULL) {
+        return ERR_INVALID_ARG;
+    }
+    g_active_rt = rt;
+    const int rc = pe_load_image(pe_bytes, pe_size, rt->pool, win32_import_resolver, rt, &rt->image);
+    if (rc != ERR_OK) {
+        return rc;
+    }
+    if (rt->peb != NULL) {
+        rt->peb->ImageBaseAddress = (uint64_t)(uintptr_t)rt->image.image_base;
+    }
+    win32_annotate_iat_rvas(&rt->image);
+    return ERR_OK;
+}
+
+int win32_run_pe_image(win32_runtime_t *rt, uint64_t *out_exit_code) {
+    if (rt == NULL || rt->image.image_base == NULL || rt->image.entry_point_rva == 0U) {
+        return ERR_INVALID_ARG;
+    }
+    g_active_rt = rt;
+    rt->exited = 0;
+    rt->exit_code = 0U;
+    rt->trapped = 0;
+
+#ifndef PE_FREESTANDING
+    const uintptr_t start = (uintptr_t)rt->image.image_base & ~(uintptr_t)0xFFFULL;
+    const uintptr_t end =
+        ((uintptr_t)rt->image.image_base + rt->image.image_size + 0xFFFULL) & ~(uintptr_t)0xFFFULL;
+    if (host_mprotect((void *)start, (size_t)(end - start), 7) != 0L) {
+        return ERR_INVALID_ARG;
+    }
+#endif
+
+    uint64_t prev_gs = 0ULL;
+    if (win32_bind_teb_gs(rt->teb, &prev_gs) != 0) {
+        return ERR_INVALID_ARG;
+    }
+
+    const void *entry = (const void *)(rt->image.image_base + rt->image.entry_point_rva);
+    const uint64_t ret = win32_call_guest(
+        entry, (uint64_t)(uintptr_t)rt->peb, 0ULL, 0ULL, 0ULL);
+
+    win32_restore_gs(prev_gs);
+
+    if (out_exit_code != NULL) {
+        *out_exit_code = rt->exited ? (uint64_t)rt->exit_code : ret;
+    }
+    return rt->trapped ? ERR_IMPORT_UNRESOLVED : ERR_OK;
+}
+
+uint64_t win32_dispatch_invoke(uint32_t slot, const uint64_t *args) {
+    if (slot >= g_slot_count || g_slots[slot].entry == NULL || g_slots[slot].entry->fn == NULL) {
+        win32_unresolved_trap(slot);
+        return 0ULL;
+    }
+    return g_slots[slot].entry->fn(args);
+}
+
+static void format_diag_line(char *buf, size_t cap, const char *prefix, const win32_import_diag_t *d) {
+    size_t pos = 0U;
+    pos = w32_fmt_str(buf, pos, cap, prefix);
+    pos = w32_fmt_str(buf, pos, cap, " dll=");
+    pos = w32_fmt_str(buf, pos, cap, d->dll_name);
+    pos = w32_fmt_str(buf, pos, cap, " sym=");
+    if (d->is_ordinal) {
+        pos = w32_fmt_str(buf, pos, cap, "#");
+        pos = w32_fmt_u64(buf, pos, cap, d->ordinal);
+    } else {
+        pos = w32_fmt_str(buf, pos, cap, d->func_name);
+    }
+    pos = w32_fmt_str(buf, pos, cap, " iat_rva=0x");
+    pos = w32_fmt_hex(buf, pos, cap, (uint64_t)d->iat_rva);
+    pos = w32_fmt_str(buf, pos, cap, " slot=");
+    pos = w32_fmt_u64(buf, pos, cap, (uint64_t)d->slot);
+    (void)w32_fmt_str(buf, pos, cap, "\n");
+}
+
+void win32_unresolved_trap(uint32_t slot) {
+    win32_runtime_t *rt = g_active_rt;
+    char line[256];
+
+    if (rt != NULL) {
+        win32_set_last_error(rt, WIN32_ERROR_PROC_NOT_FOUND);
+        rt->trapped = 1;
+        rt->exited = 1;
+        rt->exit_code = 127U;
+    }
+
+    if (slot < g_unresolved_count && g_unresolved_slots[slot] < g_diag_count) {
+        format_diag_line(line, sizeof(line), "WIN32_TRAP_UNRESOLVED_API",
+                         &g_diags[g_unresolved_slots[slot]]);
+    } else {
+        size_t pos = 0U;
+        pos = w32_fmt_str(line, pos, sizeof(line), "WIN32_TRAP_UNRESOLVED_API slot=");
+        pos = w32_fmt_u64(line, pos, sizeof(line), (uint64_t)slot);
+        (void)w32_fmt_str(line, pos, sizeof(line), "\n");
+    }
+
+    w32_log(rt, line);
+    if (rt != NULL && rt->hooks != NULL && rt->hooks->abort_trap != NULL) {
+        rt->hooks->abort_trap(rt->hooks->ctx, line);
+    }
+    win32_guest_exit(127U);
+}
+
+uint32_t win32_dispatch_resolved_count(void) {
+    return g_slot_count;
+}
+
+uint32_t win32_dispatch_unresolved_count(void) {
+    return g_unresolved_count;
+}
+
+const win32_import_diag_t *win32_dispatch_get_diag(uint32_t index) {
+    if (index >= g_diag_count) {
+        return NULL;
+    }
+    return &g_diags[index];
+}
+
+void win32_dispatch_dump_unresolved(void) {
+    const win32_runtime_t *rt = g_active_rt;
+    char line[256];
+    for (uint32_t i = 0U; i < g_unresolved_count; ++i) {
+        const uint32_t d_idx = g_unresolved_slots[i];
+        if (d_idx < g_diag_count) {
+            format_diag_line(line, sizeof(line), "WIN32_UNRESOLVED_API", &g_diags[d_idx]);
+            w32_log(rt, line);
+        }
+    }
+}

@@ -41,7 +41,7 @@ $(SHEEN_OBJS): $(TEXT_GEN)/sheenbidi/%.o: $(SHEEN)/Source/%.c $(SHEEN_FILES) \
 $(TEXT_GEN)/sheenbidi.o: $(SHEEN_OBJS)
 	$(LD) -m elf_x86_64 -r --gc-sections $(addprefix -u ,$(SHEEN_USED)) -o $@ $^
 
-$(BUILD)/desktop/text/text.o: $(TEXT)/text.c $(TEXT)/text.h $(TEXT)/arabic_forms.h
+$(BUILD)/desktop/text/text.o: $(TEXT)/text.c $(TEXT)/text.h $(TEXT)/arabic_forms.h $(TEXT)/utf8.h
 	mkdir -p $(@D)
 	$(CC) $(CFLAGS) -I$(TEXT_GEN) -I$(SHEEN)/Headers -c $< -o $@
 
@@ -52,7 +52,7 @@ $(SHEEN_HOST_OBJS): $(TEXT_GEN)/sheenbidi-host/%.o: $(SHEEN)/Source/%.c $(SHEEN_
 	    $(SHEEN_DEFS) $(SHEEN_INCLUDES) -c $< -o $@
 
 $(TEXT_GEN)/text_test: $(TEXT)/text_test.c $(TEXT)/text.c $(TEXT)/text.h \
-                       $(TEXT_GEN)/atlas.h $(TEXT)/arabic_forms.h $(SHEEN_HOST_OBJS)
+                       $(TEXT_GEN)/atlas.h $(TEXT)/arabic_forms.h $(TEXT)/utf8.h $(SHEEN_HOST_OBJS)
 	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror $(TEXT_TEST_CFLAGS) -I$(TEXT) \
 	    -I$(TEXT_GEN) -I$(SHEEN)/Headers $(TEXT)/text_test.c $(TEXT)/text.c \
 	    $(SHEEN_HOST_OBJS) -o $@

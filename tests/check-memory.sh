@@ -15,7 +15,7 @@ make -C "$root/verification" "OUT=$work/verification" sanitize
 "${CXX:-c++}" -std=c++17 $link "$root/tools/agents.cpp" "$root/tools/agent_connectors.cpp" "$work/think.o" -o "$work/think"
 sh "$root/tests/agents.sh" "$work/think"
 
-"${CC:-cc}" -std=c11 -Wall -Wextra -Wpedantic -Werror $link -I"$root/hadeed/kernel" \
+"${CC:-cc}" -std=c11 -Wall -Wextra -Wpedantic -Werror $link -DHADEED_HOST_TEST -I"$root/hadeed/kernel" \
     "$root/hadeed/tests/memory_test.c" "$root/hadeed/kernel/memory.c" -o "$work/guest-memory-test"
 "$work/guest-memory-test"
 
@@ -23,13 +23,29 @@ sh "$root/tests/agents.sh" "$work/think"
 make -C "$root/tools/pe" "BUILD=$work/pe" \
     "CFLAGS=-std=c11 -Wall -Wextra -Wpedantic -Werror -Wshadow -Wconversion $link" LDFLAGS= test
 
+# The freestanding PE32+ loader, pool allocator, and AVX-512 scrub fallback.
+make -C "$root/hadeed/compat" "BUILD=$work/compat" sanitize
+
+# Read-only FAT32 parser against a deterministic mkfs.fat image under ASan/UBSan.
+"${CC:-cc}" -std=c11 -Wall -Wextra -Wpedantic -Werror $link "$root/hadeed/tests/gen_fat32_fixture.c" -o "$work/gen-fat32-fixture"
+"$work/gen-fat32-fixture" "$work/hello.txt" "$work/multi.bin"
+dd if=/dev/zero of="$work/fat32.img" bs=512 count=69632 status=none
+"$(command -v mkfs.fat 2>/dev/null || echo /usr/sbin/mkfs.fat)" -F 32 -i 44445555 -n HADEED_D -s 1 "$work/fat32.img" >/dev/null
+mmd -i "$work/fat32.img" ::/SUB
+mcopy -i "$work/fat32.img" "$work/hello.txt" ::/HELLO.TXT
+mcopy -i "$work/fat32.img" "$work/multi.bin" ::/SUB/MULTI.BIN
+"${CC:-cc}" -std=c11 -Wall -Wextra -Wpedantic -Werror $link -I"$root/hadeed/kernel" \
+    "$root/hadeed/tests/fat32_test.c" "$root/hadeed/kernel/fat32.c" -o "$work/fat32-test"
+"$work/fat32-test" "$work/fat32.img"
+
 # The icon compiler, on the checked in art and on malformed sources.
 "${CC:-cc}" -std=c11 -Wall -Wextra -Wpedantic -Werror $link "$root/hadeed/desktop/generate_icons.c" -o "$work/generate-icons"
 "$work/generate-icons" --test "$root/hadeed/desktop/icons.txt"
 
-# Desktop text layout and the bidi library, from the sources the kernel uses.
+# Desktop text layout, the bidi library, the document model and the picture
+# decoders, from the sources the kernel uses.
 make -C "$root/hadeed" -f desktop/Makefile "BUILD=$work/desktop" \
-    "TEXT_TEST_CFLAGS=$link" text-test
+    "TEXT_TEST_CFLAGS=$link" "APP_TEST_CFLAGS=$link" text-test app-test
 
 mkdir -p "$work/ribat"
 cp -R "$root/ribat/src" "$root/ribat/tests" "$root/ribat/Makefile" "$work/ribat/"

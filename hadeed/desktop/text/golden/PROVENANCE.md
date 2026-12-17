@@ -8,6 +8,9 @@ forms and order agreed. Expected differences: the reference draws harakat, and d
 box where its single font has no Latin or digit glyph. The review was made by the
 assistant that wrote the code; no person has reviewed these images yet.
 
+`mixed-reserved-isolated.png` was added on 2026-12-16. Its visual code point order is asserted
+by the test and the assistant looked at the image; it was not compared with the Pillow rendering.
+
 A different FreeType version may rasterize differently and fail the byte comparison.
 
 ## Font files
@@ -42,5 +45,6 @@ A different FreeType version may rasterize differently and fail the byte compari
 | latin-with-arabic.png | `ce19d97dc9bd3abc22f0a88390bdc0d6a814402eecbf3b1c13e516280970175a` |
 | latin.png | `88eb8a402513a1e435e4dfc33217bbd20ee0b1d6831460e2a6a4c0274f219e39` |
 | mixed-parentheses.png | `edc371da8a52f76df3945ac992329772bc1a927f28f72973d3261206844a6740` |
+| mixed-reserved-isolated.png | `5205177edd2d93ac152887ea214135574844afebf69ad63427e7467da1c8a495` |
 | mixed-reserved.png | `7c8a23fe24f88fcd1c012e91cfbef7f9af6ef801ce680f6c686d6be01ff66a1e` |
 | persian.png | `01546ce0cb150aac7deed3402e4ede5ed3b1b63116ca7545804ef43c07776755` |

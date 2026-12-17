@@ -121,13 +121,21 @@ load_chunk:
     cld
     rep stosw
 
-    /* Identity-map 0..2 MiB using one 2 MiB page. */
+    /* Identity-map 0..1 GiB using 512 x 2 MiB pages in PD_ADDR. */
     movl $(PDPT_ADDR | 0x003), PML4_ADDR
     movl $0, PML4_ADDR + 4
     movl $(PD_ADDR | 0x003), PDPT_ADDR
     movl $0, PDPT_ADDR + 4
-    movl $0x00000083, PD_ADDR
-    movl $0, PD_ADDR + 4
+    movw $PD_ADDR, %di
+    movl $0x00000083, %eax
+    movw $512, %cx
+1:
+    movl %eax, (%di)
+    movl $0, 4(%di)
+    addl $0x00200000, %eax
+    addw $8, %di
+    decw %cx
+    jnz 1b
 
     lgdt gdt_descriptor
 

@@ -1,5 +1,6 @@
 CC      ?= gcc
 AS      ?= as
+NASM    ?= nasm
 LD      ?= ld
 OBJCOPY ?= objcopy
 QEMU    ?= qemu-system-x86_64
@@ -20,9 +21,14 @@ CFLAGS := -std=c11 -Os -Wall -Wextra -Wpedantic -Werror \
           -fno-unwind-tables -Ikernel -Idesktop -I$(BUILD) -MMD -MP $(EXTRA_CFLAGS)
 
 C_SOURCES := kernel/idt.c kernel/pic.c kernel/pit.c kernel/memory.c \
-             kernel/heap.c desktop/main.c desktop/input.c
-ASM_SOURCES := kernel/entry.asm kernel/isr.asm
-OBJECTS := $(addprefix $(BUILD)/,$(C_SOURCES:.c=.o) $(ASM_SOURCES:.asm=.o))
+             kernel/heap.c kernel/ata.c kernel/fat32.c \
+             desktop/document.c desktop/media.c desktop/main.c desktop/input.c
+ASM_SOURCES := kernel/entry.asm kernel/isr.asm desktop/ps2_irq.asm
+COMPAT_C_SOURCES := compat/mem_pool.c compat/pe_loader.c compat/test_pe_loader.c \
+                    compat/win32_dispatch.c compat/kernel32_stubs.c compat/user32_gdi_bridge.c
+COMPAT_OBJS := $(addprefix $(BUILD)/,$(COMPAT_C_SOURCES:.c=.o)) \
+               $(BUILD)/compat/scrub_avx512.o $(BUILD)/compat/win32_trampoline.o
+OBJECTS := $(addprefix $(BUILD)/,$(C_SOURCES:.c=.o) $(ASM_SOURCES:.asm=.o)) $(COMPAT_OBJS)
 
 all: $(IMAGE)
 
@@ -38,9 +44,10 @@ include desktop/text/text.mk
 
 TEXT_OBJS := $(BUILD)/desktop/text/text.o $(TEXT_GEN)/sheenbidi.o
 
-$(BUILD)/desktop/main.o: CFLAGS += -Idesktop/text -I$(TEXT_GEN)
-$(BUILD)/desktop/main.o: desktop/input.h desktop/theme.h desktop/third_party/olive.c \
-                         desktop/text/text.h $(TEXT_GEN)/atlas.h $(BUILD)/icons.h
+$(BUILD)/desktop/main.o: CFLAGS += -Idesktop/text -I$(TEXT_GEN) -Icompat
+$(BUILD)/desktop/main.o: desktop/input.h desktop/theme.h desktop/layout.h desktop/icon_grid.h desktop/third_party/olive.c \
+                         desktop/text/text.h $(TEXT_GEN)/atlas.h $(BUILD)/icons.h \
+                         $(BUILD)/c11_tokens.h compat/win32_dispatch.h
 
 $(BUILD)/generate-icons: desktop/generate_icons.c
 	mkdir -p $(dir $@)
@@ -48,6 +55,21 @@ $(BUILD)/generate-icons: desktop/generate_icons.c
 
 $(BUILD)/icons.h: desktop/icons.txt $(BUILD)/generate-icons
 	$(BUILD)/generate-icons $< $@
+
+$(BUILD)/generate-tokens: desktop/generate_tokens.c
+	mkdir -p $(dir $@)
+	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror $< -o $@ -lm
+
+$(BUILD)/c11_tokens.h: desktop/identity/tokens/c11.tokens.json $(BUILD)/generate-tokens
+	$(BUILD)/generate-tokens $< $@
+
+$(BUILD)/compat/%.o: CFLAGS += -DPE_FREESTANDING -Icompat
+$(BUILD)/compat/scrub_avx512.o: compat/scrub_avx512.asm
+	mkdir -p $(dir $@)
+	$(NASM) -f elf64 -Werror $< -o $@
+$(BUILD)/compat/win32_trampoline.o: compat/win32_trampoline.asm
+	mkdir -p $(dir $@)
+	$(NASM) -f elf64 -Werror $< -o $@
 
 $(BUILD)/desktop/input.o: desktop/input.h
 
@@ -114,9 +136,53 @@ $(BUILD)/rtc-test: desktop/rtc_test.c desktop/rtc.h
 rtc-test: $(BUILD)/rtc-test
 	$(BUILD)/rtc-test
 
-check: $(IMAGE) text-test rtc-test $(BUILD)/desktop-check
+APP_TEST_CFLAGS ?=
+$(BUILD)/app-test: desktop/app_test.c desktop/document.c desktop/document.h desktop/media.c \
+                   desktop/media.h desktop/input_ring.h desktop/text/utf8.h
+	mkdir -p $(dir $@)
+	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror $(APP_TEST_CFLAGS) -Idesktop \
+	    desktop/app_test.c desktop/document.c desktop/media.c -o $@
+
+app-test: $(BUILD)/app-test
+	$(BUILD)/app-test
+
+$(BUILD)/gen-app-fixture: desktop/gen_app_fixture.c
+	mkdir -p $(dir $@)
+	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror $< -o $@
+
+$(BUILD)/fat32-test: tests/fat32_test.c kernel/fat32.c kernel/fat32.h
+	mkdir -p $(dir $@)
+	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -Ikernel tests/fat32_test.c kernel/fat32.c -o $@
+
+$(BUILD)/gen-fat32-fixture: tests/gen_fat32_fixture.c
+	mkdir -p $(dir $@)
+	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror $< -o $@
+
+MKFS_FAT := $(shell command -v mkfs.fat 2>/dev/null || echo /usr/sbin/mkfs.fat)
+FSCK_FAT := $(shell command -v fsck.fat 2>/dev/null || echo /usr/sbin/fsck.fat)
+
+$(BUILD)/fat32-d.img: $(BUILD)/gen-fat32-fixture $(BUILD)/gen-app-fixture
+	mkdir -p $(dir $@)
+	rm -f $@
+	$(BUILD)/gen-fat32-fixture $(BUILD)/hello.txt $(BUILD)/multi.bin
+	$(BUILD)/gen-app-fixture $(BUILD)/note.txt $(BUILD)/pic.qoi
+	dd if=/dev/zero of=$@ bs=512 count=69632 status=none
+	$(MKFS_FAT) -F 32 -i 44445555 -n HADEED_D -s 1 $@ >/dev/null
+	mmd -i $@ ::/SUB
+	mcopy -i $@ $(BUILD)/hello.txt ::/HELLO.TXT
+	mcopy -i $@ $(BUILD)/multi.bin ::/SUB/MULTI.BIN
+	mcopy -i $@ $(BUILD)/note.txt ::/NOTE.TXT
+	mcopy -i $@ $(BUILD)/pic.qoi ::/PIC.QOI
+	$(FSCK_FAT) -n $@
+
+fat32-test: $(BUILD)/fat32-test $(BUILD)/fat32-d.img
+	$(BUILD)/fat32-test $(BUILD)/fat32-d.img
+
+check: $(IMAGE) text-test rtc-test app-test fat32-test $(BUILD)/desktop-check $(BUILD)/generate-tokens
 	$(BUILD)/generate-icons --test desktop/icons.txt
-	QEMU="$(QEMU)" $(BUILD)/desktop-check $(IMAGE)
+	$(BUILD)/generate-tokens --test desktop/identity/tokens/c11.tokens.json
+	$(MAKE) -C compat test
+	QEMU="$(QEMU)" $(BUILD)/desktop-check $(IMAGE) --slave $(BUILD)/fat32-d.img
 
 run: $(IMAGE)
 	$(QEMU) -machine pc,accel=tcg -m 64M -vga std -nic none -snapshot \
@@ -126,4 +192,4 @@ run: $(IMAGE)
 
 -include $(OBJECTS:.o=.d)
 
-.PHONY: all check run rtc-test
+.PHONY: all check run rtc-test app-test

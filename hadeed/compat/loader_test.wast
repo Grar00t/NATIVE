@@ -1,0 +1,47 @@
+;; Assertions on loader.wat. The Makefile puts that module in front of this file.
+(assert_return (invoke "mem_capacity") (i64.const 65536))
+
+;; Pool
+(assert_return (invoke "pool_offset") (i32.const 4096))
+(assert_return (invoke "pool_alloc" (i32.const 3) (i32.const 1)) (i32.const 4096) (i32.const 1))
+(assert_return (invoke "pool_alloc" (i32.const 8) (i32.const 16)) (i32.const 4112) (i32.const 1))
+(assert_return (invoke "pool_alloc" (i32.const 1) (i32.const 4096)) (i32.const 8192) (i32.const 1))
+(assert_return (invoke "pool_offset") (i32.const 8193))
+(assert_return (invoke "pool_alloc" (i32.const 1) (i32.const 0)) (i32.const 0) (i32.const 0))
+(assert_return (invoke "pool_alloc" (i32.const 1) (i32.const 3)) (i32.const 0) (i32.const 0))
+(assert_return (invoke "pool_alloc" (i32.const 1) (i32.const 8192)) (i32.const 0) (i32.const 0))
+(assert_return (invoke "pool_alloc" (i32.const -1) (i32.const 1)) (i32.const 0) (i32.const 0))
+(assert_return (invoke "pool_alloc" (i32.const 57344) (i32.const 1)) (i32.const 0) (i32.const 0))
+(assert_return (invoke "pool_offset") (i32.const 8193))
+(assert_return (invoke "pool_alloc" (i32.const 57343) (i32.const 1)) (i32.const 8193) (i32.const 1))
+(assert_return (invoke "pool_offset") (i32.const 65536))
+(assert_return (invoke "pool_alloc" (i32.const 0) (i32.const 1)) (i32.const 65536) (i32.const 1))
+(assert_return (invoke "pool_alloc" (i32.const 1) (i32.const 1)) (i32.const 0) (i32.const 0))
+(invoke "pool_reset")
+(assert_return (invoke "pool_offset") (i32.const 4096))
+
+;; Scrub: an unaligned range with a head, a body and a tail, and its neighbours
+(invoke "scrub" (i32.const 5) (i32.const 22) (i32.const 0x1a5))
+(assert_return (invoke "pe_read_u32" (i32.const 1)) (i32.const 0) (i32.const 1))
+(assert_return (invoke "pe_read_u32" (i32.const 4)) (i32.const 0xa5a5a500) (i32.const 1))
+(assert_return (invoke "pe_read_u32" (i32.const 8)) (i32.const 0xa5a5a5a5) (i32.const 1))
+(assert_return (invoke "pe_read_u32" (i32.const 20)) (i32.const 0xa5a5a5a5) (i32.const 1))
+(assert_return (invoke "pe_read_u32" (i32.const 24)) (i32.const 0x00a5a5a5) (i32.const 1))
+(invoke "scrub" (i32.const 41) (i32.const 2) (i32.const 0xff)) ;; ends inside the head
+(assert_return (invoke "pe_read_u32" (i32.const 40)) (i32.const 0x00ffff00) (i32.const 1))
+(invoke "scrub" (i32.const 0) (i32.const 0) (i32.const 1))
+(invoke "scrub" (i32.const -1) (i32.const 0) (i32.const 1))
+(assert_trap (invoke "scrub" (i32.const 0) (i32.const 1) (i32.const 1)) "unreachable")
+(assert_trap (invoke "scrub" (i32.const 65530) (i32.const 7) (i32.const 1)) "unreachable")
+(assert_trap (invoke "scrub" (i32.const -1) (i32.const -1) (i32.const 1)) "unreachable")
+(assert_return (invoke "pe_read_u32" (i32.const 65532)) (i32.const 0) (i32.const 1))
+
+;; Reads: 0xFFFFFFFF from memory succeeds, a read past the end does not
+(invoke "scrub" (i32.const 65532) (i32.const 4) (i32.const 0xff))
+(assert_return (invoke "pe_read_u32" (i32.const 65532)) (i32.const 0xffffffff) (i32.const 1))
+(assert_return (invoke "pe_read_u32" (i32.const 65533)) (i32.const 0) (i32.const 0))
+(assert_return (invoke "pe_read_u32" (i32.const -1)) (i32.const 0) (i32.const 0))
+(assert_return (invoke "pe_read_u16" (i32.const 65534)) (i32.const 0xffff) (i32.const 1))
+(assert_return (invoke "pe_read_u16" (i32.const 65531)) (i32.const 0xff00) (i32.const 1))
+(assert_return (invoke "pe_read_u16" (i32.const 65535)) (i32.const 0) (i32.const 0))
+(assert_return (invoke "pe_read_u16" (i32.const -2)) (i32.const 0) (i32.const 0))

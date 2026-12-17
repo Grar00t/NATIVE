@@ -4,6 +4,7 @@
 #include <SheenBidi/SheenBidi.h>
 
 #include "arabic_forms.h"
+#include "utf8.h"
 
 #define ARENA_BYTES 32768U
 
@@ -48,30 +49,6 @@ void text_arena_free(void *pointer)
 size_t text_arena_peak(void)
 {
     return arena_high;
-}
-
-/* Strict UTF-8: overlong forms, surrogates and truncated or stray bytes become
- * U+FFFD, one per rejected byte. */
-static unsigned int decode(const unsigned char **cursor)
-{
-    const unsigned char *p = *cursor;
-    unsigned int c = *p, minimum;
-    int more;
-    if (c < 0x80U) { *cursor = p + 1; return c; }
-    if ((c & 0xe0U) == 0xc0U) { c &= 0x1fU; more = 1; minimum = 0x80U; }
-    else if ((c & 0xf0U) == 0xe0U) { c &= 0x0fU; more = 2; minimum = 0x800U; }
-    else if ((c & 0xf8U) == 0xf0U) { c &= 0x07U; more = 3; minimum = 0x10000U; }
-    else { *cursor = p + 1; return 0xfffdU; }
-    for (int i = 1; i <= more; ++i) {
-        if ((p[i] & 0xc0U) != 0x80U) { *cursor = p + 1; return 0xfffdU; }
-        c = (c << 6) | (p[i] & 0x3fU);
-    }
-    if (c < minimum || c > 0x10ffffU || (c >= 0xd800U && c <= 0xdfffU)) {
-        *cursor = p + 1;
-        return 0xfffdU;
-    }
-    *cursor = p + more + 1;
-    return c;
 }
 
 /* Arabic combining marks: transparent to joining. This layout does not
@@ -177,7 +154,8 @@ static const struct text_glyph *find(const struct text_face *face, unsigned int 
     return NULL;
 }
 
-static void place(const struct text_face *face, unsigned int c, struct text_line *line)
+static void place(const struct text_face *face, unsigned int c, int source, int right_to_left,
+                  struct text_line *line)
 {
     const struct text_glyph *glyph = find(face, c);
     if (!glyph) {
@@ -189,6 +167,8 @@ static void place(const struct text_face *face, unsigned int c, struct text_line
     line->item[line->count].code = c;
     line->item[line->count].glyph = glyph;
     line->item[line->count].x = line->width;
+    line->item[line->count].source = source;
+    line->item[line->count].right_to_left = right_to_left;
     ++line->count;
     line->width += glyph->advance;
 }
@@ -202,7 +182,7 @@ int text_layout(const struct text_face *face, const char *utf8,
     int count = 0;
     for (const unsigned char *p = (const unsigned char *)utf8; *p;) {
         if (count == TEXT_MAX) return -1;
-        unsigned int c = decode(&p);
+        unsigned int c = utf8_decode(&p);
         /* One line: paragraph separators and tabs are spaces. */
         if (c == '\n' || c == '\r' || c == '\t' || c == 0x2028U || c == 0x2029U ||
             c == 0x85U || (c >= 0x1cU && c <= 0x1eU)) c = ' ';
@@ -236,7 +216,7 @@ int text_layout(const struct text_face *face, const char *utf8,
                 const SBUInteger i = runs[r].offset +
                     (right_to_left ? runs[r].length - 1 - k : k);
                 const unsigned int c = mirrored[i] ? mirrored[i] : shaped[i];
-                if (c) place(face, c, line);
+                if (c) place(face, c, (int)i, right_to_left, line);
             }
         }
         result = 0;
@@ -246,6 +226,21 @@ int text_layout(const struct text_face *face, const char *utf8,
     if (paragraph) SBParagraphRelease(paragraph);
     if (algorithm) SBAlgorithmRelease(algorithm);
     return result;
+}
+
+int text_caret_x(const struct text_line *line, int index)
+{
+    int before = -1;
+    for (int i = 0; i < line->count; ++i) {
+        const int source = line->item[i].source;
+        if (source == index)
+            return line->item[i].x +
+                   (line->item[i].right_to_left ? line->item[i].glyph->advance : 0);
+        if (source < index && (before < 0 || source > line->item[before].source)) before = i;
+    }
+    if (before < 0) return 0;
+    return line->item[before].x +
+           (line->item[before].right_to_left ? 0 : line->item[before].glyph->advance);
 }
 
 void text_render(const struct text_face *face, const struct text_line *line, int x, int baseline,

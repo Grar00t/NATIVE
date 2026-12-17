@@ -1,5 +1,6 @@
-/* Polling i8042/PS/2 input for the HADEED desktop. See ../LICENSE. */
+/* Interrupt driven i8042/PS/2 input for the HADEED desktop. See ../LICENSE. */
 #include "input.h"
+#include "input_ring.h"
 
 typedef unsigned char input_u8;
 
@@ -11,6 +12,17 @@ typedef unsigned char input_u8;
 #define INPUT_WRITE_BUSY 0x02U
 #define INPUT_AUX_DATA 0x20U
 #define INPUT_BAD_DATA 0xc0U
+
+#define INPUT_RING_AUX 0x100U
+#define INPUT_RING_BAD 0x200U
+#define KEYBOARD_IRQ 1U
+#define MOUSE_IRQ 12U
+#define IRQ_VECTOR_BASE 32U
+#define PIC_MASTER_MASK 0x21U
+#define PIC_SLAVE_MASK 0xa1U
+
+static struct input_ring ring;
+static unsigned irq_count[2]; /* keyboard, mouse */
 
 static unsigned input_width, input_height;
 static input_u8 mouse_packet[3];
@@ -186,9 +198,9 @@ int desktop_input_init(struct desktop_input *state,
     if (input_write(INPUT_STATUS_PORT, 0x20U) || input_reply(0U, &config))
         return -1;
 
-    /* IRQ1/IRQ12 are disabled here and remain masked in the PIC. Enable both
-     * clocks and translate keyboard set 2 to set 1 in the controller. */
-    config = (input_u8)((config & (input_u8)~0x33U) | 0x40U);
+    /* Enable both clocks and interrupts, and translate keyboard set 2 to set 1
+     * in the controller. The PIC masks both lines until desktop_input_irq_enable. */
+    config = (input_u8)((config & (input_u8)~0x30U) | 0x43U);
     if (input_write(INPUT_STATUS_PORT, 0x60U) ||
         input_write(INPUT_DATA_PORT, config) ||
         input_write(INPUT_STATUS_PORT, 0xaeU) ||
@@ -206,26 +218,87 @@ int desktop_input_init(struct desktop_input *state,
     return 0;
 }
 
+/* Moves every waiting controller byte to the ring. Interrupts must be off. */
+static void controller_drain(void)
+{
+    for (unsigned i = 0U; i < INPUT_BATCH_BYTES; ++i) {
+        const unsigned status = input_in(INPUT_STATUS_PORT);
+        if (!(status & INPUT_OUTPUT_FULL)) return;
+        unsigned value = input_in(INPUT_DATA_PORT);
+        if (status & INPUT_AUX_DATA) value |= INPUT_RING_AUX;
+        if (status & INPUT_BAD_DATA) value |= INPUT_RING_BAD;
+        input_ring_push(&ring, (unsigned short)value);
+    }
+}
+
+extern void pic_send_eoi(unsigned char irq);
+extern void desktop_irq1(void);
+extern void desktop_irq12(void);
+void desktop_input_irq(unsigned irq);
+
+void desktop_input_irq(unsigned irq)
+{
+    controller_drain();
+    unsigned *count = &irq_count[irq == MOUSE_IRQ];
+    __atomic_store_n(count, *count + 1U, __ATOMIC_RELAXED);
+    pic_send_eoi((unsigned char)irq);
+}
+
+unsigned desktop_input_irq_count(int mouse)
+{
+    return __atomic_load_n(&irq_count[!!mouse], __ATOMIC_RELAXED);
+}
+
+struct __attribute__((packed)) table_register { unsigned short limit; unsigned long base; };
+struct gate { unsigned short low, selector, flags, middle; unsigned high, zero; };
+_Static_assert(sizeof(struct gate) == 16U, "long mode interrupt gate size");
+
+static void gate_point(unsigned irq, void (*handler)(void))
+{
+    struct table_register table;
+    __asm__ volatile ("sidt %0" : "=m" (table));
+    struct gate *gate = (struct gate *)table.base + IRQ_VECTOR_BASE + irq;
+    const unsigned long address = (unsigned long)handler;
+    gate->low = (unsigned short)address;
+    gate->middle = (unsigned short)(address >> 16);
+    gate->high = (unsigned)(address >> 32);
+}
+
+void desktop_input_irq_enable(void)
+{
+    gate_point(KEYBOARD_IRQ, desktop_irq1);
+    gate_point(MOUSE_IRQ, desktop_irq12);
+    /* Line 2 of the master carries every interrupt of the slave. */
+    input_out(PIC_MASTER_MASK, input_in(PIC_MASTER_MASK) & (input_u8)~0x06U);
+    input_out(PIC_SLAVE_MASK, input_in(PIC_SLAVE_MASK) & (input_u8)~0x10U);
+}
+
 void desktop_input_poll(struct desktop_input *state)
 {
+    unsigned short value;
+    unsigned long flags;
     if (!state || !input_width || !input_height) return;
     state->pressed = state->released = 0U;
     state->key = DESKTOP_KEY_NONE;
     state->text_len = 0U;
-    for (unsigned i = 0U; i < INPUT_BATCH_BYTES; ++i) {
-        const unsigned status = input_in(INPUT_STATUS_PORT);
-        if (!(status & INPUT_OUTPUT_FULL)) break;
-        const input_u8 byte = input_in(INPUT_DATA_PORT);
-        if (status & INPUT_BAD_DATA) {
-            if (status & INPUT_AUX_DATA) mouse_phase = 0U;
+    /* The lines are edge triggered: a byte that was waiting before they were
+     * unmasked raises no interrupt and would block the ones after it. */
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r" (flags) : : "memory");
+    controller_drain();
+    __asm__ volatile ("pushq %0; popfq" : : "r" (flags) : "memory", "cc");
+    if (__atomic_exchange_n(&ring.overrun, 0U, __ATOMIC_ACQ_REL))
+        mouse_phase = keyboard_extended = keyboard_skip = 0U;
+    for (unsigned i = 0U; i < INPUT_BATCH_BYTES && input_ring_pop(&ring, &value); ++i) {
+        if (value & INPUT_RING_BAD) {
+            if (value & INPUT_RING_AUX) mouse_phase = 0U;
             else keyboard_extended = keyboard_skip = 0U;
             continue;
         }
-        if (status & INPUT_AUX_DATA) {
-            mouse_byte(state, byte);
+        if (value & INPUT_RING_AUX) {
+            mouse_byte(state, (input_u8)value);
             /* Deliver the position of each primary-button edge before
-             * consuming later motion/release bytes from the controller. */
+             * consuming later motion/release bytes from the queue. */
             if ((state->pressed | state->released) & 1U) break;
-        } else keyboard_byte(state, byte);
+        } else keyboard_byte(state, (input_u8)value);
     }
 }

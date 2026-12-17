@@ -1,0 +1,510 @@
+/* Copyright (c) 2026 Suliman Alshammari. MIT; see ../LICENSE. */
+#ifndef PE_FREESTANDING
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#endif
+
+#include "win32_internal.h"
+#include "../desktop/media.h"
+#include "../desktop/text/text.h"
+#include "atlas.h"
+
+#define OLIVEC_IMPLEMENTATION
+#include "../desktop/third_party/olive.c"
+
+#define E2E_FB_W 1024
+#define E2E_FB_H 768
+#define E2E_POOL_BYTES (1024U * 1024U)
+#define E2E_BG_ABGR 0xFF201A18U
+
+typedef void (*win32_log_fn)(const char *s);
+
+static uint8_t g_e2e_pool_mem[E2E_POOL_BYTES] __attribute__((aligned(4096)));
+static uint32_t g_e2e_fb_pixels[E2E_FB_W * E2E_FB_H];
+static Olivec_Canvas g_e2e_canvas;
+
+static char g_console_cap[1024];
+static size_t g_console_len = 0U;
+static char g_log_cap[2048];
+static size_t g_log_len = 0U;
+static win32_log_fn g_ext_log = NULL;
+
+static void cap_reset(void) {
+    g_console_len = 0U;
+    g_console_cap[0] = '\0';
+    g_log_len = 0U;
+    g_log_cap[0] = '\0';
+}
+
+static void hook_log_text(void *ctx, const char *s) {
+    (void)ctx;
+    if (s == NULL) {
+        return;
+    }
+    if (g_ext_log != NULL) {
+        g_ext_log(s);
+    }
+    while (*s != '\0' && (g_log_len + 1U) < sizeof(g_log_cap)) {
+        g_log_cap[g_log_len++] = *s++;
+    }
+    g_log_cap[g_log_len] = '\0';
+}
+
+static void hook_console_write(void *ctx, int is_stderr, const char *data, size_t len) {
+    (void)ctx;
+    (void)is_stderr;
+    for (size_t i = 0U; i < len && (g_console_len + 1U) < sizeof(g_console_cap); ++i) {
+        g_console_cap[g_console_len++] = data[i];
+    }
+    g_console_cap[g_console_len] = '\0';
+#ifndef PE_FREESTANDING
+    (void)fwrite(data, 1U, len, is_stderr ? stderr : stdout);
+#else
+    if (g_ext_log != NULL && len > 0U) {
+        char tmp[128];
+        size_t pos = 0U;
+        while (pos < len) {
+            size_t chunk = len - pos;
+            if (chunk >= sizeof(tmp)) chunk = sizeof(tmp) - 1U;
+            memcpy(tmp, data + pos, chunk);
+            tmp[chunk] = '\0';
+            g_ext_log(tmp);
+            pos += chunk;
+        }
+    }
+#endif
+}
+
+static void build_qoi_fixture(uint8_t *qoi, size_t *out_len) {
+    static const uint8_t color[4][3] = {
+        {200U, 30U, 30U}, {30U, 160U, 60U}, {40U, 70U, 200U}, {240U, 200U, 40U}
+    };
+    static const uint8_t hdr[14] = {
+        'q', 'o', 'i', 'f', 0U, 0U, 0U, 64U, 0U, 0U, 0U, 48U, 3U, 0U
+    };
+    memcpy(qoi, hdr, 14U);
+    size_t n = 14U;
+    for (int y = 0; y < 48; ++y) {
+        for (int half = 0; half < 2; ++half) {
+            const int idx = (y >= 24 ? 2 : 0) + half;
+            qoi[n++] = 0xFEU;
+            qoi[n++] = color[idx][0];
+            qoi[n++] = color[idx][1];
+            qoi[n++] = color[idx][2];
+            qoi[n++] = (uint8_t)(0xC0U | (32U - 2U));
+        }
+    }
+    for (int i = 0; i < 7; ++i) qoi[n++] = 0U;
+    qoi[n++] = 1U;
+    *out_len = n;
+}
+
+static uint32_t hook_file_read(void *ctx, const char *path, uint8_t *buf, size_t cap, size_t *out_size) {
+    (void)ctx;
+    if (w32_strieq(path, "D:\\PIC.QOI") || w32_strieq(path, "PIC.QOI")) {
+        uint8_t qoi[14 + 48 * 2 * 5 + 8];
+        size_t len = 0U;
+        build_qoi_fixture(qoi, &len);
+        if (len > cap) return WIN32_ERROR_NOT_ENOUGH_MEMORY;
+        memcpy(buf, qoi, len);
+        *out_size = len;
+        return WIN32_ERROR_SUCCESS;
+    }
+    return WIN32_ERROR_FILE_NOT_FOUND;
+}
+
+static void hook_fb_fill_rect(void *ctx, int x, int y, int w, int h, uint32_t abgr) {
+    (void)ctx;
+    for (int py = y < 0 ? 0 : y; py < y + h && py < E2E_FB_H; ++py) {
+        for (int px = x < 0 ? 0 : x; px < x + w && px < E2E_FB_W; ++px) {
+            OLIVEC_PIXEL(g_e2e_canvas, px, py) = abgr;
+        }
+    }
+}
+
+static uint32_t swap_rb_abgr(uint32_t bgra) {
+    return (bgra & 0xFF00FF00U) | ((bgra & 0x00FF0000U) >> 16U) | ((bgra & 0x000000FFU) << 16U);
+}
+
+static void hook_fb_blit_pixels(void *ctx, int dst_x, int dst_y, int w, int h,
+                                const uint32_t *src, int src_x, int src_y,
+                                int src_stride_px, int src_is_bgra) {
+    (void)ctx;
+    for (int row = 0; row < h; ++row) {
+        const int dy = dst_y + row;
+        if (dy < 0 || dy >= E2E_FB_H) continue;
+        for (int col = 0; col < w; ++col) {
+            const int dx = dst_x + col;
+            if (dx < 0 || dx >= E2E_FB_W) continue;
+            uint32_t px = src[(size_t)(src_y + row) * (size_t)src_stride_px + (size_t)(src_x + col)];
+            if (src_is_bgra) {
+                px = swap_rb_abgr(px);
+            }
+            OLIVEC_PIXEL(g_e2e_canvas, dx, dy) = px;
+        }
+    }
+}
+
+typedef struct {
+    int clip_x0, clip_y0, clip_x1, clip_y1;
+    uint32_t color_abgr;
+} e2e_plot_ctx_t;
+
+static void e2e_plot_cb(void *context, int x, int y, unsigned alpha) {
+    const e2e_plot_ctx_t *p = (const e2e_plot_ctx_t *)context;
+    if (x < p->clip_x0 || x >= p->clip_x1 || y < p->clip_y0 || y >= p->clip_y1) {
+        return;
+    }
+    const uint32_t c = (p->color_abgr & 0x00FFFFFFU) | ((uint32_t)(alpha & 0xFFU) << 24U);
+    olivec_blend_color(&OLIVEC_PIXEL(g_e2e_canvas, x, y), c);
+}
+
+static int hook_fb_text_out(void *ctx, int x, int y, int clip_x, int clip_y, int clip_w, int clip_h,
+                            const char *utf8, uint32_t fg_abgr, uint32_t bg_abgr, int opaque) {
+    (void)ctx;
+    struct text_line line;
+    if (text_layout(&face_ui, utf8, TEXT_AUTO, &line) != 0) {
+        return -1;
+    }
+    if (opaque && line.width > 0) {
+        int x0 = x < clip_x ? clip_x : x;
+        int y0 = y < clip_y ? clip_y : y;
+        int x1 = (x + line.width) > (clip_x + clip_w) ? (clip_x + clip_w) : (x + line.width);
+        int y1 = (y + face_ui.ascent + face_ui.descent) > (clip_y + clip_h)
+                     ? (clip_y + clip_h)
+                     : (y + face_ui.ascent + face_ui.descent);
+        if (x0 < x1 && y0 < y1) {
+            hook_fb_fill_rect(NULL, x0, y0, x1 - x0, y1 - y0, bg_abgr);
+        }
+    }
+    e2e_plot_ctx_t pctx;
+    pctx.clip_x0 = clip_x < 0 ? 0 : clip_x;
+    pctx.clip_y0 = clip_y < 0 ? 0 : clip_y;
+    pctx.clip_x1 = (clip_x + clip_w) > E2E_FB_W ? E2E_FB_W : (clip_x + clip_w);
+    pctx.clip_y1 = (clip_y + clip_h) > E2E_FB_H ? E2E_FB_H : (clip_y + clip_h);
+    pctx.color_abgr = fg_abgr;
+    text_render(&face_ui, &line, x, y + face_ui.ascent, e2e_plot_cb, &pctx);
+    return 0;
+}
+
+static int hook_fb_width(void *ctx) { (void)ctx; return E2E_FB_W; }
+static int hook_fb_height(void *ctx) { (void)ctx; return E2E_FB_H; }
+
+static const win32_platform_hooks_t g_e2e_hooks = {
+    NULL,
+    hook_log_text,
+    hook_console_write,
+    hook_file_read,
+    hook_fb_fill_rect,
+    hook_fb_blit_pixels,
+    hook_fb_text_out,
+    hook_fb_width,
+    hook_fb_height,
+    NULL,
+    NULL
+};
+
+static int str_contains(const char *haystack, const char *needle) {
+    const size_t nlen = w32_strlen(needle);
+    if (nlen == 0U) return 1;
+    for (size_t i = 0U; haystack[i] != '\0'; ++i) {
+        size_t j = 0U;
+        while (j < nlen && haystack[i + j] == needle[j]) ++j;
+        if (j == nlen) return 1;
+    }
+    return 0;
+}
+
+static int run_cli_case(const uint8_t *pe, size_t size, int sse_enabled) {
+    mem_pool_t pool;
+    win32_runtime_t rt;
+    uint64_t code = 0ULL;
+
+    cap_reset();
+    if (mem_pool_init(&pool, g_e2e_pool_mem, sizeof(g_e2e_pool_mem)) != ERR_OK) return 1;
+    if (win32_runtime_init(&rt, &pool, &g_e2e_hooks, "test_cli.exe",
+                           "test_cli.exe --probe", sse_enabled) != ERR_OK) return 2;
+    if (win32_load_pe_image(&rt, pe, size) != ERR_OK) return 3;
+    if (win32_dispatch_unresolved_count() != 0U) return 4;
+    if (win32_run_pe_image(&rt, &code) != ERR_OK) return 5;
+    if (code != 42ULL) return 6;
+    if (!w32_streq(g_console_cap, "WIN32_PE64_CLI_HELLO\n")) return 7;
+
+    /* Negative handle & CreateFileA/ReadFile/CloseHandle checks via kernel32 dispatch */
+    const win32_export_entry_t *k32 = NULL;
+    size_t k32_n = 0U;
+    k32 = win32_kernel32_exports(&k32_n);
+    win32_api_fn_t fn_create = NULL, fn_read = NULL, fn_close = NULL, fn_write = NULL;
+    for (size_t i = 0U; i < k32_n; ++i) {
+        if (w32_streq(k32[i].proc_name, "CreateFileA")) fn_create = k32[i].fn;
+        if (w32_streq(k32[i].proc_name, "ReadFile")) fn_read = k32[i].fn;
+        if (w32_streq(k32[i].proc_name, "CloseHandle")) fn_close = k32[i].fn;
+        if (w32_streq(k32[i].proc_name, "WriteFile")) fn_write = k32[i].fn;
+    }
+    if (!fn_create || !fn_read || !fn_close || !fn_write) return 8;
+
+    uint64_t bad_args[7] = { (uint64_t)(uintptr_t)"D:\\NOPE.TXT", WIN32_GENERIC_READ, 0, 0, WIN32_OPEN_EXISTING, 0, 0 };
+    if (fn_create(bad_args) != WIN32_INVALID_HANDLE_VALUE) return 9;
+    if (win32_get_last_error(&rt) != WIN32_ERROR_FILE_NOT_FOUND) return 10;
+
+    uint64_t good_args[7] = { (uint64_t)(uintptr_t)"D:\\PIC.QOI", WIN32_GENERIC_READ, 0, 0, WIN32_OPEN_EXISTING, 0, 0 };
+    const uint64_t fh = fn_create(good_args);
+    if (fh == WIN32_INVALID_HANDLE_VALUE) return 11;
+
+    uint8_t magic[4] = {0};
+    uint32_t got = 0U;
+    uint64_t rd_args[5] = { fh, (uint64_t)(uintptr_t)magic, 4ULL, (uint64_t)(uintptr_t)&got, 0ULL };
+    if (fn_read(rd_args) != WIN32_TRUE || got != 4U) return 12;
+    if (magic[0] != 'q' || magic[1] != 'o' || magic[2] != 'i' || magic[3] != 'f') return 13;
+
+    uint32_t wr_n = 0U;
+    uint64_t wr_args[5] = { fh, (uint64_t)(uintptr_t)magic, 4ULL, (uint64_t)(uintptr_t)&wr_n, 0ULL };
+    if (fn_write(wr_args) != WIN32_FALSE) return 14; /* read-only handle must reject WriteFile */
+
+    uint64_t cl_args[1] = { fh };
+    if (fn_close(cl_args) != WIN32_TRUE) return 15;
+    if (fn_close(cl_args) != WIN32_FALSE) return 16; /* double-close must fail */
+    if (win32_get_last_error(&rt) != WIN32_ERROR_INVALID_HANDLE) return 17;
+
+    return 0;
+}
+
+static int run_gui_case(const uint8_t *pe, size_t size, int sse_enabled,
+                        uint64_t *out_checksum, size_t *out_non_bg) {
+    mem_pool_t pool;
+    win32_runtime_t rt;
+    uint64_t code = 1ULL;
+
+    cap_reset();
+    g_e2e_canvas = olivec_canvas(g_e2e_fb_pixels, E2E_FB_W, E2E_FB_H, E2E_FB_W);
+    olivec_fill(g_e2e_canvas, E2E_BG_ABGR);
+
+    if (mem_pool_init(&pool, g_e2e_pool_mem, sizeof(g_e2e_pool_mem)) != ERR_OK) return 20;
+    if (win32_runtime_init(&rt, &pool, &g_e2e_hooks, "test_gui.exe",
+                           "test_gui.exe", sse_enabled) != ERR_OK) return 21;
+    if (win32_load_pe_image(&rt, pe, size) != ERR_OK) return 22;
+    if (win32_dispatch_unresolved_count() != 0U) return 23;
+    if (win32_run_pe_image(&rt, &code) != ERR_OK) return 24;
+    if (code != 0ULL) return 25;
+
+    /* Verify clipped rect (-10, 10, 110, 70) in window at (100, 80):
+       outside window left edge x=99 must stay E2E_BG_ABGR, inside x=100,y=90 must be 0xFF2030C0. */
+    if (OLIVEC_PIXEL(g_e2e_canvas, 99, 90) != E2E_BG_ABGR) return 26;
+    if (OLIVEC_PIXEL(g_e2e_canvas, 100, 90) != 0xFF2030C0U) return 27;
+    if (OLIVEC_PIXEL(g_e2e_canvas, 209, 149) != 0xFF2030C0U) return 28;
+
+    /* Decode QOI fixture with Hadeed media_decode and verify pixel-for-pixel match with BitBlt at (300, 120). */
+    uint8_t qoi[14 + 48 * 2 * 5 + 8];
+    size_t qoi_len = 0U;
+    build_qoi_fixture(qoi, &qoi_len);
+    if (media_probe(qoi, qoi_len) == NULL) return 29;
+    static uint32_t qoi_pixels[64 * 48];
+    struct media_surface surf = {
+        (unsigned char *)qoi_pixels, sizeof(qoi_pixels), 64U * sizeof(uint32_t), 0U, 0U
+    };
+    if (media_decode(qoi, qoi_len, &surf) != MEDIA_OK || surf.width != 64U || surf.height != 48U) {
+        return 30;
+    }
+    for (int y = 0; y < 48; ++y) {
+        for (int x = 0; x < 64; ++x) {
+            if (OLIVEC_PIXEL(g_e2e_canvas, 300 + x, 120 + y) != qoi_pixels[y * 64 + x]) {
+                return 31;
+            }
+        }
+    }
+
+    /* Verify BiDi TextOutA painted ink pixels inside the text bounding region (124..420, 220..248). */
+    size_t ink_pixels = 0U;
+    for (int y = 220; y < 248; ++y) {
+        for (int x = 124; x < 420; ++x) {
+            if (OLIVEC_PIXEL(g_e2e_canvas, x, y) != 0xFFF0EAE6U) {
+                ++ink_pixels;
+            }
+        }
+    }
+    if (ink_pixels < 50U) return 32;
+
+    /* Negative test: unsupported BitBlt ROP must return FALSE and set WIN32_ERROR_NOT_SUPPORTED. */
+    size_t g32_n = 0U;
+    const win32_export_entry_t *g32 = win32_gdi32_exports(&g32_n);
+    win32_api_fn_t fn_blt = NULL;
+    for (size_t i = 0U; i < g32_n; ++i) {
+        if (w32_streq(g32[i].proc_name, "BitBlt")) fn_blt = g32[i].fn;
+    }
+    if (fn_blt == NULL) return 33;
+    const uint64_t bad_blt[9] = { 0, 0, 0, 10, 10, 0, 0, 0, 0x00550009ULL };
+    if (fn_blt(bad_blt) != WIN32_FALSE || win32_get_last_error(&rt) != WIN32_ERROR_NOT_SUPPORTED) {
+        return 34;
+    }
+
+    uint64_t hash = 14695981039346656037ULL;
+    size_t non_bg = 0U;
+    for (size_t i = 0U; i < (size_t)(E2E_FB_W * E2E_FB_H); ++i) {
+        const uint32_t px = g_e2e_fb_pixels[i];
+        if (px != E2E_BG_ABGR) ++non_bg;
+        hash ^= (uint64_t)px;
+        hash *= 1099511628211ULL;
+    }
+    *out_checksum = hash;
+    *out_non_bg = non_bg;
+    return 0;
+}
+
+static int run_trap_case(const uint8_t *pe, size_t size, int sse_enabled) {
+    mem_pool_t pool;
+    win32_runtime_t rt;
+    uint64_t code = 0ULL;
+
+    cap_reset();
+    if (mem_pool_init(&pool, g_e2e_pool_mem, sizeof(g_e2e_pool_mem)) != ERR_OK) return 40;
+    if (win32_runtime_init(&rt, &pool, &g_e2e_hooks, "test_unresolved.exe",
+                           "test_unresolved.exe", sse_enabled) != ERR_OK) return 41;
+    if (win32_load_pe_image(&rt, pe, size) != ERR_OK) return 42;
+    if (win32_dispatch_unresolved_count() != 1U) return 43;
+    win32_dispatch_dump_unresolved();
+    if (!str_contains(g_log_cap, "WIN32_UNRESOLVED_API") ||
+        !str_contains(g_log_cap, "TotallyFakeApiThatDoesNotExist")) {
+        return 44;
+    }
+
+    const int rc = win32_run_pe_image(&rt, &code);
+    if (rc != ERR_IMPORT_UNRESOLVED) return 45;
+    if (!rt.trapped || code != 127ULL) return 46;
+    if (win32_get_last_error(&rt) != WIN32_ERROR_PROC_NOT_FOUND) return 47;
+    if (!str_contains(g_log_cap, "WIN32_TRAP_UNRESOLVED_API") ||
+        !str_contains(g_log_cap, "kernel32.dll") ||
+        !str_contains(g_log_cap, "TotallyFakeApiThatDoesNotExist")) {
+        return 48;
+    }
+    return 0;
+}
+
+int compat_win32_self_test(
+    const uint8_t *cli_pe, size_t cli_sz,
+    const uint8_t *gui_pe, size_t gui_sz,
+    const uint8_t *trap_pe, size_t trap_sz,
+    int sse_enabled,
+    win32_log_fn log_fn,
+    uint64_t *out_fb_hash,
+    size_t *out_fb_non_bg
+) {
+    g_ext_log = log_fn;
+    int rc = run_cli_case(cli_pe, cli_sz, sse_enabled);
+    if (rc != 0) return rc;
+    if (log_fn != NULL) log_fn("WIN32_CLI_TEST=PASS\n");
+
+    uint64_t fb_hash = 0ULL;
+    size_t non_bg = 0U;
+    rc = run_gui_case(gui_pe, gui_sz, sse_enabled, &fb_hash, &non_bg);
+    if (rc != 0) return rc;
+    if (out_fb_hash != NULL) *out_fb_hash = fb_hash;
+    if (out_fb_non_bg != NULL) *out_fb_non_bg = non_bg;
+    if (log_fn != NULL) log_fn("WIN32_GUI_TEST=PASS\n");
+
+    rc = run_trap_case(trap_pe, trap_sz, sse_enabled);
+    if (rc != 0) return rc;
+    if (log_fn != NULL) log_fn("WIN32_TRAP_TEST=PASS\n");
+    return 0;
+}
+
+#ifndef PE_FREESTANDING
+static int read_entire_file(const char *path, uint8_t **out_buf, size_t *out_size) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return -1; }
+    const long sz = ftell(f);
+    if (sz <= 0 || sz > 16L * 1024L * 1024L || fseek(f, 0, SEEK_SET) != 0) {
+        fclose(f);
+        return -1;
+    }
+    uint8_t *buf = (uint8_t *)malloc((size_t)sz);
+    if (!buf) { fclose(f); return -1; }
+    if (fread(buf, 1U, (size_t)sz, f) != (size_t)sz) {
+        free(buf);
+        fclose(f);
+        return -1;
+    }
+    fclose(f);
+    *out_buf = buf;
+    *out_size = (size_t)sz;
+    return 0;
+}
+
+static int write_ppm_fb(const char *path) {
+    FILE *f = fopen(path, "wb");
+    if (!f) return -1;
+    fprintf(f, "P6\n%d %d\n255\n", E2E_FB_W, E2E_FB_H);
+    for (int y = 0; y < E2E_FB_H; ++y) {
+        for (int x = 0; x < E2E_FB_W; ++x) {
+            const uint32_t abgr = OLIVEC_PIXEL(g_e2e_canvas, x, y);
+            const uint8_t rgb[3] = {
+                (uint8_t)(abgr & 0xFFU),
+                (uint8_t)((abgr >> 8U) & 0xFFU),
+                (uint8_t)((abgr >> 16U) & 0xFFU)
+            };
+            if (fwrite(rgb, 1U, 3U, f) != 3U) {
+                fclose(f);
+                return -1;
+            }
+        }
+    }
+    return fclose(f) == 0 ? 0 : -1;
+}
+
+static void host_log_fn(const char *s) {
+    fputs(s, stderr);
+}
+
+int main(int argc, char **argv) {
+    if (argc < 4) {
+        fprintf(stderr, "usage: %s test_cli.exe test_gui.exe test_unresolved.exe [--fb-out out.ppm]\n", argv[0]);
+        return 2;
+    }
+    const char *fb_out = NULL;
+    for (int i = 4; i < argc; ++i) {
+        if (strcmp(argv[i], "--fb-out") == 0 && (i + 1) < argc) {
+            fb_out = argv[++i];
+        } else {
+            fprintf(stderr, "unknown option: %s\n", argv[i]);
+            return 2;
+        }
+    }
+
+    uint8_t *cli_pe = NULL, *gui_pe = NULL, *trap_pe = NULL;
+    size_t cli_sz = 0U, gui_sz = 0U, trap_sz = 0U;
+    if (read_entire_file(argv[1], &cli_pe, &cli_sz) != 0 ||
+        read_entire_file(argv[2], &gui_pe, &gui_sz) != 0 ||
+        read_entire_file(argv[3], &trap_pe, &trap_sz) != 0) {
+        fprintf(stderr, "failed to read input PE32+ fixture(s)\n");
+        free(cli_pe); free(gui_pe); free(trap_pe);
+        return 1;
+    }
+
+    uint64_t fb_hash = 0ULL;
+    size_t non_bg = 0U;
+    const int rc = compat_win32_self_test(
+        cli_pe, cli_sz, gui_pe, gui_sz, trap_pe, trap_sz,
+        1, host_log_fn, &fb_hash, &non_bg);
+
+    if (rc == 0 && fb_out != NULL) {
+        if (write_ppm_fb(fb_out) != 0) {
+            fprintf(stderr, "failed to write %s\n", fb_out);
+            free(cli_pe); free(gui_pe); free(trap_pe);
+            return 1;
+        }
+    }
+
+    free(cli_pe);
+    free(gui_pe);
+    free(trap_pe);
+
+    if (rc != 0) {
+        fprintf(stderr, "WIN32_E2E_TEST=FAIL code=%d\n", rc);
+        return 1;
+    }
+    printf("WIN32_E2E_SUMMARY fb_non_bg=%zu fb_fnv1a=0x%016llx\n",
+           non_bg, (unsigned long long)fb_hash);
+    return 0;
+}
+#endif

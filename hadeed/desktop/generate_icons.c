@@ -7,7 +7,7 @@
 #define MAX_IMAGES 128u
 #define MAX_SIDE 64u
 typedef struct { char name[64]; unsigned w,h; unsigned char pixels[MAX_SIDE*MAX_SIDE]; } Image;
-typedef struct { unsigned map[128], palette[128], colors, count; Image images[MAX_IMAGES]; } Art;
+typedef struct { unsigned map[128], colors, count; Image images[MAX_IMAGES]; } Art;
 static Art art;
 static int decimal(const char *s, unsigned limit, unsigned *out) {
     unsigned v=0;
@@ -56,13 +56,11 @@ static int parse(FILE *in, Art *a) {
             word[count++]=s;
         }
         if (!count) continue;
-        if (count==5&&!strcmp(word[0],"color")) {
+        if (count==2&&!strcmp(word[0],"color")) {
             unsigned char c=(unsigned char)word[1][0];
-            unsigned r,g,b;
-            if (strlen(word[1])!=1||c=='.'||a->map[c]||a->colors>=128||
-                !decimal(word[2],255,&r)||!decimal(word[3],255,&g)||!decimal(word[4],255,&b)) goto bad;
+            if (strlen(word[1])!=1||c=='.'||a->map[c]||a->colors>=128) goto bad;
             a->map[c]=a->colors;
-            a->palette[a->colors++]=0xff000000u|(b<<16)|(g<<8)|r;
+            ++a->colors;
         } else if (count==4&&!strcmp(word[0],"image")) {
             unsigned w,h;
             if (a->count==MAX_IMAGES||!identifier(word[1])||!decimal(word[2],64,&w)||!w||
@@ -78,9 +76,7 @@ bad:
     return 0;
 }
 static int render(FILE *out,const Art *a) {
-    fprintf(out,"/* Generated from icons.txt by generate_icons.c. */\n#ifndef HADEED_ICONS_H\n#define HADEED_ICONS_H\n\nstruct pixel_icon { unsigned char width, height; const unsigned char *pixel; };\n\n/* ABGR; entry 0 is transparent. */\nstatic const unsigned int icon_palette[%u] = {\n    ",a->colors);
-    for (unsigned i=0;i<a->colors;++i) fprintf(out,"%s0x%08xU",i?", ":"",a->palette[i]);
-    fputs("\n};\n",out);
+    fprintf(out,"/* Generated from icons.txt by generate_icons.c. */\n#ifndef HADEED_ICONS_H\n#define HADEED_ICONS_H\n\nstruct pixel_icon { unsigned char width, height; const unsigned char *pixel; };\n/* Pixels are palette roles; 0 is transparent. */\n");
     for (unsigned i=0;i<a->count;++i) {
         const Image *im=&a->images[i];
         fprintf(out,"\nstatic const unsigned char icon_%s_pixels[%u] = {\n",im->name,im->w*im->h);
@@ -107,27 +103,22 @@ static int test(const char *path) {
     FILE *f=fopen(path,"r"); if(!f) return 1;
     int ok=parse(f,&art); fclose(f); if(!ok) return 1;
     unsigned images=art.count;
-    const char *names[]={"anvil16","anvil32","memory16","memory32","close16","close32"};
-    for(unsigned i=0;i<6;++i) {
-        const Image *im=find(&art,names[i]); unsigned side=i%2?32u:16u;
-        if(!im||im->w!=side||im->h!=side) return 1;
-    }
     const Image *cursor=find(&art,"cursor");
     if(!cursor||cursor->w!=16||cursor->h!=24||
-        art.palette[cursor->pixels[10*16+1]]!=0xff20140au||
-        art.palette[cursor->pixels[7*16+3]]!=0xfffffbf7u) return 1;
-    if(from_string("color K 1 2 3\nimage dot 2 1\nK.\n")!=1) return 1;
+        cursor->pixels[10*16+1]!=1||
+        cursor->pixels[7*16+3]!=2) return 1;
+    if(from_string("color K\nimage dot 2 1\nK.\n")!=1) return 1;
     f=tmpfile(); if(!f) return 1;
     char buf[2048]; size_t n=0;
     ok=render(f,&art)&&fseek(f,0,SEEK_SET)==0;
     if(ok) n=fread(buf,1,sizeof buf-1,f);
     buf[n]='\0'; fclose(f);
-    if(!ok||!strstr(buf,"0xff030201U")||!strstr(buf,"{2, 1, icon_dot_pixels}")||!strstr(buf,"1,0,")) return 1;
+    if(!ok||!strstr(buf,"{2, 1, icon_dot_pixels}")||!strstr(buf,"1,0,")) return 1;
     static const char *bad[]={
-      "", "color K 1 2 3\n", "color K 1 2 3\nimage a 2 2\nKK\n",
-      "color K 1 2 3\nimage a 2 1\nK\n","color K 1 2 3\nimage a 2 1\nKKK\n",
-      "color K 1 2 3\nimage a 1 1\nZ\n","color K 1 2 256\nimage a 1 1\nK\n",
-      "color . 1 2 3\nimage a 1 1\n.\n","color K 1 2 3\ncolor K 1 2 3\nimage a 1 1\nK\n",
+      "", "color K\n", "color K\nimage a 2 2\nKK\n",
+      "color K\nimage a 2 1\nK\n","color K\nimage a 2 1\nKKK\n",
+      "color K\nimage a 1 1\nZ\n","color K 1 2 3\nimage a 1 1\nK\n",
+      "color .\nimage a 1 1\n.\n","color K\ncolor K\nimage a 1 1\nK\n",
       "image a 0 1\n","image a 65 1\n","image A 1 1\n.\n",
       "image a 1 1\n.\nimage a 1 1\n.\n","paint a\n"};
     for(size_t i=0;i<sizeof bad/sizeof *bad;++i) if(from_string(bad[i])!=0) return 1;

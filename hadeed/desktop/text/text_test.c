@@ -53,10 +53,15 @@ static const struct layout_case cases[] = {
     /* European digits and a colon inside right-to-left text */
     {"arabic-clock", "\xd8\xa7\xd9\x84\xd9\x88\xd9\x82\xd8\xaa 12:45", &face_ui, TEXT_RTL,
      "0031 0032 003A 0034 0035 0020 FE96 FED7 FEEE FEDF FE8D"},
-    /* the line the memory window draws: Arabic, digits and Latin */
+    /* without an isolate, European digits after Arabic move to the far side of the unit */
     {"mixed-reserved",
      "\xd8\xa7\xd9\x84\xd9\x85\xd8\xad\xd8\xac\xd9\x88\xd8\xb2: 4 MiB", &face_ui, TEXT_RTL,
      "004D 0069 0042 0020 0034 0020 003A FEAF FEEE FEA0 FEA4 FEE4 FEDF FE8D"},
+    /* what the memory window draws: an isolate keeps the number before its unit */
+    {"mixed-reserved-isolated",
+     "\xd8\xa7\xd9\x84\xd9\x85\xd8\xad\xd8\xac\xd9\x88\xd8\xb2: \xe2\x81\xa6" "4 MiB\xe2\x81\xa9",
+     &face_ui, TEXT_RTL,
+     "0034 0020 004D 0069 0042 0020 003A FEAF FEEE FEA0 FEA4 FEE4 FEDF FE8D"},
     /* Latin inside Arabic, with mirrored parentheses */
     {"mixed-parentheses", "\xd9\x86\xd8\xb8\xd8\xa7\xd9\x85 (Hadeed 2)", &face_ui, TEXT_RTL,
      "0028 0048 0061 0064 0065 0065 0064 0020 0032 0029 0020 FEE1 FE8E FEC8 FEE7"},
@@ -257,6 +262,25 @@ static void limits(void)
           "alternating directions", "limits");
 }
 
+/* The caret sits on the side of a character that faces the text before it. */
+static void carets(void)
+{
+    static struct text_line line;
+    check(text_layout(&face_ui, "", TEXT_LTR, &line) == 0 && text_caret_x(&line, 0) == 0,
+          "empty line", "carets");
+    check(text_layout(&face_ui, "ab", TEXT_LTR, &line) == 0 && text_caret_x(&line, 0) == 0 &&
+          text_caret_x(&line, 1) == line.item[1].x && text_caret_x(&line, 2) == line.width,
+          "left to right", "carets");
+    /* Beh, beh: the first letter is the rightmost one. */
+    check(text_layout(&face_ui, "\xd8\xa8\xd8\xa8", TEXT_RTL, &line) == 0 &&
+          text_caret_x(&line, 0) == line.width && text_caret_x(&line, 1) == line.item[1].x &&
+          text_caret_x(&line, 2) == 0, "right to left", "carets");
+    /* Inside a lam-alef ligature there is no edge; the caret moves past it. */
+    check(text_layout(&face_ui, "\xd9\x84\xd8\xa7", TEXT_RTL, &line) == 0 && line.count == 1 &&
+          text_caret_x(&line, 0) == line.width && text_caret_x(&line, 1) == 0,
+          "ligature", "carets");
+}
+
 /* Every short byte string decodes and lays out without a failure. */
 static void sweep(void)
 {
@@ -296,6 +320,7 @@ int main(int argc, char **argv)
     for (size_t i = 0; i < count; ++i)
         run_case(&cases[i], argv[1], argc == 4 ? argv[3] : NULL);
     limits();
+    carets();
     sweep();
     if (failures) {
         fprintf(stderr, "TEXT_LAYOUT_TEST=FAIL failures=%d\n", failures);

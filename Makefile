@@ -1,3 +1,5 @@
+# Tests match English tool output (readelf prints translated labels otherwise).
+export LC_ALL := C
 JOBS ?= 2
 CMAKE_JOBS = $(if $(filter --jobserver-auth=% --jobserver-fds=%,$(MAKEFLAGS)),,--parallel $(JOBS))
 ENGINE_DIR := build/engine
@@ -53,7 +55,8 @@ clean:
 check-imports:
 	sh tests/check-imports.sh
 
-check-host: check-imports check-local-only check-no-telemetry
+POLICY_CHECKS := check-imports check-local-only check-no-telemetry
+check-host: $(POLICY_CHECKS)
 
 # Network code, host names and identifiers need a reviewed entry; see
 # docs/privacy.md.
@@ -65,6 +68,10 @@ check-no-telemetry:
 .PHONY: check-local-only
 check-local-only:
 	sh tests/check-local-only.sh
+
+.PHONY: check-policy
+check-policy:
+	$(MAKE) check-native-sources $(POLICY_CHECKS)
 
 # Not part of check: it needs strace and a network namespace, and fails when
 # either is missing.
@@ -131,11 +138,18 @@ check-agents: build/think
 all: build/think
 check-host: check-agents
 
-.PHONY: check-pe
-check-components: check-pe
+.PHONY: check-pe check-compat
+check-components: check-pe check-compat
 check-pe:
 	$(MAKE) -C tools/pe test
 	$(MAKE) -C tools/router test
+
+check-compat:
+	$(MAKE) -C hadeed/compat test
+
+.PHONY: test-p1 test-wat check-freestanding-objdump
+test-p1 test-wat check-freestanding-objdump:
+	$(MAKE) -C hadeed/compat $@
 
 .PHONY: check-ribat check-al-kimiyya
 check-components: check-ribat check-al-kimiyya
