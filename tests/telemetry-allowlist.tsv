@@ -23,7 +23,7 @@ retrieval/native/Makefile	ident	c19baadcaf88d3ef	Builds the local file logger an
 retrieval/native/Makefile	net	4c5a5d79cbaf5ff7	Links libcurl for the host web fetcher test. That target drops -static, because a static libcurl needs its whole static dependency chain.
 retrieval/native/niyah_crawler_test.c	host	48a68546bd1f4425	Reserved .test addresses used as crawler fixtures. Nothing is contacted.
 retrieval/native/niyah_fetch_curl.c	host	596cc135bc225be4	Example DoH URL in comment documenting NIYAH_DOH_URL; nothing is contacted unless the caller sets NIYAH_DOH_URL.
-retrieval/native/niyah_fetch_curl.c	net	40c04b49fabaef56	Host web fetch client over libcurl. A socket-open callback refuses every address that is not public (private, loopback, link-local, reserved), so it cannot reach local services. Configures CURLOPT_NOSIGNAL and optional CURLOPT_DOH_URL from NIYAH_DOH_URL. Host tool, not an image input.
+retrieval/native/niyah_fetch_curl.c	net	ad4232c5dfca0de5	Host web fetch client over libcurl. A socket-open callback refuses every address that is not public (private, loopback, link-local, reserved), so it cannot reach local services. Configures CURLOPT_NOSIGNAL, optional CURLOPT_DOH_URL from NIYAH_DOH_URL, and locks transfers and redirects to http,https (2a1ba91). Host tool, not an image input.
 retrieval/native/niyah_graph_test.c	host	3fd565e0b57c007c	Reserved .invalid address used as a graph fixture. Nothing is contacted.
 retrieval/native/niyah_search_test.c	host	0409404e6572b6f6	Reserved .test addresses used as search fixtures. Nothing is contacted.
 retrieval/native/niyah_telemetry.c	ident	9d9ab889139543a0	Local counters appended to a file path the caller chooses, off unless enabled. No network code; only its test calls it.
