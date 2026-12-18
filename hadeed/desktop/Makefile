@@ -22,7 +22,7 @@ CFLAGS := -std=c11 -Os -ffunction-sections -fdata-sections -Wall -Wextra -Wpedan
 
 C_SOURCES := kernel/idt.c kernel/pic.c kernel/pit.c kernel/memory.c \
              kernel/heap.c kernel/ata.c kernel/fat32.c \
-             desktop/document.c desktop/media.c desktop/main.c desktop/input.c
+             desktop/document.c desktop/media.c desktop/main.c desktop/input.c desktop/third_party_wiring.c
 ASM_SOURCES := kernel/entry.asm kernel/isr.asm desktop/ps2_irq.asm
 COMPAT_C_SOURCES := compat/mem_pool.c compat/pe_loader.c compat/test_pe_loader.c \
                     compat/win32_dispatch.c compat/kernel32_stubs.c compat/user32_gdi_bridge.c compat/msvcrt_stubs.c
@@ -193,3 +193,6 @@ run: $(IMAGE)
 -include $(OBJECTS:.o=.d)
 
 .PHONY: all check run rtc-test app-test
+
+
+$(BUILD)/desktop/third_party_wiring.o: CFLAGS += -Wno-pedantic -Wno-unused-parameter -Wno-unused-variable -Wno-missing-field-initializers -Wno-sign-compare -Wno-implicit-function-declaration -Wno-int-conversion -msse2
