@@ -88,7 +88,7 @@ added 'new file in a listed directory' hadeed/desktop/third_party/sheenbidi/Sour
 added 'network card in the kernel' hadeed/kernel/main.c 'static int pci_port = 0xcf8;' \
     'net match in operating system source hadeed/kernel/main.c cannot be allowed'
 keep hadeed/desktop/Makefile
-sed 's|desktop/main.c desktop/input.c$|desktop/main.c desktop/input.c ../retrieval/search/niyah_url.c|' \
+sed 's|desktop/main.c desktop/input.c|desktop/main.c desktop/input.c ../retrieval/search/niyah_url.c|' \
     "$root/hadeed/desktop/Makefile" > "$tree/hadeed/desktop/Makefile"
 rejects 'host component in an image build' 'operating system image input outside hadeed/'
 added 'host header in the kernel' hadeed/kernel/pit.c \
