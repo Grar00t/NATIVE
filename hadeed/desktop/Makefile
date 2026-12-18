@@ -193,3 +193,7 @@ run: $(IMAGE)
 -include $(OBJECTS:.o=.d)
 
 .PHONY: all check run rtc-test app-test
+
+C_SOURCES += desktop/third_party_wiring.c
+
+$(BUILD)/desktop/third_party_wiring.o: CFLAGS += -Wno-pedantic -Wno-unused-parameter -Wno-unused-variable -Wno-missing-field-initializers -Wno-sign-compare -Wno-implicit-function-declaration -Wno-int-conversion -Ibuild/desktop/plm_inc -msse2
