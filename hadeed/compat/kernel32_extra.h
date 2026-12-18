@@ -8,6 +8,7 @@
  * Kept in a separate header so the original compat ABI header stays untouched. */
 
 #define WIN32_ERROR_INSUFFICIENT_BUFFER 122U
+#define WIN32_ERROR_ENVVAR_NOT_FOUND    203U
 
 #define WIN32_GMEM_FIXED     0x0000U
 #define WIN32_GMEM_MOVEABLE  0x0002U
@@ -21,6 +22,21 @@
 #define WIN32_TLS_OUT_OF_INDEXES           0xFFFFFFFFU
 #define WIN32_STARTF_USESTDHANDLES         0x00000100U
 #define WIN32_SW_SHOWDEFAULT               10
+
+/* Console modes accepted by SetConsoleMode in the compat layer. */
+#define WIN32_ENABLE_PROCESSED_OUTPUT            0x0001U
+#define WIN32_ENABLE_WRAP_AT_EOL_OUTPUT          0x0002U
+#define WIN32_ENABLE_VIRTUAL_TERMINAL_PROCESSING 0x0004U
+#define WIN32_DISABLE_NEWLINE_AUTO_RETURN        0x0008U
+#define WIN32_ENABLE_PROCESSED_INPUT             0x0001U
+#define WIN32_ENABLE_LINE_INPUT                  0x0002U
+#define WIN32_ENABLE_ECHO_INPUT                  0x0004U
+#define WIN32_ENABLE_WINDOW_INPUT                0x0008U
+#define WIN32_ENABLE_MOUSE_INPUT                 0x0010U
+#define WIN32_ENABLE_INSERT_MODE                 0x0020U
+#define WIN32_ENABLE_QUICK_EDIT_MODE             0x0040U
+#define WIN32_ENABLE_EXTENDED_FLAGS              0x0080U
+#define WIN32_ENABLE_VIRTUAL_TERMINAL_INPUT      0x0200U
 
 typedef struct {
     uint32_t dwLowDateTime;
@@ -93,5 +109,15 @@ _Static_assert(offsetof(WIN32_STARTUPINFOA, hStdInput) == 80U,
 
 const win32_export_entry_t *win32_kernel32_extra_exports(size_t *out_count);
 void win32_kernel32_extra_reset(void);
+
+/* Resolve an already-registered export and bind a callable Win64 thunk for it.
+ * Implemented in win32_dispatch.c; used by GetProcAddress. */
+void *win32_resolve_import(
+    void       *ctx,
+    const char *dll_name,
+    const char *func_name,
+    uint64_t    ordinal,
+    int        *error
+);
 
 #endif /* HADEED_KERNEL32_EXTRA_H */

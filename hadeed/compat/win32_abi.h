@@ -168,10 +168,11 @@ typedef struct {
 
 typedef struct {
     uint8_t  reserved0[0x30];
-    uint64_t Self;                    /* offset 0x30 (GS:[0x30]) */
-    uint8_t  reserved1[0x28];
-    uint64_t ProcessEnvironmentBlock; /* offset 0x60 (GS:[0x60]) */
-    uint32_t LastErrorValue;          /* offset 0x68 (GS:[0x68]) */
+    uint64_t Self;                      /* offset 0x30 (GS:[0x30]) */
+    uint8_t  reserved1[0x20];           /* offsets 0x38..0x57 */
+    uint64_t ThreadLocalStoragePointer; /* offset 0x58 (GS:[0x58]) */
+    uint64_t ProcessEnvironmentBlock;   /* offset 0x60 (GS:[0x60]) */
+    uint32_t LastErrorValue;            /* offset 0x68 (GS:[0x68]) */
     uint32_t reserved2;
 } WIN32_TEB;
 
@@ -189,6 +190,7 @@ _Static_assert(offsetof(WIN32_PAINTSTRUCT, rcPaint) == 12U, "WIN32_PAINTSTRUCT.r
 _Static_assert(offsetof(WIN32_PEB, ImageBaseAddress) == 0x10U, "WIN32_PEB.ImageBaseAddress offset");
 _Static_assert(offsetof(WIN32_PEB, ProcessHeap) == 0x30U, "WIN32_PEB.ProcessHeap offset");
 _Static_assert(offsetof(WIN32_TEB, Self) == 0x30U, "WIN32_TEB.Self offset");
+_Static_assert(offsetof(WIN32_TEB, ThreadLocalStoragePointer) == 0x58U, "WIN32_TEB.ThreadLocalStoragePointer offset");
 _Static_assert(offsetof(WIN32_TEB, ProcessEnvironmentBlock) == 0x60U, "WIN32_TEB.PEB offset");
 _Static_assert(offsetof(WIN32_TEB, LastErrorValue) == 0x68U, "WIN32_TEB.LastErrorValue offset");
 
@@ -215,5 +217,30 @@ void *win32_get_unresolved_ptr(uint32_t slot);
 /* C dispatch entry points called from win32_trampoline.asm */
 uint64_t win32_dispatch_invoke(uint32_t slot, const uint64_t *args);
 void     win32_unresolved_trap(uint32_t slot);
+
+
+/* Memory query & file type constants */
+#define WIN32_MEM_PRIVATE 0x00020000U
+#define WIN32_MEM_IMAGE   0x01000000U
+
+#define WIN32_FILE_TYPE_UNKNOWN 0x0000U
+#define WIN32_FILE_TYPE_DISK    0x0001U
+#define WIN32_FILE_TYPE_CHAR    0x0002U
+
+typedef struct {
+    uint64_t BaseAddress;       /* offset 0x00 */
+    uint64_t AllocationBase;    /* offset 0x08 */
+    uint32_t AllocationProtect; /* offset 0x10 */
+    uint16_t PartitionId;       /* offset 0x14 */
+    uint16_t pad0;              /* offset 0x16 */
+    uint64_t RegionSize;        /* offset 0x18 */
+    uint32_t State;             /* offset 0x20 */
+    uint32_t Protect;           /* offset 0x24 */
+    uint32_t Type;              /* offset 0x28 */
+    uint32_t pad1;              /* offset 0x2C */
+} WIN32_MEMORY_BASIC_INFORMATION;
+
+_Static_assert(sizeof(WIN32_MEMORY_BASIC_INFORMATION) == 48U,
+               "WIN32_MEMORY_BASIC_INFORMATION x64 size");
 
 #endif /* HADEED_WIN32_ABI_H */

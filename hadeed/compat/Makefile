@@ -37,7 +37,7 @@ SHEEN_SRCS  := $(patsubst $(SHEEN_DIR)/Source/%,%,$(filter-out $(SHEEN_DIR)/Sour
 SHEEN_HOST_OBJS := $(addprefix $(BUILD)/sheenbidi-host/,$(SHEEN_SRCS:.c=.o))
 SHEEN_FREE_OBJS := $(addprefix $(BUILD)/sheenbidi-free/,$(SHEEN_SRCS:.c=.o))
 
-WIN32_SRCS := win32_dispatch.c kernel32_stubs.c kernel32_extra.c user32_gdi_bridge.c
+WIN32_SRCS := win32_dispatch.c kernel32_stubs.c kernel32_extra.c user32_gdi_bridge.c msvcrt_stubs.c
 WIN32_HDRS := win32_abi.h win32_dispatch.h win32_internal.h kernel32_extra.h
 WIN32_WRAP_LDFLAGS := -Wl,--wrap=win32_kernel32_exports -Wl,--wrap=win32_kernel32_reset
 
@@ -150,10 +150,10 @@ $(BUILD)/win32_e2e_test: win32_e2e_test.c $(WIN32_SRCS) $(WIN32_HDRS) mem_pool.c
 	    $(BUILD)/text_host.o $(BUILD)/media_host.o $(SHEEN_HOST_OBJS) $(WIN32_WRAP_LDFLAGS) -o $@
 
 $(BUILD)/kernel32_extra_test: kernel32_extra_test.c kernel32_extra.c kernel32_stubs.c win32_dispatch.c \
-                              user32_gdi_bridge.c mem_pool.c pe_loader.c $(HDRS) $(WIN32_HDRS) \
+                              user32_gdi_bridge.c msvcrt_stubs.c mem_pool.c pe_loader.c $(HDRS) $(WIN32_HDRS) \
                               $(BUILD)/scrub_avx512.o $(BUILD)/win32_trampoline.o Makefile | $(BUILD)
 	$(CC) $(HOST_CFLAGS) -I. kernel32_extra_test.c win32_dispatch.c kernel32_stubs.c kernel32_extra.c \
-	    user32_gdi_bridge.c mem_pool.c pe_loader.c $(BUILD)/scrub_avx512.o $(BUILD)/win32_trampoline.o \
+	    user32_gdi_bridge.c msvcrt_stubs.c mem_pool.c pe_loader.c $(BUILD)/scrub_avx512.o $(BUILD)/win32_trampoline.o \
 	    $(WIN32_WRAP_LDFLAGS) -o $@
 
 $(BUILD)/sheenbidi-host-san/%.o: $(SHEEN_DIR)/Source/%.c $(SHEEN_FILES)
@@ -197,6 +197,9 @@ $(BUILD)/free_kernel32_extra.o: kernel32_extra.c $(WIN32_HDRS) $(HDRS) | $(BUILD
 $(BUILD)/free_user32_gdi_bridge.o: user32_gdi_bridge.c $(WIN32_HDRS) $(HDRS) | $(BUILD)
 	$(CC) $(FREE_CFLAGS) -I. -c $< -o $@
 
+$(BUILD)/free_msvcrt_stubs.o: msvcrt_stubs.c $(WIN32_HDRS) $(HDRS) | $(BUILD)
+	$(CC) $(FREE_CFLAGS) -I. -c $< -o $@
+
 $(BUILD)/free_win32_e2e_test.o: win32_e2e_test.c $(WIN32_HDRS) $(HDRS) $(BUILD)/atlas.h | $(BUILD)
 	$(CC) $(FREE_CFLAGS) -I. -I$(BUILD) -I$(TEXT_DIR) -I../desktop -c $< -o $@
 
@@ -209,6 +212,7 @@ $(BUILD)/win32_elf_entry.o: win32_elf_entry.asm $(BUILD)/test_cli.exe $(BUILD)/t
 WIN32_FREE_OBJS := $(BUILD)/free_mem_pool.o $(BUILD)/free_pe_loader.o \
                    $(BUILD)/free_win32_dispatch.o $(BUILD)/free_kernel32_stubs.o \
                    $(BUILD)/free_kernel32_extra.o $(BUILD)/free_user32_gdi_bridge.o \
+                   $(BUILD)/free_msvcrt_stubs.o \
                    $(BUILD)/free_win32_e2e_test.o $(BUILD)/free_win32_elf_main.o \
                    $(BUILD)/free_text.o $(BUILD)/free_media.o $(BUILD)/sheenbidi_free.o \
                    $(BUILD)/scrub_avx512.o $(BUILD)/win32_trampoline.o

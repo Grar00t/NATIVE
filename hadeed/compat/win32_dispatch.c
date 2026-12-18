@@ -128,7 +128,7 @@ static const win32_export_entry_t *lookup_in_table(
     uint64_t                    ordinal
 ) {
     for (size_t i = 0U; i < count; ++i) {
-        if (!w32_strieq(tbl[i].dll_name, dll_name)) {
+        if (dll_name != NULL && !w32_strieq(tbl[i].dll_name, dll_name)) {
             continue;
         }
         if (func_name != NULL) {
@@ -164,7 +164,47 @@ static const win32_export_entry_t *win32_lookup_export(
     }
 
     tbl = win32_gdi32_exports(&n);
+    hit = lookup_in_table(tbl, n, dll_name, func_name, ordinal);
+    if (hit != NULL) {
+        return hit;
+    }
+
+    tbl = win32_msvcrt_exports(&n);
     return lookup_in_table(tbl, n, dll_name, func_name, ordinal);
+}
+
+static void *win32_bind_resolved_export(
+    const char                 *dll_name,
+    const char                 *func_name,
+    uint64_t                    ordinal,
+    const win32_export_entry_t *exp,
+    int                        *error
+) {
+    if (error == NULL) {
+        return NULL;
+    }
+    if (g_slot_count >= WIN32_MAX_IMPORT_SLOTS || g_diag_count >= WIN32_MAX_IMPORT_DIAG) {
+        *error = 1;
+        return NULL;
+    }
+    const uint32_t slot = g_slot_count++;
+    const uint32_t d_idx = g_diag_count++;
+    win32_import_diag_t *d = &g_diags[d_idx];
+    w32_strlcpy(d->dll_name, dll_name, sizeof(d->dll_name));
+    if (func_name != NULL) {
+        w32_strlcpy(d->func_name, func_name, sizeof(d->func_name));
+        d->is_ordinal = 0U;
+    } else {
+        d->func_name[0] = '\0';
+        d->is_ordinal = 1U;
+    }
+    d->ordinal = ordinal;
+    d->slot = slot;
+    d->resolved = 1U;
+    g_slots[slot].entry = exp;
+    g_slots[slot].diag_index = d_idx;
+    *error = 0;
+    return win32_get_thunk_ptr(slot);
 }
 
 int win32_runtime_init(
@@ -225,6 +265,7 @@ int win32_runtime_init(
     g_active_rt = rt;
     win32_kernel32_reset(rt);
     win32_user32_gdi_reset(rt);
+    win32_msvcrt_reset(rt);
     return ERR_OK;
 }
 
@@ -246,30 +287,19 @@ void *win32_import_resolver(
         return NULL;
     }
 
+    if (dll_name != NULL && func_name != NULL) {
+        void *data_ptr = win32_msvcrt_lookup_data(dll_name, func_name);
+        if (data_ptr != NULL) {
+            if (error != NULL) {
+                *error = 0;
+            }
+            return data_ptr;
+        }
+    }
+
     const win32_export_entry_t *exp = win32_lookup_export(dll_name, func_name, ordinal);
     if (exp != NULL) {
-        if (g_slot_count >= WIN32_MAX_IMPORT_SLOTS || g_diag_count >= WIN32_MAX_IMPORT_DIAG) {
-            *error = 1;
-            return NULL;
-        }
-        const uint32_t slot = g_slot_count++;
-        const uint32_t d_idx = g_diag_count++;
-        win32_import_diag_t *d = &g_diags[d_idx];
-        w32_strlcpy(d->dll_name, dll_name, sizeof(d->dll_name));
-        if (func_name != NULL) {
-            w32_strlcpy(d->func_name, func_name, sizeof(d->func_name));
-            d->is_ordinal = 0U;
-        } else {
-            d->func_name[0] = '\0';
-            d->is_ordinal = 1U;
-        }
-        d->ordinal = ordinal;
-        d->slot = slot;
-        d->resolved = 1U;
-        g_slots[slot].entry = exp;
-        g_slots[slot].diag_index = d_idx;
-        *error = 0;
-        return win32_get_thunk_ptr(slot);
+        return win32_bind_resolved_export(dll_name, func_name, ordinal, exp, error);
     }
 
     if (rt->strict_imports) {
@@ -300,6 +330,60 @@ void *win32_import_resolver(
 
     *error = 0;
     return win32_get_unresolved_ptr(uslot);
+}
+
+void *win32_resolve_import(
+    void       *ctx,
+    const char *dll_name,
+    const char *func_name,
+    uint64_t    ordinal,
+    int        *error
+) {
+    win32_runtime_t *rt = (win32_runtime_t *)ctx;
+    const win32_export_entry_t *exp;
+
+    if (error == NULL) {
+        return NULL;
+    }
+    if (rt == NULL) {
+        *error = 1;
+        return NULL;
+    }
+    g_active_rt = rt;
+
+    /* Reuse the thunk if this DLL/export was already bound (imported earlier). */
+    if (dll_name != NULL) {
+        for (uint32_t i = 0U; i < g_diag_count; ++i) {
+            const win32_import_diag_t *d = &g_diags[i];
+            if (d->resolved == 0U || !w32_strieq(d->dll_name, dll_name)) {
+                continue;
+            }
+            if (func_name != NULL) {
+                if (d->is_ordinal != 0U || !w32_streq(d->func_name, func_name)) {
+                    continue;
+                }
+            } else if (d->is_ordinal == 0U || d->ordinal != ordinal) {
+                continue;
+            }
+            *error = 0;
+            return win32_get_thunk_ptr(d->slot);
+        }
+    }
+
+    if (dll_name != NULL && func_name != NULL) {
+        void *data_ptr = win32_msvcrt_lookup_data(dll_name, func_name);
+        if (data_ptr != NULL) {
+            *error = 0;
+            return data_ptr;
+        }
+    }
+
+    exp = win32_lookup_export(dll_name, func_name, ordinal);
+    if (exp == NULL) {
+        *error = 1;
+        return NULL;
+    }
+    return win32_bind_resolved_export(dll_name, func_name, ordinal, exp, error);
 }
 
 static void win32_annotate_iat_rvas(const pe_loaded_image_t *img) {
