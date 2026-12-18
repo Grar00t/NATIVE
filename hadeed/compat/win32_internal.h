@@ -117,4 +117,17 @@ static inline void w32_log(const win32_runtime_t *rt, const char *s) {
     }
 }
 
+/* Internal kernel32 handle introspection (kernel32_stubs.c). */
+uint32_t win32_kernel32_handle_file_type(win32_handle_t h);
+
+/* Resolve an already-registered export and bind a callable Win64 thunk for it.
+ * Implemented in win32_dispatch.c; used by GetProcAddress. */
+void *win32_resolve_import(
+    void       *ctx,
+    const char *dll_name,
+    const char *func_name,
+    uint64_t    ordinal,
+    int        *error
+);
+
 #endif /* HADEED_WIN32_INTERNAL_H */

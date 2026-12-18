@@ -14,7 +14,7 @@ STAGE1_BYTES := 4096
 KERNEL_LBA := 9
 IMAGE_SECTORS := 2880
 
-CFLAGS := -std=c11 -Os -Wall -Wextra -Wpedantic -Werror \
+CFLAGS := -std=c11 -Os -ffunction-sections -fdata-sections -Wall -Wextra -Wpedantic -Werror \
           -ffreestanding -nostdlib -fno-builtin -fno-stack-protector \
           -fno-pic -fno-pie -mno-red-zone -m64 -mgeneral-regs-only \
           -fno-tree-loop-distribute-patterns -fno-asynchronous-unwind-tables \
@@ -25,7 +25,7 @@ C_SOURCES := kernel/idt.c kernel/pic.c kernel/pit.c kernel/memory.c \
              desktop/document.c desktop/media.c desktop/main.c desktop/input.c
 ASM_SOURCES := kernel/entry.asm kernel/isr.asm desktop/ps2_irq.asm
 COMPAT_C_SOURCES := compat/mem_pool.c compat/pe_loader.c compat/test_pe_loader.c \
-                    compat/win32_dispatch.c compat/kernel32_stubs.c compat/user32_gdi_bridge.c
+                    compat/win32_dispatch.c compat/kernel32_stubs.c compat/user32_gdi_bridge.c compat/msvcrt_stubs.c
 COMPAT_OBJS := $(addprefix $(BUILD)/,$(COMPAT_C_SOURCES:.c=.o)) \
                $(BUILD)/compat/scrub_avx512.o $(BUILD)/compat/win32_trampoline.o
 OBJECTS := $(addprefix $(BUILD)/,$(C_SOURCES:.c=.o) $(ASM_SOURCES:.asm=.o)) $(COMPAT_OBJS)
@@ -74,7 +74,7 @@ $(BUILD)/compat/win32_trampoline.o: compat/win32_trampoline.asm
 $(BUILD)/desktop/input.o: desktop/input.h
 
 $(BUILD)/kernel.elf: $(OBJECTS) $(TEXT_OBJS) desktop/linker.ld
-	$(LD) -m elf_x86_64 -nostdlib --build-id=none -z noexecstack \
+	$(LD) -m elf_x86_64 -nostdlib --build-id=none -z noexecstack --gc-sections \
 	    -T desktop/linker.ld -o $@ $(OBJECTS) $(TEXT_OBJS)
 	@undefined=$$(nm -u $@); test -z "$$undefined" || \
 	    { echo "undefined kernel symbols: $$undefined" >&2; exit 1; }
