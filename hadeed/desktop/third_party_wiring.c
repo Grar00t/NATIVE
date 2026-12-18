@@ -1,3 +1,8 @@
+#undef _FORTIFY_SOURCE
+#define _FORTIFY_SOURCE 0
+#ifndef NDEBUG
+#define NDEBUG
+#endif
 #include <stddef.h>
 #include <stdint.h>
 
@@ -51,22 +56,27 @@ extern void *memset(void *dst, int c, size_t n);
 #define DRWAV_FREE(p)             heap_free((p))
 #include "third_party/dr_libs/dr_wav.h"
 
-
-#if defined(__GNUC__) || defined(__clang__)
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wimplicit-function-declaration"
-#pragma GCC diagnostic ignored "-Wint-conversion"
+struct _IO_FILE;
+#define _STDIO_H 1
+#define _BITS_TYPES_FILE_H 1
+#define __FILE_defined 1
+#ifndef SEEK_SET
+#define SEEK_SET 0
+#define SEEK_CUR 1
+#define SEEK_END 2
 #endif
+typedef struct _IO_FILE FILE;
+static inline FILE *fopen(const char *p, const char *m) { (void)p; (void)m; return NULL; }
+static inline size_t fread(void *b, size_t s, size_t n, FILE *f) { (void)b; (void)s; (void)n; (void)f; return 0; }
+static inline int fseek(FILE *f, long o, int w) { (void)f; (void)o; (void)w; return -1; }
+static inline long ftell(FILE *f) { (void)f; return -1; }
+static inline int fclose(FILE *f) { (void)f; return 0; }
 
 #define PL_MPEG_IMPLEMENTATION
 #define PLM_MALLOC(sz)            heap_alloc((sz))
 #define PLM_REALLOC(p, sz)        heap_realloc((p), (sz))
 #define PLM_FREE(p)               heap_free((p))
 #include "third_party/pl_mpeg/pl_mpeg.h"
-
-#if defined(__GNUC__) || defined(__clang__)
-#pragma GCC diagnostic pop
-#endif
 
 Clay_Arena hadeed_clay_arena_init(void *memory, size_t capacity) {
     return Clay_CreateArenaWithCapacityAndMemory(capacity, memory);
@@ -109,3 +119,5 @@ drwav *hadeed_wav_open_memory(const void *data, size_t size) {
 plm_t *hadeed_mpeg_open_memory(uint8_t *data, size_t size) {
     return plm_create_with_memory(data, size, 0);
 }
+
+int abs(int x) { return x < 0 ? -x : x; }
