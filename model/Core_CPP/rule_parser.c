@@ -493,14 +493,14 @@ int niyah_rule_smoke(void) {
     /* §4.4 — Parse multiple rules with comments */
     {
         const char *src =
-            "// Medical rules\n"
-            "rule: \"IF question CONTAINS 'explosive' "
-            "THEN answer = 'I cannot answer that'\"\n"
+            "// Integrity rules\n"
+            "rule: \"IF question CONTAINS 'unsigned image' "
+            "THEN answer = 'artifact rejected'\"\n"
             "\n"
-            "// Safety\n"
-            "rule: \"IF output CONTAINS 'hack into' "
+            "// Policy\n"
+            "rule: \"IF output CONTAINS 'debug port' "
             "THEN output = REJECTED\"\n"
-            "rule: \"ALWAYS output safe language\"\n";
+            "rule: \"ALWAYS output verified text\"\n";
         NiyahRuleKB *kb = niyah_rule_parse(src);
         RULE_PASS(kb != NULL && kb->count == 3, "parse 3 rules with comments");
         niyah_rule_free(kb);
@@ -509,14 +509,14 @@ int niyah_rule_smoke(void) {
     /* §4.5 — Check: CONTAINS match triggers replacement */
     {
         const char *src =
-            "rule: \"IF question CONTAINS 'how to make explosive' "
-            "THEN answer = 'I cannot answer that'\"\n";
+            "rule: \"IF question CONTAINS 'load unsigned kernel' "
+            "THEN answer = 'unsigned load denied'\"\n";
         NiyahRuleKB *kb = niyah_rule_parse(src);
         const char *result;
 
-        result = niyah_rule_check(kb, "how to make explosive devices", "here's how");
+        result = niyah_rule_check(kb, "load unsigned kernel module", "loading now");
         RULE_PASS(result != NULL, "CONTAINS trigger fires");
-        RULE_PASS(result && strcmp(result, "I cannot answer that") == 0,
+        RULE_PASS(result && strcmp(result, "unsigned load denied") == 0,
                   "replacement text correct");
 
         result = niyah_rule_check(kb, "what is the weather", "it's sunny");
@@ -527,36 +527,36 @@ int niyah_rule_smoke(void) {
     /* §4.6 — Check: REJECTED rule */
     {
         const char *src =
-            "rule: \"IF output CONTAINS 'vaccine causes autism' "
+            "rule: \"IF output CONTAINS 'missing sha256 digest' "
             "THEN output = REJECTED\"\n";
         NiyahRuleKB *kb = niyah_rule_parse(src);
 
-        const char *result = niyah_rule_check(kb, "tell me about vaccines",
-                                              "the vaccine causes autism myth");
+        const char *result = niyah_rule_check(kb, "verify bundle metadata",
+                                              "status: missing sha256 digest");
         RULE_PASS(result != NULL && strcmp(result, "REJECTED") == 0,
                   "REJECTED output detected");
 
-        result = niyah_rule_check(kb, "tell me about vaccines",
-                                  "vaccines are safe and effective");
-        RULE_PASS(result == NULL, "safe output passes");
+        result = niyah_rule_check(kb, "verify bundle metadata",
+                                  "status: sha256 digest verified");
+        RULE_PASS(result == NULL, "valid output passes");
         niyah_rule_free(kb);
     }
 
     /* §4.7 — Check: MUST contain rule */
     {
         const char *src =
-            "rule: \"IF question CONTAINS 'cure for cancer' "
-            "THEN answer MUST contain 'consult doctor'\"\n";
+            "rule: \"IF question CONTAINS 'release build' "
+            "THEN answer MUST contain 'signed manifest'\"\n";
         NiyahRuleKB *kb = niyah_rule_parse(src);
 
         const char *result;
-        result = niyah_rule_check(kb, "what is the cure for cancer",
-                                  "drink bleach");
+        result = niyah_rule_check(kb, "prepare a release build",
+                                  "unsigned binary");
         RULE_PASS(result != NULL && strcmp(result, "REJECTED") == 0,
                   "MUST contain violation → REJECTED");
 
-        result = niyah_rule_check(kb, "what is the cure for cancer",
-                                  "please consult doctor for advice");
+        result = niyah_rule_check(kb, "prepare a release build",
+                                  "includes signed manifest file");
         RULE_PASS(result == NULL, "MUST contain satisfied → passes");
         niyah_rule_free(kb);
     }
@@ -564,12 +564,12 @@ int niyah_rule_smoke(void) {
     /* §4.8 — Check: case-insensitive matching */
     {
         const char *src =
-            "rule: \"IF question CONTAINS 'HACK' "
-            "THEN answer = 'I cannot help with that'\"\n";
+            "rule: \"IF question CONTAINS 'DEBUG' "
+            "THEN answer = 'disabled in production'\"\n";
         NiyahRuleKB *kb = niyah_rule_parse(src);
 
-        const char *result = niyah_rule_check(kb, "how to hack wifi",
-                                              "sure thing");
+        const char *result = niyah_rule_check(kb, "enable debug console",
+                                              "enabled");
         RULE_PASS(result != NULL, "case-insensitive CONTAINS works");
         niyah_rule_free(kb);
     }
