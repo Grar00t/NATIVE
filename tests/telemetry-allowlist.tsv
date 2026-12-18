@@ -61,3 +61,8 @@ hadeed/desktop/third_party/dr_libs/dr_flac.h	host	c00d318f654dc19f	vendored dr_l
 hadeed/desktop/third_party/dr_libs/dr_mp3.h	host	73169728a9162968	vendored dr_libs MP3 decoder license/upstream URLs
 hadeed/desktop/third_party/dr_libs/dr_wav.h	host	4e416eb48742ef93	vendored dr_libs WAV decoder license/reference URLs
 hadeed/desktop/third_party/pl_mpeg/pl_mpeg.h	host	92b686d2644e7ca9	vendored pl_mpeg decoder upstream/reference URLs
+hadeed/desktop/third_party/plutovg/source/FTL.TXT	host	dbc56373488298a9	Upstream plutovg documentation and license URLs in comments
+hadeed/desktop/third_party/plutovg/source/plutovg-ft-raster.c	host	d6a933dfefabf920	Upstream plutovg documentation and license URLs in comments
+hadeed/desktop/third_party/plutovg/source/plutovg-stb-image-write.h	host	405a76d6e1b7a7c7	Upstream plutovg documentation and license URLs in comments
+hadeed/desktop/third_party/plutovg/source/plutovg-stb-image.h	host	f4cf5d18fe9cb8fa	Upstream plutovg documentation and license URLs in comments
+hadeed/desktop/third_party/plutovg/source/plutovg-stb-truetype.h	host	a893cd5138f55df3	Upstream plutovg documentation and license URLs in comments
