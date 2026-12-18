@@ -22,7 +22,7 @@ CFLAGS := -std=c11 -Os -ffunction-sections -fdata-sections -Wall -Wextra -Wpedan
 
 C_SOURCES := kernel/idt.c kernel/pic.c kernel/pit.c kernel/memory.c \
              kernel/heap.c kernel/ata.c kernel/fat32.c \
-             desktop/document.c desktop/media.c desktop/main.c desktop/input.c desktop/third_party_wiring.c
+             desktop/document.c desktop/media.c desktop/main.c desktop/input.c desktop/third_party_wiring.c desktop/plutovg_stubs.c
 ASM_SOURCES := kernel/entry.asm kernel/isr.asm desktop/ps2_irq.asm
 COMPAT_C_SOURCES := compat/mem_pool.c compat/pe_loader.c compat/test_pe_loader.c \
                     compat/win32_dispatch.c compat/kernel32_stubs.c compat/user32_gdi_bridge.c compat/msvcrt_stubs.c
@@ -42,6 +42,8 @@ $(BUILD)/%.o: %.asm
 
 include desktop/text/text.mk
 
+PLUTOVG_SRCS := $(wildcard desktop/third_party/plutovg/source/*.c)
+PLUTOVG_OBJS := $(patsubst desktop/%.c,$(BUILD)/desktop/%.o,$(PLUTOVG_SRCS))
 TEXT_OBJS := $(BUILD)/desktop/text/text.o $(TEXT_GEN)/sheenbidi.o
 
 $(BUILD)/desktop/main.o: CFLAGS += -Idesktop/text -I$(TEXT_GEN) -Icompat
@@ -73,9 +75,9 @@ $(BUILD)/compat/win32_trampoline.o: compat/win32_trampoline.asm
 
 $(BUILD)/desktop/input.o: desktop/input.h
 
-$(BUILD)/kernel.elf: $(OBJECTS) $(TEXT_OBJS) desktop/linker.ld
+$(BUILD)/kernel.elf: $(OBJECTS) $(TEXT_OBJS) $(PLUTOVG_OBJS) desktop/linker.ld
 	$(LD) -m elf_x86_64 -nostdlib --build-id=none -z noexecstack --gc-sections \
-	    -T desktop/linker.ld -o $@ $(OBJECTS) $(TEXT_OBJS)
+	    -T desktop/linker.ld -o $@ $(OBJECTS) $(TEXT_OBJS) $(PLUTOVG_OBJS)
 	@undefined=$$(nm -u $@); test -z "$$undefined" || \
 	    { echo "undefined kernel symbols: $$undefined" >&2; exit 1; }
 
@@ -195,4 +197,13 @@ run: $(IMAGE)
 .PHONY: all check run rtc-test app-test
 
 
-$(BUILD)/desktop/third_party_wiring.o: CFLAGS += -Wno-pedantic -Wno-unused-parameter -Wno-unused-variable -Wno-missing-field-initializers -Wno-sign-compare -Wno-implicit-function-declaration -Wno-int-conversion -msse2
+$(BUILD)/desktop/third_party_wiring.o: CFLAGS += -Wno-pedantic -Wno-unused-parameter -Wno-unused-variable -Wno-missing-field-initializers -Wno-sign-compare -Wno-unused-function -Wno-implicit-function-declaration -Wno-int-conversion -msse2
+
+$(BUILD)/desktop/third_party/plutovg/source/%.o: desktop/third_party/plutovg/source/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -DNDEBUG -DPLUTOVG_DISABLE_FONT_FACE_CACHE_LOAD -DPLUTOVG_DISABLE_IMAGE_WRITE -Wno-pedantic -Wno-unused-parameter -Wno-unused-variable -Wno-missing-field-initializers -Wno-sign-compare -Wno-unused-function -Wno-unused-but-set-variable -msse2 -Idesktop/third_party/plutovg/include -Idesktop/third_party/plutovg/source -c $< -o $@
+
+$(BUILD)/desktop/plutovg_stubs.o: CFLAGS += -msse2 -Wno-unused-parameter
+
+# HADEED_PLUTOVG_FLAGS
+$(BUILD)/desktop/third_party/plutovg/source/plutovg-font.o: CFLAGS += -Wno-unused-function
