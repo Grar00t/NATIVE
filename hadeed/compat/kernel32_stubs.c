@@ -60,6 +60,24 @@ static k32_handle_entry_t *resolve_handle(win32_handle_t h) {
     return &g_handles[idx];
 }
 
+uint32_t win32_kernel32_handle_file_type(win32_handle_t h) {
+    const k32_handle_entry_t *ent = resolve_handle(h);
+
+    if (ent == NULL) {
+        return WIN32_FILE_TYPE_UNKNOWN;
+    }
+    switch (ent->kind) {
+        case HND_CONSOLE_IN:
+        case HND_CONSOLE_OUT:
+        case HND_CONSOLE_ERR:
+            return WIN32_FILE_TYPE_CHAR;
+        case HND_FILE_RO:
+            return WIN32_FILE_TYPE_DISK;
+        default:
+            return WIN32_FILE_TYPE_UNKNOWN;
+    }
+}
+
 void win32_kernel32_reset(win32_runtime_t *rt) {
     (void)rt;
     memset(g_handles, 0, sizeof(g_handles));

@@ -11,7 +11,7 @@ kernel_entry:
     xorq %rbp, %rbp
     cld
     leaq __bss_start(%rip), %rdi
-    leaq __kernel_reserved_end(%rip), %rcx
+    leaq __bss_end(%rip), %rcx
     subq %rdi, %rcx
     xorl %eax, %eax
     rep stosb

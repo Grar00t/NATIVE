@@ -102,13 +102,16 @@ uint32_t win32_dispatch_unresolved_count(void);
 const win32_import_diag_t *win32_dispatch_get_diag(uint32_t index);
 void win32_dispatch_dump_unresolved(void);
 
-/* Subsystem registration tables (defined in kernel32_stubs.c and user32_gdi_bridge.c). */
+/* Subsystem registration tables (kernel32_stubs.c, user32_gdi_bridge.c, msvcrt_stubs.c). */
 const win32_export_entry_t *win32_kernel32_exports(size_t *out_count);
 const win32_export_entry_t *win32_user32_exports(size_t *out_count);
 const win32_export_entry_t *win32_gdi32_exports(size_t *out_count);
+const win32_export_entry_t *win32_msvcrt_exports(size_t *out_count);
+void *win32_msvcrt_lookup_data(const char *dll_name, const char *func_name);
 
 void win32_kernel32_reset(win32_runtime_t *rt);
 void win32_user32_gdi_reset(win32_runtime_t *rt);
+void win32_msvcrt_reset(win32_runtime_t *rt);
 
 void win32_set_last_error(win32_runtime_t *rt, uint32_t err);
 uint32_t win32_get_last_error(const win32_runtime_t *rt);

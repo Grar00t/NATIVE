@@ -1,0 +1,564 @@
+/* Copyright (c) 2026 Suliman Alshammari. MIT; see ../LICENSE. */
+#include <stdio.h>
+#include <string.h>
+
+#include "win32_internal.h"
+#include "kernel32_extra.h"
+
+#define EXTRA_POOL_BYTES (1024U * 1024U)
+#define CHECK(cond, code) do { if (!(cond)) { \
+    fprintf(stderr, "KERNEL32_EXTRA_TEST=FAIL line=%d code=%d\n", __LINE__, (code)); \
+    return (code); \
+} } while (0)
+
+static uint8_t g_pool_mem[EXTRA_POOL_BYTES] __attribute__((aligned(4096)));
+static char g_console_capture[256];
+static size_t g_console_capture_len;
+static int g_console_capture_stderr;
+
+static win32_api_fn_t find_api(const win32_export_entry_t *tbl, size_t count, const char *name)
+{
+    for (size_t i = 0U; i < count; ++i) {
+        if (w32_streq(tbl[i].proc_name, name)) {
+            return tbl[i].fn;
+        }
+    }
+    return NULL;
+}
+
+static int wide_equals_ascii(const uint16_t *w, const char *s)
+{
+    size_t i = 0U;
+    for (;;) {
+        if (w[i] != (uint16_t)(uint8_t)s[i]) {
+            return 0;
+        }
+        if (s[i] == '\0') {
+            return 1;
+        }
+        ++i;
+    }
+}
+
+static size_t widen_ascii(const char *s, uint16_t *out, size_t cap)
+{
+    size_t i = 0U;
+
+    if (out == NULL || cap == 0U) {
+        return 0U;
+    }
+    if (s != NULL) {
+        while (s[i] != '\0' && (i + 1U) < cap) {
+            out[i] = (uint16_t)(uint8_t)s[i];
+            ++i;
+        }
+    }
+    out[i] = 0U;
+    return i;
+}
+
+static void test_console_write(void *ctx, int is_stderr, const char *data, size_t len)
+{
+    (void)ctx;
+    if (len >= sizeof(g_console_capture)) {
+        len = sizeof(g_console_capture) - 1U;
+    }
+    if (len > 0U) {
+        memcpy(g_console_capture, data, len);
+    }
+    g_console_capture[len] = '\0';
+    g_console_capture_len = len;
+    g_console_capture_stderr = is_stderr;
+}
+
+static uint32_t test_file_read(void *ctx, const char *path, uint8_t *buf, size_t cap, size_t *out_size)
+{
+    static const uint8_t payload[] = { 'P', 'E', '6', '4' };
+    (void)ctx;
+
+    if (path == NULL || strcmp(path, "fixture.bin") != 0) {
+        return WIN32_ERROR_FILE_NOT_FOUND;
+    }
+    if (cap < sizeof(payload)) {
+        return WIN32_ERROR_ACCESS_DENIED;
+    }
+    memcpy(buf, payload, sizeof(payload));
+    if (out_size != NULL) {
+        *out_size = sizeof(payload);
+    }
+    return WIN32_ERROR_SUCCESS;
+}
+
+static win32_platform_hooks_t g_test_hooks = {
+    .console_write = test_console_write,
+    .file_read = test_file_read
+};
+
+int main(void)
+{
+    static const char *const required[] = {
+        "GetCurrentProcessId", "GetCurrentThreadId", "GetCurrentProcess", "GetCurrentThread",
+        "GetProcessId", "GetThreadId", "GetSystemInfo", "GetNativeSystemInfo", "GetVersionExA",
+        "GetModuleFileNameA", "GetModuleFileNameW", "GetCommandLineW", "GetStartupInfoA",
+        "GetStartupInfoW", "GetTickCount", "GetTickCount64", "GetSystemTimeAsFileTime",
+        "QueryPerformanceCounter", "QueryPerformanceFrequency", "GetACP", "GetOEMCP",
+        "GetConsoleCP", "GetConsoleOutputCP", "IsDebuggerPresent", "GlobalAlloc",
+        "GlobalReAlloc", "GlobalFree", "GlobalLock", "GlobalUnlock", "LocalAlloc",
+        "LocalReAlloc", "LocalFree", "LocalLock", "LocalUnlock", "InitializeCriticalSection",
+        "InitializeCriticalSectionAndSpinCount", "InitializeCriticalSectionEx",
+        "EnterCriticalSection", "LeaveCriticalSection", "DeleteCriticalSection",
+        "TryEnterCriticalSection", "SetCriticalSectionSpinCount", "EncodePointer",
+        "DecodePointer", "TlsAlloc", "TlsFree", "TlsGetValue", "TlsSetValue",
+        "LoadLibraryA", "LoadLibraryW", "FreeLibrary", "GetProcAddress",
+        "GetEnvironmentStringsW", "FreeEnvironmentStringsW", "GetEnvironmentVariableA",
+        "GetEnvironmentVariableW", "GetModuleHandleW", "GetFileType", "GetConsoleMode",
+        "SetConsoleMode", "WriteConsoleA", "WriteConsoleW"
+    };
+    mem_pool_t pool;
+    win32_runtime_t rt;
+    size_t count = 0U;
+
+    CHECK(mem_pool_init(&pool, g_pool_mem, sizeof(g_pool_mem)) == ERR_OK, 1);
+    CHECK(win32_runtime_init(&rt, &pool, &g_test_hooks, "extra.exe", "extra.exe arg", 1) == ERR_OK, 2);
+    rt.peb->ImageBaseAddress = 0x140000000ULL;
+
+    const win32_export_entry_t *tbl = win32_kernel32_exports(&count);
+    CHECK(tbl != NULL && count >= 16U + (sizeof(required) / sizeof(required[0])), 3);
+    for (size_t i = 0U; i < sizeof(required) / sizeof(required[0]); ++i) {
+        CHECK(find_api(tbl, count, required[i]) != NULL, 4);
+    }
+
+    const win32_api_fn_t fn_pid = find_api(tbl, count, "GetCurrentProcessId");
+    const win32_api_fn_t fn_tid = find_api(tbl, count, "GetCurrentThreadId");
+    const win32_api_fn_t fn_proc = find_api(tbl, count, "GetCurrentProcess");
+    const win32_api_fn_t fn_thread = find_api(tbl, count, "GetCurrentThread");
+    const win32_api_fn_t fn_get_pid = find_api(tbl, count, "GetProcessId");
+    const win32_api_fn_t fn_get_tid = find_api(tbl, count, "GetThreadId");
+    CHECK(fn_pid(NULL) == 4242ULL && fn_tid(NULL) == 4243ULL, 5);
+    CHECK(fn_proc(NULL) == ~(uint64_t)0ULL && fn_thread(NULL) == ~(uint64_t)1ULL, 6);
+    uint64_t h_args[1] = { ~(uint64_t)0ULL };
+    CHECK(fn_get_pid(h_args) == 4242ULL, 7);
+    h_args[0] = 0ULL;
+    CHECK(fn_get_pid(h_args) == 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_INVALID_HANDLE, 8);
+    h_args[0] = ~(uint64_t)1ULL;
+    CHECK(fn_get_tid(h_args) == 4243ULL, 9);
+
+    WIN32_SYSTEM_INFO si;
+    memset(&si, 0xA5, sizeof(si));
+    uint64_t si_args[1] = { (uint64_t)(uintptr_t)&si };
+    CHECK(find_api(tbl, count, "GetSystemInfo")(si_args) == 0ULL, 10);
+    CHECK(si.u.s.wProcessorArchitecture == WIN32_PROCESSOR_ARCHITECTURE_AMD64 &&
+          si.dwPageSize == 4096U && si.dwNumberOfProcessors == 1U &&
+          si.dwAllocationGranularity == 65536U, 11);
+    memset(&si, 0, sizeof(si));
+    CHECK(find_api(tbl, count, "GetNativeSystemInfo")(si_args) == 0ULL, 12);
+    CHECK(si.dwPageSize == 4096U, 13);
+
+    WIN32_OSVERSIONINFOA os;
+    memset(&os, 0, sizeof(os));
+    os.dwOSVersionInfoSize = (uint32_t)sizeof(os);
+    uint64_t os_args[1] = { (uint64_t)(uintptr_t)&os };
+    CHECK(find_api(tbl, count, "GetVersionExA")(os_args) == WIN32_TRUE, 14);
+    CHECK(os.dwMajorVersion == 10U && os.dwPlatformId == WIN32_VER_PLATFORM_WIN32_NT, 15);
+
+    char name_a[64];
+    uint64_t name_args[3] = { 0ULL, (uint64_t)(uintptr_t)name_a, (uint64_t)sizeof(name_a) };
+    CHECK(find_api(tbl, count, "GetModuleFileNameA")(name_args) == 9ULL, 16);
+    CHECK(strcmp(name_a, "extra.exe") == 0, 17);
+    name_args[2] = 4ULL;
+    CHECK(find_api(tbl, count, "GetModuleFileNameA")(name_args) == 4ULL, 18);
+    CHECK(win32_get_last_error(&rt) == WIN32_ERROR_INSUFFICIENT_BUFFER, 19);
+
+    uint16_t name_w[64];
+    uint64_t name_w_args[3] = { 0ULL, (uint64_t)(uintptr_t)name_w, 64ULL };
+    CHECK(find_api(tbl, count, "GetModuleFileNameW")(name_w_args) == 9ULL, 20);
+    CHECK(wide_equals_ascii(name_w, "extra.exe"), 21);
+
+    const uint16_t *cmdline_w = (const uint16_t *)(uintptr_t)
+        find_api(tbl, count, "GetCommandLineW")(NULL);
+    CHECK(cmdline_w != NULL && wide_equals_ascii(cmdline_w, "extra.exe arg"), 22);
+
+    WIN32_STARTUPINFOA startup;
+    memset(&startup, 0, sizeof(startup));
+    uint64_t startup_args[1] = { (uint64_t)(uintptr_t)&startup };
+    CHECK(find_api(tbl, count, "GetStartupInfoA")(startup_args) == 0ULL, 23);
+    CHECK(startup.cb == sizeof(startup) && startup.hStdOutput != 0ULL &&
+          startup.hStdInput != 0ULL && startup.hStdError != 0ULL, 24);
+    memset(&startup, 0, sizeof(startup));
+    CHECK(find_api(tbl, count, "GetStartupInfoW")(startup_args) == 0ULL, 25);
+    CHECK(startup.cb == sizeof(startup), 26);
+
+    const win32_api_fn_t fn_tick64 = find_api(tbl, count, "GetTickCount64");
+    const uint64_t tick0 = fn_tick64(NULL);
+    const uint64_t tick1 = fn_tick64(NULL);
+    CHECK(tick1 > tick0, 27);
+    CHECK(find_api(tbl, count, "GetTickCount")(NULL) <= 0xFFFFFFFFULL, 28);
+
+    WIN32_FILETIME ft;
+    memset(&ft, 0, sizeof(ft));
+    uint64_t ft_args[1] = { (uint64_t)(uintptr_t)&ft };
+    CHECK(find_api(tbl, count, "GetSystemTimeAsFileTime")(ft_args) == 0ULL, 29);
+    CHECK(ft.dwHighDateTime != 0U, 30);
+
+    uint64_t qpc0 = 0ULL, qpc1 = 0ULL, qpf = 0ULL;
+    uint64_t qpc_args[1] = { (uint64_t)(uintptr_t)&qpc0 };
+    CHECK(find_api(tbl, count, "QueryPerformanceCounter")(qpc_args) == WIN32_TRUE, 31);
+    qpc_args[0] = (uint64_t)(uintptr_t)&qpc1;
+    CHECK(find_api(tbl, count, "QueryPerformanceCounter")(qpc_args) == WIN32_TRUE, 32);
+    CHECK(qpc1 > qpc0, 33);
+    qpc_args[0] = (uint64_t)(uintptr_t)&qpf;
+    CHECK(find_api(tbl, count, "QueryPerformanceFrequency")(qpc_args) == WIN32_TRUE, 34);
+    CHECK(qpf == 10000000ULL, 35);
+
+    CHECK(find_api(tbl, count, "GetACP")(NULL) == 1252ULL, 36);
+    CHECK(find_api(tbl, count, "GetOEMCP")(NULL) == 437ULL, 37);
+    CHECK(find_api(tbl, count, "GetConsoleCP")(NULL) == 437ULL, 38);
+    CHECK(find_api(tbl, count, "GetConsoleOutputCP")(NULL) == 437ULL, 39);
+    CHECK(find_api(tbl, count, "IsDebuggerPresent")(NULL) == 0ULL, 40);
+
+    const win32_api_fn_t fn_galloc = find_api(tbl, count, "GlobalAlloc");
+    const win32_api_fn_t fn_glock = find_api(tbl, count, "GlobalLock");
+    const win32_api_fn_t fn_gunlock = find_api(tbl, count, "GlobalUnlock");
+    const win32_api_fn_t fn_grealloc = find_api(tbl, count, "GlobalReAlloc");
+    const win32_api_fn_t fn_gfree = find_api(tbl, count, "GlobalFree");
+    uint64_t ga_args[3] = { WIN32_GMEM_ZEROINIT, 64ULL, 0ULL };
+    uint8_t *ga = (uint8_t *)(uintptr_t)fn_galloc(ga_args);
+    CHECK(ga != NULL, 41);
+    for (size_t i = 0U; i < 64U; ++i) CHECK(ga[i] == 0U, 42);
+    uint64_t gp_args[1] = { (uint64_t)(uintptr_t)ga };
+    CHECK(fn_glock(gp_args) == (uint64_t)(uintptr_t)ga, 43);
+    CHECK(fn_gunlock(gp_args) == WIN32_TRUE, 44);
+    for (size_t i = 0U; i < 64U; ++i) ga[i] = (uint8_t)(i + 1U);
+    uint64_t gr_args[3] = { (uint64_t)(uintptr_t)ga, 128ULL, WIN32_GMEM_ZEROINIT };
+    uint8_t *gr = (uint8_t *)(uintptr_t)fn_grealloc(gr_args);
+    CHECK(gr != NULL, 45);
+    for (size_t i = 0U; i < 64U; ++i) CHECK(gr[i] == (uint8_t)(i + 1U), 46);
+    for (size_t i = 64U; i < 128U; ++i) CHECK(gr[i] == 0U, 47);
+    gp_args[0] = (uint64_t)(uintptr_t)gr;
+    CHECK(fn_gfree(gp_args) == 0ULL, 48);
+
+    const win32_api_fn_t fn_lalloc = find_api(tbl, count, "LocalAlloc");
+    const win32_api_fn_t fn_lfree = find_api(tbl, count, "LocalFree");
+    uint64_t la_args[3] = { WIN32_LMEM_ZEROINIT, 32ULL, 0ULL };
+    uint8_t *la = (uint8_t *)(uintptr_t)fn_lalloc(la_args);
+    CHECK(la != NULL, 49);
+    for (size_t i = 0U; i < 32U; ++i) CHECK(la[i] == 0U, 50);
+    uint64_t lp_args[1] = { (uint64_t)(uintptr_t)la };
+    CHECK(fn_lfree(lp_args) == 0ULL, 51);
+
+    const win32_api_fn_t fn_tls_alloc = find_api(tbl, count, "TlsAlloc");
+    const win32_api_fn_t fn_tls_get = find_api(tbl, count, "TlsGetValue");
+    const win32_api_fn_t fn_tls_set = find_api(tbl, count, "TlsSetValue");
+    const win32_api_fn_t fn_tls_free = find_api(tbl, count, "TlsFree");
+    const uint64_t slot = fn_tls_alloc(NULL);
+    CHECK(slot < 64ULL, 52);
+    uint64_t tls_args[2] = { slot, 0ULL };
+    CHECK(fn_tls_get(tls_args) == 0ULL, 53);
+    tls_args[1] = 0xDEADBEEFULL;
+    CHECK(fn_tls_set(tls_args) == WIN32_TRUE, 54);
+    CHECK(fn_tls_get(tls_args) == 0xDEADBEEFULL, 55);
+    CHECK(fn_tls_free(tls_args) == WIN32_TRUE, 56);
+    CHECK(fn_tls_set(tls_args) == WIN32_FALSE, 57);
+
+    uint64_t cs = 0ULL;
+    uint64_t cs_args[2] = { (uint64_t)(uintptr_t)&cs, 0ULL };
+    CHECK(find_api(tbl, count, "InitializeCriticalSection")(cs_args) == 0ULL, 58);
+    CHECK(find_api(tbl, count, "InitializeCriticalSectionAndSpinCount")(cs_args) == WIN32_TRUE, 59);
+    CHECK(find_api(tbl, count, "InitializeCriticalSectionEx")(cs_args) == WIN32_TRUE, 60);
+    CHECK(find_api(tbl, count, "EnterCriticalSection")(cs_args) == 0ULL, 61);
+    CHECK(find_api(tbl, count, "LeaveCriticalSection")(cs_args) == 0ULL, 62);
+    CHECK(find_api(tbl, count, "TryEnterCriticalSection")(cs_args) == WIN32_TRUE, 63);
+    CHECK(find_api(tbl, count, "SetCriticalSectionSpinCount")(cs_args) == 0ULL, 64);
+    CHECK(find_api(tbl, count, "DeleteCriticalSection")(cs_args) == 0ULL, 65);
+
+    uint64_t ptr_args[1] = { 0x123456789ABCDEF0ULL };
+    CHECK(find_api(tbl, count, "EncodePointer")(ptr_args) == 0x123456789ABCDEF0ULL, 66);
+    CHECK(find_api(tbl, count, "DecodePointer")(ptr_args) == 0x123456789ABCDEF0ULL, 67);
+
+    /* ---- Batch #1: dynamic loading ---- */
+    const win32_api_fn_t fn_load_a = find_api(tbl, count, "LoadLibraryA");
+    const win32_api_fn_t fn_load_w = find_api(tbl, count, "LoadLibraryW");
+    const win32_api_fn_t fn_free_lib = find_api(tbl, count, "FreeLibrary");
+    const win32_api_fn_t fn_getproc = find_api(tbl, count, "GetProcAddress");
+    uint16_t w_name[64];
+    uint64_t mod_args[1];
+
+    mod_args[0] = (uint64_t)(uintptr_t)"KERNEL32.DLL";
+    const uint64_t h_k32 = fn_load_a(mod_args);
+    CHECK(h_k32 != 0ULL, 68);
+    mod_args[0] = (uint64_t)(uintptr_t)"kernel32";
+    CHECK(fn_load_a(mod_args) == h_k32, 69);
+    mod_args[0] = (uint64_t)(uintptr_t)"C:\\Windows\\System32\\KERNEL32.DLL";
+    CHECK(fn_load_a(mod_args) == h_k32, 70);
+    mod_args[0] = (uint64_t)(uintptr_t)"user32.dll";
+    const uint64_t h_user32 = fn_load_a(mod_args);
+    CHECK(h_user32 != 0ULL && h_user32 != h_k32, 71);
+    mod_args[0] = (uint64_t)(uintptr_t)"missing.dll";
+    CHECK(fn_load_a(mod_args) == 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_MOD_NOT_FOUND, 72);
+    mod_args[0] = 0ULL;
+    CHECK(fn_load_a(mod_args) == 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_INVALID_PARAMETER, 73);
+
+    widen_ascii("KERNEL32.DLL", w_name, 64U);
+    mod_args[0] = (uint64_t)(uintptr_t)w_name;
+    CHECK(fn_load_w(mod_args) == h_k32, 74);
+    widen_ascii("user32", w_name, 64U);
+    mod_args[0] = (uint64_t)(uintptr_t)w_name;
+    CHECK(fn_load_w(mod_args) == h_user32, 75);
+    widen_ascii("kernel32", w_name, 64U);
+    w_name[8] = 0x00E9U;
+    w_name[9] = 0U;
+    mod_args[0] = (uint64_t)(uintptr_t)w_name;
+    CHECK(fn_load_w(mod_args) == 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_MOD_NOT_FOUND, 76);
+    mod_args[0] = 0ULL;
+    CHECK(fn_load_w(mod_args) == 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_INVALID_PARAMETER, 77);
+
+    uint64_t gp_api_args[2] = { h_k32, (uint64_t)(uintptr_t)"GetCurrentProcessId" };
+    const uint64_t p_getpid = fn_getproc(gp_api_args);
+    CHECK(p_getpid != 0ULL, 78);
+    int resolve_error = 1;
+    void *direct_thunk = win32_resolve_import(&rt, "kernel32.dll", "GetCurrentProcessId", 0ULL, &resolve_error);
+    CHECK(direct_thunk != NULL && resolve_error == 0 && p_getpid == (uint64_t)(uintptr_t)direct_thunk, 79);
+    gp_api_args[1] = (uint64_t)(uintptr_t)"getcurrentprocessid";
+    CHECK(fn_getproc(gp_api_args) == 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_PROC_NOT_FOUND, 80);
+    gp_api_args[1] = (uint64_t)(uintptr_t)"NoSuchExport";
+    CHECK(fn_getproc(gp_api_args) == 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_PROC_NOT_FOUND, 81);
+    gp_api_args[0] = h_user32;
+    gp_api_args[1] = (uint64_t)(uintptr_t)"GetCurrentProcessId";
+    CHECK(fn_getproc(gp_api_args) == 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_PROC_NOT_FOUND, 82);
+    gp_api_args[1] = (uint64_t)(uintptr_t)"CreateWindowExA";
+    CHECK(fn_getproc(gp_api_args) != 0ULL, 83);
+    gp_api_args[0] = 0x140000000ULL;
+    gp_api_args[1] = (uint64_t)(uintptr_t)"TlsAlloc";
+    CHECK(fn_getproc(gp_api_args) != 0ULL, 84);
+    gp_api_args[0] = 0ULL;
+    CHECK(fn_getproc(gp_api_args) == 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_INVALID_HANDLE, 85);
+    gp_api_args[0] = 0xDEADBEEFULL;
+    CHECK(fn_getproc(gp_api_args) == 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_INVALID_HANDLE, 86);
+    gp_api_args[0] = h_k32;
+    gp_api_args[1] = 0ULL;
+    CHECK(fn_getproc(gp_api_args) == 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_INVALID_PARAMETER, 87);
+    gp_api_args[1] = 1ULL;
+    CHECK(fn_getproc(gp_api_args) == 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_PROC_NOT_FOUND, 88);
+
+    mod_args[0] = h_k32;
+    CHECK(fn_free_lib(mod_args) == WIN32_TRUE, 89);
+    mod_args[0] = 0x140000000ULL;
+    CHECK(fn_free_lib(mod_args) == WIN32_TRUE, 90);
+    mod_args[0] = 0ULL;
+    CHECK(fn_free_lib(mod_args) == WIN32_FALSE && win32_get_last_error(&rt) == WIN32_ERROR_INVALID_HANDLE, 91);
+    mod_args[0] = 0xDEADBEEFULL;
+    CHECK(fn_free_lib(mod_args) == WIN32_FALSE && win32_get_last_error(&rt) == WIN32_ERROR_INVALID_HANDLE, 92);
+
+    /* ---- Batch #1: environment & Unicode bootstrap ---- */
+    const win32_api_fn_t fn_env_strings = find_api(tbl, count, "GetEnvironmentStringsW");
+    const win32_api_fn_t fn_free_env = find_api(tbl, count, "FreeEnvironmentStringsW");
+    const win32_api_fn_t fn_getenv_a = find_api(tbl, count, "GetEnvironmentVariableA");
+    const win32_api_fn_t fn_getenv_w = find_api(tbl, count, "GetEnvironmentVariableW");
+    const win32_api_fn_t fn_gmw = find_api(tbl, count, "GetModuleHandleW");
+
+    widen_ascii("extra.exe", w_name, 64U);
+    mod_args[0] = (uint64_t)(uintptr_t)w_name;
+    CHECK(fn_gmw(mod_args) == 0x140000000ULL, 93);
+    widen_ascii("EXTRA.EXE", w_name, 64U);
+    mod_args[0] = (uint64_t)(uintptr_t)w_name;
+    CHECK(fn_gmw(mod_args) == 0x140000000ULL, 94);
+    widen_ascii("C:\\apps\\extra.exe", w_name, 64U);
+    mod_args[0] = (uint64_t)(uintptr_t)w_name;
+    CHECK(fn_gmw(mod_args) == 0x140000000ULL, 95);
+    mod_args[0] = 0ULL;
+    CHECK(fn_gmw(mod_args) == 0x140000000ULL && win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 96);
+    widen_ascii("kernel32", w_name, 64U);
+    mod_args[0] = (uint64_t)(uintptr_t)w_name;
+    CHECK(fn_gmw(mod_args) == h_k32, 97);
+    widen_ascii("nope.dll", w_name, 64U);
+    mod_args[0] = (uint64_t)(uintptr_t)w_name;
+    CHECK(fn_gmw(mod_args) == 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_MOD_NOT_FOUND, 98);
+
+    const uint16_t *env_block = (const uint16_t *)(uintptr_t)fn_env_strings(NULL);
+    CHECK(env_block != NULL, 99);
+    size_t env_len = 0U;
+    while (env_len < 512U && !(env_block[env_len] == 0U && env_block[env_len + 1U] == 0U)) {
+        ++env_len;
+    }
+    CHECK(env_len > 0U && env_len < 512U, 100);
+    uint64_t env_args[1] = { (uint64_t)(uintptr_t)env_block };
+    CHECK(fn_free_env(env_args) == WIN32_TRUE, 101);
+    env_args[0] = 0ULL;
+    CHECK(fn_free_env(env_args) == WIN32_FALSE && win32_get_last_error(&rt) == WIN32_ERROR_INVALID_PARAMETER, 102);
+    uint16_t bogus_env[2] = { 0U, 0U };
+    env_args[0] = (uint64_t)(uintptr_t)bogus_env;
+    CHECK(fn_free_env(env_args) == WIN32_FALSE && win32_get_last_error(&rt) == WIN32_ERROR_INVALID_PARAMETER, 103);
+
+    char env_buf[64];
+    uint64_t env_a_args[3] = {
+        (uint64_t)(uintptr_t)"PATH", (uint64_t)(uintptr_t)env_buf, (uint64_t)sizeof(env_buf)
+    };
+    CHECK(fn_getenv_a(env_a_args) == 19ULL, 104);
+    CHECK(strcmp(env_buf, "C:\\Windows\\System32") == 0, 105);
+    CHECK(win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 106);
+    env_a_args[0] = (uint64_t)(uintptr_t)"path";
+    CHECK(fn_getenv_a(env_a_args) == 19ULL, 107);
+    char env_small[4];
+    env_a_args[0] = (uint64_t)(uintptr_t)"PATH";
+    env_a_args[1] = (uint64_t)(uintptr_t)env_small;
+    env_a_args[2] = (uint64_t)sizeof(env_small);
+    CHECK(fn_getenv_a(env_a_args) == 20ULL, 108);
+    CHECK(win32_get_last_error(&rt) == WIN32_ERROR_INSUFFICIENT_BUFFER, 109);
+    env_a_args[1] = 0ULL;
+    env_a_args[2] = 0ULL;
+    CHECK(fn_getenv_a(env_a_args) == 20ULL, 110);
+    env_a_args[0] = (uint64_t)(uintptr_t)"HADEED_NO_SUCH_VARIABLE";
+    env_a_args[1] = (uint64_t)(uintptr_t)env_buf;
+    env_a_args[2] = (uint64_t)sizeof(env_buf);
+    CHECK(fn_getenv_a(env_a_args) == 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_ENVVAR_NOT_FOUND, 111);
+    env_a_args[0] = 0ULL;
+    CHECK(fn_getenv_a(env_a_args) == 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_INVALID_PARAMETER, 112);
+    env_a_args[0] = (uint64_t)(uintptr_t)"PATH";
+    env_a_args[1] = 0ULL;
+    env_a_args[2] = 8ULL;
+    CHECK(fn_getenv_a(env_a_args) == 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_INVALID_PARAMETER, 113);
+
+    uint16_t env_wbuf[64];
+    widen_ascii("PATH", w_name, 64U);
+    uint64_t env_w_args[3] = {
+        (uint64_t)(uintptr_t)w_name, (uint64_t)(uintptr_t)env_wbuf, 64ULL
+    };
+    CHECK(fn_getenv_w(env_w_args) == 19ULL, 114);
+    CHECK(wide_equals_ascii(env_wbuf, "C:\\Windows\\System32"), 115);
+    env_w_args[2] = 4ULL;
+    CHECK(fn_getenv_w(env_w_args) == 20ULL, 116);
+    CHECK(win32_get_last_error(&rt) == WIN32_ERROR_INSUFFICIENT_BUFFER, 117);
+    env_w_args[1] = 0ULL;
+    env_w_args[2] = 0ULL;
+    CHECK(fn_getenv_w(env_w_args) == 20ULL, 118);
+    widen_ascii("HADEED_NO_SUCH_VARIABLE", w_name, 64U);
+    env_w_args[0] = (uint64_t)(uintptr_t)w_name;
+    env_w_args[1] = (uint64_t)(uintptr_t)env_wbuf;
+    env_w_args[2] = 64ULL;
+    CHECK(fn_getenv_w(env_w_args) == 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_ENVVAR_NOT_FOUND, 119);
+    env_w_args[0] = 0ULL;
+    CHECK(fn_getenv_w(env_w_args) == 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_INVALID_PARAMETER, 120);
+    widen_ascii("PATH", w_name, 64U);
+    env_w_args[0] = (uint64_t)(uintptr_t)w_name;
+    env_w_args[1] = 0ULL;
+    env_w_args[2] = 8ULL;
+    CHECK(fn_getenv_w(env_w_args) == 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_INVALID_PARAMETER, 121);
+
+    /* ---- Batch #1: handle types and console ---- */
+    const win32_api_fn_t fn_getstd = find_api(tbl, count, "GetStdHandle");
+    const win32_api_fn_t fn_filetype = find_api(tbl, count, "GetFileType");
+    const win32_api_fn_t fn_createfile = find_api(tbl, count, "CreateFileA");
+    const win32_api_fn_t fn_close = find_api(tbl, count, "CloseHandle");
+    const win32_api_fn_t fn_getcm = find_api(tbl, count, "GetConsoleMode");
+    const win32_api_fn_t fn_setcm = find_api(tbl, count, "SetConsoleMode");
+    const win32_api_fn_t fn_wca = find_api(tbl, count, "WriteConsoleA");
+    const win32_api_fn_t fn_wcw = find_api(tbl, count, "WriteConsoleW");
+
+    uint64_t std_args[1] = { WIN32_STD_OUTPUT_HANDLE };
+    const uint64_t h_stdout = fn_getstd(std_args);
+    std_args[0] = WIN32_STD_ERROR_HANDLE;
+    const uint64_t h_stderr = fn_getstd(std_args);
+    uint64_t ft_type_args[1] = { h_stdout };
+    CHECK(fn_filetype(ft_type_args) == WIN32_FILE_TYPE_CHAR, 122);
+    ft_type_args[0] = h_stderr;
+    CHECK(fn_filetype(ft_type_args) == WIN32_FILE_TYPE_CHAR, 123);
+    std_args[0] = WIN32_STD_INPUT_HANDLE;
+    ft_type_args[0] = fn_getstd(std_args);
+    CHECK(fn_filetype(ft_type_args) == WIN32_FILE_TYPE_CHAR, 124);
+
+    uint64_t cf_args[7] = {
+        (uint64_t)(uintptr_t)"fixture.bin", WIN32_GENERIC_READ, 0ULL, 0ULL,
+        WIN32_OPEN_EXISTING, 0ULL, 0ULL
+    };
+    const uint64_t h_file = fn_createfile(cf_args);
+    CHECK(h_file != WIN32_INVALID_HANDLE_VALUE, 125);
+    ft_type_args[0] = h_file;
+    CHECK(fn_filetype(ft_type_args) == WIN32_FILE_TYPE_DISK, 126);
+    uint64_t close_args[1] = { h_file };
+    CHECK(fn_close(close_args) == WIN32_TRUE, 127);
+    ft_type_args[0] = h_file;
+    CHECK(fn_filetype(ft_type_args) == WIN32_FILE_TYPE_UNKNOWN, 128);
+    ft_type_args[0] = 0ULL;
+    CHECK(fn_filetype(ft_type_args) == WIN32_FILE_TYPE_UNKNOWN, 129);
+    ft_type_args[0] = WIN32_INVALID_HANDLE_VALUE;
+    CHECK(fn_filetype(ft_type_args) == WIN32_FILE_TYPE_UNKNOWN, 130);
+
+    uint32_t mode = 0U;
+    uint64_t cm_args[2] = { h_stdout, (uint64_t)(uintptr_t)&mode };
+    CHECK(fn_getcm(cm_args) == WIN32_TRUE, 131);
+    CHECK(mode == (WIN32_ENABLE_PROCESSED_OUTPUT | WIN32_ENABLE_WRAP_AT_EOL_OUTPUT), 132);
+    cm_args[1] = 0x7ULL;
+    CHECK(fn_setcm(cm_args) == WIN32_TRUE, 133);
+    cm_args[1] = (uint64_t)(uintptr_t)&mode;
+    CHECK(fn_getcm(cm_args) == WIN32_TRUE && mode == 0x7U, 134);
+    cm_args[0] = 0ULL;
+    CHECK(fn_getcm(cm_args) == WIN32_FALSE && win32_get_last_error(&rt) == WIN32_ERROR_INVALID_HANDLE, 135);
+    cm_args[0] = h_stdout;
+    cm_args[1] = 0ULL;
+    CHECK(fn_getcm(cm_args) == WIN32_FALSE && win32_get_last_error(&rt) == WIN32_ERROR_INVALID_PARAMETER, 136);
+    cm_args[0] = 0ULL;
+    cm_args[1] = 0x3ULL;
+    CHECK(fn_setcm(cm_args) == WIN32_FALSE && win32_get_last_error(&rt) == WIN32_ERROR_INVALID_HANDLE, 137);
+    cm_args[0] = h_stdout;
+    cm_args[1] = 0x80000000ULL;
+    CHECK(fn_setcm(cm_args) == WIN32_FALSE && win32_get_last_error(&rt) == WIN32_ERROR_INVALID_PARAMETER, 138);
+
+    static const char msg_a[] = "hello";
+    uint32_t written = 0U;
+    uint64_t wc_args[5] = {
+        h_stdout, (uint64_t)(uintptr_t)msg_a, 5ULL, (uint64_t)(uintptr_t)&written, 0ULL
+    };
+    g_console_capture_len = 0U;
+    g_console_capture[0] = '\0';
+    g_console_capture_stderr = -1;
+    CHECK(fn_wca(wc_args) == WIN32_TRUE, 139);
+    CHECK(written == 5U && g_console_capture_len == 5U && g_console_capture_stderr == 0 &&
+          memcmp(g_console_capture, "hello", 5U) == 0, 140);
+    wc_args[0] = h_stderr;
+    written = 0U;
+    g_console_capture_stderr = -1;
+    CHECK(fn_wca(wc_args) == WIN32_TRUE, 141);
+    CHECK(written == 5U && g_console_capture_stderr == 1, 142);
+    wc_args[0] = h_stdout;
+    wc_args[1] = 0ULL;
+    wc_args[2] = 1ULL;
+    CHECK(fn_wca(wc_args) == WIN32_FALSE && win32_get_last_error(&rt) == WIN32_ERROR_INVALID_PARAMETER, 143);
+    wc_args[0] = 0ULL;
+    wc_args[1] = (uint64_t)(uintptr_t)msg_a;
+    CHECK(fn_wca(wc_args) == WIN32_FALSE && win32_get_last_error(&rt) == WIN32_ERROR_INVALID_HANDLE, 144);
+    wc_args[0] = h_stdout;
+    wc_args[1] = 0ULL;
+    wc_args[2] = 0ULL;
+    written = 99U;
+    CHECK(fn_wca(wc_args) == WIN32_TRUE && written == 0U, 145);
+
+    uint16_t wmsg[4];
+    wmsg[0] = (uint16_t)'H';
+    wmsg[1] = (uint16_t)'i';
+    wmsg[2] = 0x20ACU;
+    wmsg[3] = 0U;
+    wc_args[0] = h_stdout;
+    wc_args[1] = (uint64_t)(uintptr_t)wmsg;
+    wc_args[2] = 3ULL;
+    wc_args[3] = (uint64_t)(uintptr_t)&written;
+    written = 0U;
+    g_console_capture_len = 0U;
+    g_console_capture[0] = '\0';
+    CHECK(fn_wcw(wc_args) == WIN32_TRUE, 146);
+    CHECK(written == 3U && g_console_capture_len == 3U && memcmp(g_console_capture, "Hi?", 3U) == 0, 147);
+    wc_args[1] = 0ULL;
+    wc_args[2] = 1ULL;
+    CHECK(fn_wcw(wc_args) == WIN32_FALSE && win32_get_last_error(&rt) == WIN32_ERROR_INVALID_PARAMETER, 148);
+    wc_args[0] = 0ULL;
+    wc_args[1] = (uint64_t)(uintptr_t)wmsg;
+    wc_args[2] = 3ULL;
+    CHECK(fn_wcw(wc_args) == WIN32_FALSE && win32_get_last_error(&rt) == WIN32_ERROR_INVALID_HANDLE, 149);
+    wc_args[0] = h_stdout;
+    wc_args[1] = 0ULL;
+    wc_args[2] = 0ULL;
+    written = 7U;
+    CHECK(fn_wcw(wc_args) == WIN32_TRUE && written == 0U, 150);
+
+    printf("KERNEL32_EXTRA_TEST=PASS apis=%zu\n", count);
+    return 0;
+}

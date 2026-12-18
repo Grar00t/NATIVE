@@ -56,3 +56,8 @@ model/tests/test_rag_retry.c	net	909445bee346dfad	Local loopback test socket/lis
 third_party/yyjson/yyjson.c	host	5fe55bc70516cd79	Vendored third-party yyjson source comments/URLs.
 third_party/yyjson/yyjson.h	host	5587a8447391ef5a	Vendored third-party yyjson header RFC/spec URLs.
 engine/phalanx_gate.cu	ident	6c140ceca97470cc	negated mention in file header: "No cuBLAS, framework, network, ... or telemetry."
+hadeed/desktop/third_party/clay/clay.h	host	2262755d16383f93	vendored single-header UI library docs/attachment URLs
+hadeed/desktop/third_party/dr_libs/dr_flac.h	host	c00d318f654dc19f	vendored dr_libs FLAC decoder license/spec URLs
+hadeed/desktop/third_party/dr_libs/dr_mp3.h	host	73169728a9162968	vendored dr_libs MP3 decoder license/upstream URLs
+hadeed/desktop/third_party/dr_libs/dr_wav.h	host	4e416eb48742ef93	vendored dr_libs WAV decoder license/reference URLs
+hadeed/desktop/third_party/pl_mpeg/pl_mpeg.h	host	92b686d2644e7ca9	vendored pl_mpeg decoder upstream/reference URLs
