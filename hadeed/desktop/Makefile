@@ -14,7 +14,7 @@ STAGE1_BYTES := 4096
 KERNEL_LBA := 9
 IMAGE_SECTORS := 2880
 
-CFLAGS := -std=c11 -Os -ffunction-sections -fdata-sections -Wall -Wextra -Wpedantic -Werror \
+CFLAGS := -std=c11 -Oz -ffunction-sections -fdata-sections -Wall -Wextra -Wpedantic -Werror \
           -ffreestanding -nostdlib -fno-builtin -fno-stack-protector \
           -fno-pic -fno-pie -mno-red-zone -m64 -mgeneral-regs-only \
           -fno-tree-loop-distribute-patterns -fno-asynchronous-unwind-tables \
