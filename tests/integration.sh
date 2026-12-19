@@ -55,6 +55,19 @@ retrieval/lowlevel/dalw-cli verify "$tmp/manual.dalw" > "$tmp/verified"
 retrieval/lowlevel/dalw-cli search "$tmp/manual.dalw" 5 checkpoint > "$tmp/doc-results"
 test "$(wc -l < "$tmp/doc-results")" -eq 5
 grep -F 'engine/docs/' "$tmp/doc-results" >/dev/null
+sh retrieval/index-docs.sh --replace "$tmp/manual.dalw" > "$tmp/replaced"
+grep -q 'verified=1' "$tmp/replaced"
+retrieval/lowlevel/dalw-cli verify "$tmp/manual.dalw" > "$tmp/reverified"
+grep -q 'verified=1' "$tmp/reverified"
+status=0
+sh retrieval/index-docs.sh "$tmp/manual.dalw" > "$tmp/no-replace.out" 2> "$tmp/no-replace.err" || status=$?
+test "$status" -ne 0
+grep -F 'cannot create index:' "$tmp/no-replace.err" >/dev/null
+mkdir "$tmp/manual-dir"
+status=0
+sh retrieval/index-docs.sh --replace "$tmp/manual-dir" > "$tmp/dir.out" 2> "$tmp/dir.err" || status=$?
+test "$status" -ne 0
+grep -F 'output is a directory' "$tmp/dir.err" >/dev/null
 
 count=0
 for exe in build/think build/engine/niyah build/engine/niyah-train build/engine/niyah_probe \
