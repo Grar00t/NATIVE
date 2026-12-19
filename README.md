@@ -16,12 +16,13 @@ The interpreter prints `RESULT=720`. The calculator prints `5/2`.
 
 ## Search the documentation
 
-This example builds a searchable index from ten Markdown files in the checkout. It records each source path, byte length, and SHA-256 digest. Choose a new output path when creating an index.
+This example builds a searchable index from ten Markdown files in the checkout. It records each source path, byte length, and SHA-256 digest. Use --replace to rebuild an existing output path.
 
 ~~~sh
-sh retrieval/index-docs.sh manual.dalw
-retrieval/lowlevel/dalw-cli verify manual.dalw
-retrieval/lowlevel/dalw-cli search manual.dalw 5 checkpoint
+mkdir -p build
+sh retrieval/index-docs.sh --replace build/manual.dalw
+retrieval/lowlevel/dalw-cli verify build/manual.dalw
+retrieval/lowlevel/dalw-cli search build/manual.dalw 5 checkpoint
 ~~~
 
 `search` requires every parsed term. `search-any` ranks documents containing at least one. Both use the first 32 distinct query terms. Arabic queries use stemming by default. Set `DALW_EXACT=1` for surface forms or `DALW_EXACT=0` for stemming. The `search-any` receipts list the query term hashes in `terms` and the hashes present in that document in `matched_terms`. The desktop option is **Match any word**.
@@ -37,10 +38,10 @@ Each matching document produces one line of JSON with its title, source, score, 
 
 ~~~sh
 cli=retrieval/lowlevel/dalw-cli
-printf '%s\n' 'matrix' 'matrix kernel' | "$cli" batch-match manual.dalw
-"$cli" fingerprints manual.dalw > manual-fingerprints.jsonl
-"$cli" duplicates manual.dalw 3
-"$cli" cite manual.dalw 0 README.md 'NATIVE contains'
+printf '%s\n' 'matrix' 'matrix kernel' | "$cli" batch-match build/manual.dalw
+"$cli" fingerprints build/manual.dalw > manual-fingerprints.jsonl
+"$cli" duplicates build/manual.dalw 3
+"$cli" cite build/manual.dalw 0 README.md 'NATIVE contains'
 ~~~
 
 `batch-match` reads one query per line and writes the matching document numbers in ascending order. It uses the existing postings by default. For repeated queries in one process, `--rows` builds bit rows once and checks candidates against the postings.
