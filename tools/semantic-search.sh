@@ -3,7 +3,7 @@ set -euo pipefail
 
 API="${NATIVE_EMBED_URL:-http://127.0.0.1:8091/v1/embeddings}"
 MODEL="${NATIVE_EMBED_MODEL:-embedding-gemma}"
-INDEX="${NATIVE_SEMANTIC_INDEX:-/tmp/native-gemma-index/repos_embeddings.jsonl}"
+INDEX="${NATIVE_SEMANTIC_INDEX:-/home/user/niyah-data/native-gemma-index/repos_embeddings.jsonl}"
 
 usage() {
     echo "Usage: $0 \"search query\" [top_k]"
@@ -18,7 +18,7 @@ TOP="${2:-10}"
 [[ "$TOP" =~ ^[0-9]+$ ]] || usage
 (( TOP >= 1 && TOP <= 100 )) || usage
 
-for cmd in curl jq sort head mktemp; do
+for cmd in awk curl jq sort head mktemp; do
     command -v "$cmd" >/dev/null || {
         echo "ERROR: Missing dependency: $cmd" >&2
         exit 1
@@ -40,18 +40,30 @@ PAYLOAD="$(
         '{model:$model,input:$input}'
 )"
 
-curl --noproxy '*' --fail --silent --show-error \
+curl_rc=0
+RESP="$(curl --noproxy '*' --fail --silent --show-error \
     --connect-timeout 3 \
     --max-time 60 \
     -H "Content-Type: application/json" \
     -d "$PAYLOAD" \
-    "$API" |
-jq -e '
+    "$API")" || curl_rc=$?
+if (( curl_rc == 7 )); then
+    echo "ERROR: Embedding endpoint unreachable: $API (check llama-server)" >&2
+    exit 1
+elif (( curl_rc == 28 )); then
+    echo "ERROR: Embedding endpoint timed out: $API" >&2
+    exit 1
+elif (( curl_rc != 0 )); then
+    echo "ERROR: Embedding request failed: $API (curl exit $curl_rc)" >&2
+    exit 1
+fi
+
+printf '%s\n' "$RESP" | jq -e '
     .data[0].embedding
     | select(type == "array" and length > 0)
     | select(all(.[]; type == "number"))
 ' > "$TMP" || {
-    echo "ERROR: Embedding request failed" >&2
+    echo "ERROR: Invalid embedding response from $API" >&2
     exit 1
 }
 
