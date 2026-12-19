@@ -25,7 +25,7 @@ static int identifier(const char *s) {
     for (++s;*s;++s) if (!(*s>='a'&&*s<='z')&&!(*s>='0'&&*s<='9')&&*s!='_') return 0;
     return 1;
 }
-static int parse(FILE *in, Art *a) {
+static int parse(FILE *in, Art *a, int quiet) {
     char line[1024]; unsigned row=0,number=0;
     Image *im=NULL;
     memset(a,0,sizeof *a); a->colors=1;
@@ -72,7 +72,7 @@ static int parse(FILE *in, Art *a) {
     if (ferror(in)||im||!a->count) goto bad;
     return 1;
 bad:
-    fprintf(stderr,"invalid icon source at line %u\n",number);
+    if (!quiet) fprintf(stderr,"invalid icon source at line %u\n",number);
     return 0;
 }
 static int render(FILE *out,const Art *a) {
@@ -94,20 +94,20 @@ static const Image *find(const Art *a,const char *name) {
     for(unsigned i=0;i<a->count;++i) if(!strcmp(a->images[i].name,name)) return &a->images[i];
     return NULL;
 }
-static int from_string(const char *s) {
+static int from_string(const char *s, int quiet) {
     FILE *f=tmpfile(); if(!f) return -1;
     if(fputs(s,f)==EOF||fseek(f,0,SEEK_SET)) { fclose(f); return -1; }
-    int rc=parse(f,&art); fclose(f); return rc;
+    int rc=parse(f,&art,quiet); fclose(f); return rc;
 }
 static int test(const char *path) {
     FILE *f=fopen(path,"r"); if(!f) return 1;
-    int ok=parse(f,&art); fclose(f); if(!ok) return 1;
+    int ok=parse(f,&art,0); fclose(f); if(!ok) return 1;
     unsigned images=art.count;
     const Image *cursor=find(&art,"cursor");
     if(!cursor||cursor->w!=16||cursor->h!=24||
         cursor->pixels[10*16+1]!=1||
         cursor->pixels[7*16+3]!=2) return 1;
-    if(from_string("color K\nimage dot 2 1\nK.\n")!=1) return 1;
+    if(from_string("color K\nimage dot 2 1\nK.\n",0)!=1) return 1;
     f=tmpfile(); if(!f) return 1;
     char buf[2048]; size_t n=0;
     ok=render(f,&art)&&fseek(f,0,SEEK_SET)==0;
@@ -121,11 +121,11 @@ static int test(const char *path) {
       "color .\nimage a 1 1\n.\n","color K\ncolor K\nimage a 1 1\nK\n",
       "image a 0 1\n","image a 65 1\n","image A 1 1\n.\n",
       "image a 1 1\n.\nimage a 1 1\n.\n","paint a\n"};
-    for(size_t i=0;i<sizeof bad/sizeof *bad;++i) if(from_string(bad[i])!=0) return 1;
+    for(size_t i=0;i<sizeof bad/sizeof *bad;++i) if(from_string(bad[i],1)!=0) return 1;
     f=tmpfile(); if(!f) return 1;
     static const char nul[]="image a 1 1\n.\0hidden\n";
     ok=fwrite(nul,1,sizeof nul-1,f)==sizeof nul-1&&fseek(f,0,SEEK_SET)==0;
-    if(!ok||parse(f,&art)!=0) { fclose(f); return 1; }
+    if(!ok||parse(f,&art,1)!=0) { fclose(f); return 1; }
     fclose(f);
     printf("ICON_SOURCE_TEST=PASS images=%u rejected=%zu\n",images,sizeof bad/sizeof *bad+1);
     return 0;
@@ -134,7 +134,7 @@ int main(int argc,char **argv) {
     if(argc!=3) { fprintf(stderr,"usage: %s SOURCE OUTPUT | --test SOURCE\n",argv[0]); return 2; }
     if(!strcmp(argv[1],"--test")) return test(argv[2]);
     FILE *in=fopen(argv[1],"r"); if(!in) { perror(argv[1]); return 1; }
-    int ok=parse(in,&art); fclose(in); if(!ok) return 1;
+    int ok=parse(in,&art,0); fclose(in); if(!ok) return 1;
     FILE *out=fopen(argv[2],"w"); if(!out) { perror(argv[2]); return 1; }
     ok=render(out,&art); if(fclose(out)) ok=0;
     if(!ok) { remove(argv[2]); return 1; }

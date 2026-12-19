@@ -28,6 +28,7 @@ static unsigned input_width, input_height;
 static input_u8 mouse_packet[3];
 static unsigned mouse_phase;
 static unsigned keyboard_extended, keyboard_skip, keyboard_held, keyboard_shift;
+static unsigned keyboard_modifiers;
 
 /* Scancode set 1 to US ASCII, without and with Shift. 0 = no character. */
 static const char ascii_plain[0x3a + 1] =
@@ -145,12 +146,32 @@ static void keyboard_byte(struct desktop_input *state, input_u8 byte)
         keyboard_extended = 0U;
         return;
     }
+    if (code == 0x1dU || code == 0x38U) {
+        const unsigned bit =
+            ((code == 0x1dU) ? 0x01U : 0x04U) << keyboard_extended;
+        if (released) keyboard_modifiers &= ~bit;
+        else keyboard_modifiers |= bit;
+        keyboard_extended = 0U;
+        return;
+    }
+    const unsigned ctrl = keyboard_modifiers & 0x03U;
+    const unsigned alt = keyboard_modifiers & 0x0cU;
     /* Typed characters repeat with the keyboard's typematic rate. */
-    if (!released && code < 0x3aU && (!keyboard_extended || code == 0x1cU)) {
+    if (!released && !keyboard_modifiers && code < 0x3aU &&
+        (!keyboard_extended || code == 0x1cU)) {
         const char c = (keyboard_shift ? ascii_shift : ascii_plain)[code];
         if (c) text_push(state, c);
     }
-    if (!keyboard_extended && code == 0x32U) key = DESKTOP_KEY_MEMORY;
+    if (!keyboard_extended && code == 0x0fU &&
+        ((alt && !ctrl) ||
+         (released && (keyboard_held & (1U << DESKTOP_KEY_ALT_TAB)))))
+        key = DESKTOP_KEY_ALT_TAB;
+    else if (!keyboard_extended && code == 0x14U &&
+             ((alt && ctrl) ||
+              (released &&
+               (keyboard_held & (1U << DESKTOP_KEY_CTRL_ALT_T)))))
+        key = DESKTOP_KEY_CTRL_ALT_T;
+    else if (!keyboard_extended && code == 0x32U) key = DESKTOP_KEY_MEMORY;
     else if (!keyboard_extended && code == 0x01U) key = DESKTOP_KEY_ESCAPE;
     else if (code == 0x1cU) key = DESKTOP_KEY_ENTER;
     else if (keyboard_extended && code == 0x4bU) key = DESKTOP_KEY_LEFT;
@@ -187,7 +208,8 @@ int desktop_input_init(struct desktop_input *state,
     state->buttons = state->pressed = state->released = 0U;
     state->key = DESKTOP_KEY_NONE;
     state->text_len = 0U;
-    mouse_phase = keyboard_extended = keyboard_skip = keyboard_held = keyboard_shift = 0U;
+    mouse_phase = keyboard_extended = keyboard_skip = keyboard_held =
+        keyboard_shift = keyboard_modifiers = 0U;
 
     if (input_write(INPUT_STATUS_PORT, 0xadU) ||
         input_write(INPUT_STATUS_PORT, 0xa7U)) return -1;

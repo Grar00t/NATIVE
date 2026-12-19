@@ -165,6 +165,8 @@ class Desktop {
     void key(const std::string &q) {
         for(auto down:{"true","false"}) {events(std::string("{\"type\":\"key\",\"data\":{\"down\":")+down+",\"key\":{\"type\":\"qcode\",\"data\":"+quote(q)+"}}}");pause(80ms);}
     }
+    void key_down(const std::string &q) {events(std::string("{\"type\":\"key\",\"data\":{\"down\":true,\"key\":{\"type\":\"qcode\",\"data\":")+quote(q)+"}}}");pause(80ms);}
+    void key_up(const std::string &q) {events(std::string("{\"type\":\"key\",\"data\":{\"down\":false,\"key\":{\"type\":\"qcode\",\"data\":")+quote(q)+"}}}");pause(80ms);}
     void button(bool down) {events(std::string("{\"type\":\"btn\",\"data\":{\"down\":")+(down?"true":"false")+",\"button\":\"left\"}}");pause(80ms);}
     void click(){button(true);button(false);}
     /* Expected colours are written out here and not read from the generated
@@ -277,7 +279,7 @@ class Desktop {
         struct G {const char *name,*expected;};
         static const G recorded[]={
             {"ar-light-desktop","e048aa22cb23995c"},{"ar-light-memory","70b27b3ed0ab39ae"},
-            {"en-light-memory","8adc54b05f7841ec"},{"en-dark-launcher","f016344d454c51d9"},{"ar-light-document","8ee141ffa974609d"}};
+            {"en-light-memory","8adc54b05f7841ec"},{"en-dark-launcher","f016344d454c51d9"},{"ar-light-document","c41312886112e0a8"}};
         Bytes bytes=f.data;const Box clock=placed(clock_box);
         for(int y=clock.y;y<clock.y+clock.h;++y)
             std::fill_n(bytes.begin()+3*(y*1024+clock.x),3*clock.w,0);
@@ -460,8 +462,18 @@ public:
         move(700,640);click();park();
         settle("terminal-raised",[&](const Frame &f){return window_at(f,{152,334,664,368},true)&&indicator(f,terminal_tab);});
         pass("WINDOW_Z_ORDER");
+        change([this]{key_down("alt");key("tab");key_up("alt");},"DESKTOP_ALT_TAB");
+        settle("alt-tab-memory",[&](const Frame &f){return window_at(f,dragged,true)&&indicator(f,memory_tab)&&!indicator(f,terminal_tab);});
+        change([this]{key_down("alt");key("tab");key_up("alt");},"DESKTOP_ALT_TAB");
+        settle("alt-tab-terminal",[&](const Frame &f){return window_at(f,{152,334,664,368},true)&&indicator(f,terminal_tab)&&!indicator(f,memory_tab);});
+        pass("ALT_TAB_TOGGLE");
         tap(close_of({152,334,664,368},true),"DESKTOP_TERMINAL_CLOSE");
         tap(close_of(dragged,true),"DESKTOP_WINDOW_CLOSE");
+        change([this]{key_down("ctrl");key_down("alt");key("t");key_up("alt");key_up("ctrl");},"DESKTOP_CTRL_ALT_T");
+        settle("ctrl-alt-t-terminal",[&](const Frame &f){return window_at(f,{152,334,664,368},true)&&indicator(f,terminal_tab);});
+        type("ver","DESKTOP_TERMINAL_RUN ver");
+        pass("CTRL_ALT_T_OPENS_TERMINAL");
+        tap(close_of({152,334,664,368},true),"DESKTOP_TERMINAL_CLOSE");park();
 
         tap_ltr(memory_tab,"DESKTOP_WINDOW_OPEN");
         drag(536,56,744,56);
@@ -520,6 +532,13 @@ public:
         tap_ltr(theme_toggle,"DESKTOP_THEME dark");
         tap_ltr(start_button,"DESKTOP_LAUNCHER_OPEN");park();
         golden(settle("golden",[&](const Frame &f){return solid(f,{2,556,4,4},now().surface);}),"en-dark-launcher");
+        tap_ltr(start_button,"DESKTOP_LAUNCHER_CLOSE");
+        tap_ltr(terminal_tab,"DESKTOP_TERMINAL_OPEN");
+        type("win32 test.exe","DESKTOP_WIN32_EXIT 42");
+        pass("DESKTOP_WIN32_CLI");
+        type("win32 gui.exe","DESKTOP_WIN32_EXIT 0");
+        pass("DESKTOP_WIN32_GUI_EXIT");
+        change([this]{key("esc");},"DESKTOP_TERMINAL_CLOSE");
         std::string report;for(const auto &line:golden_failures)report+="\n  "+line;
         need(golden_failures.empty(),"golden frames differ:"+report);
         pass("GOLDEN_FRAMES");

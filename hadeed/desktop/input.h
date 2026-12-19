@@ -9,7 +9,11 @@ enum desktop_key {
     DESKTOP_KEY_RIGHT,
     DESKTOP_KEY_UP,
     DESKTOP_KEY_DOWN,
-    DESKTOP_KEY_ENTER
+    DESKTOP_KEY_ENTER,
+    DESKTOP_KEY_CTRL,
+    DESKTOP_KEY_ALT,
+    DESKTOP_KEY_ALT_TAB,
+    DESKTOP_KEY_CTRL_ALT_T
 };
 
 /* Button bits follow the PS/2 packet: left=1, right=2, middle=4.

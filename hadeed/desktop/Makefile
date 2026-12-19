@@ -22,7 +22,7 @@ CFLAGS := -std=c11 -Os -ffunction-sections -fdata-sections -Wall -Wextra -Wpedan
 
 C_SOURCES := kernel/idt.c kernel/pic.c kernel/pit.c kernel/memory.c \
              kernel/heap.c kernel/ata.c kernel/fat32.c \
-             desktop/document.c desktop/media.c desktop/main.c desktop/input.c desktop/third_party_wiring.c desktop/plutovg_stubs.c
+             desktop/document.c desktop/media.c desktop/main.c desktop/input.c desktop/third_party_wiring.c desktop/native_app.c desktop/plutovg_stubs.c
 ASM_SOURCES := kernel/entry.asm kernel/isr.asm desktop/ps2_irq.asm
 COMPAT_C_SOURCES := compat/mem_pool.c compat/pe_loader.c compat/test_pe_loader.c \
                     compat/win32_dispatch.c compat/kernel32_stubs.c compat/user32_gdi_bridge.c compat/msvcrt_stubs.c
@@ -163,7 +163,13 @@ $(BUILD)/gen-fat32-fixture: tests/gen_fat32_fixture.c
 MKFS_FAT := $(shell command -v mkfs.fat 2>/dev/null || echo /usr/sbin/mkfs.fat)
 FSCK_FAT := $(shell command -v fsck.fat 2>/dev/null || echo /usr/sbin/fsck.fat)
 
-$(BUILD)/fat32-d.img: $(BUILD)/gen-fat32-fixture $(BUILD)/gen-app-fixture
+build/compat/test_cli.exe: compat/test_cli.asm compat/pe64_macros.inc
+	$(MAKE) -C compat ../build/compat/test_cli.exe
+
+build/compat/test_gui.exe: compat/test_gui.asm compat/pe64_macros.inc
+	$(MAKE) -C compat ../build/compat/test_gui.exe
+
+$(BUILD)/fat32-d.img: $(BUILD)/gen-fat32-fixture $(BUILD)/gen-app-fixture build/compat/test_cli.exe build/compat/test_gui.exe desktop/Makefile
 	mkdir -p $(dir $@)
 	rm -f $@
 	$(BUILD)/gen-fat32-fixture $(BUILD)/hello.txt $(BUILD)/multi.bin
@@ -175,6 +181,8 @@ $(BUILD)/fat32-d.img: $(BUILD)/gen-fat32-fixture $(BUILD)/gen-app-fixture
 	mcopy -i $@ $(BUILD)/multi.bin ::/SUB/MULTI.BIN
 	mcopy -i $@ $(BUILD)/note.txt ::/NOTE.TXT
 	mcopy -i $@ $(BUILD)/pic.qoi ::/PIC.QOI
+	mcopy -i $@ build/compat/test_cli.exe ::/TEST.EXE
+	mcopy -i $@ build/compat/test_gui.exe ::/GUI.EXE
 	$(FSCK_FAT) -n $@
 
 fat32-test: $(BUILD)/fat32-test $(BUILD)/fat32-d.img
@@ -207,3 +215,11 @@ $(BUILD)/desktop/plutovg_stubs.o: CFLAGS += -msse2 -Wno-unused-parameter
 
 # HADEED_PLUTOVG_FLAGS
 $(BUILD)/desktop/third_party/plutovg/source/plutovg-font.o: CFLAGS += -Wno-unused-function
+
+$(BUILD)/desktop/native_app.o: CFLAGS += -msse2 -Idesktop/third_party/plutovg/include -Idesktop/third_party/sheenbidi/Headers
+
+# Remove only generated desktop build artifacts.
+clean:
+	rm -rf -- build/desktop
+
+.PHONY: clean
