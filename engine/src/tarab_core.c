@@ -22,6 +22,7 @@ void tarab_init(tarab_t *s) {
     bq_set(&s->hi1, 0.4898083f, -0.9796166f, 0.4898083f, -0.6997380f, 0.2594952f);
     bq_set(&s->hi2, 0.4898083f, -0.9796166f, 0.4898083f, -0.6997380f, 0.2594952f);
     s->floor_lo = s->floor_hi = 1e-4f;
+    s->armed_lo = s->armed_hi = 1;
 }
 
 static inline float fabs_f(float v) { return v < 0.f ? -v : v; }
@@ -43,15 +44,31 @@ size_t tarab_process(tarab_t *s, const float *x, size_t n, tarab_event_t *ev, si
         if (s->t < (uint64_t)(0.25f * TARAB_SR)) { s->prev_lo = s->env_lo; s->prev_hi = s->env_hi; continue; } /* filter warm-up */
         if (s->hold_lo) s->hold_lo--;
         if (s->hold_hi) s->hold_hi--;
+        /* re-arm after envelope dips below half its peak since the trigger
+         * (or near the floor): sustained tone fires once, roll re-arms */
+        if (!s->armed_lo) {
+            if (s->env_lo > s->peak_lo) s->peak_lo = s->env_lo;
+            if (s->env_lo < 0.5f * s->peak_lo ||
+                s->env_lo < 2.f * s->floor_lo + 0.005f) s->armed_lo = 1;
+        }
+        if (!s->armed_hi) {
+            if (s->env_hi > s->peak_hi) s->peak_hi = s->env_hi;
+            if (s->env_hi < 0.5f * s->peak_hi ||
+                s->env_hi < 2.f * s->floor_hi + 0.005f) s->armed_hi = 1;
+        }
         /* rising-edge onset: envelope crosses 4x floor + abs min, and is rising */
         int up_lo = s->env_lo > s->prev_lo, up_hi = s->env_hi > s->prev_hi;
-        if (!s->hold_lo && up_lo && s->env_lo > 4.f * s->floor_lo + 0.01f && s->env_lo > 1.5f * s->env_hi) {
+        if (s->armed_lo && !s->hold_lo && up_lo && s->env_lo > 4.f * s->floor_lo + 0.01f && s->env_lo > 1.5f * s->env_hi) {
             if (ne < max_ev) { ev[ne].kind = TARAB_DUM; ev[ne].sample = s->t; ev[ne].strength = s->env_lo; ne++; }
             s->hold_lo = refr;
+            s->armed_lo = 0;
+            s->peak_lo = s->env_lo;
         }
-        if (!s->hold_hi && up_hi && s->env_hi > 4.f * s->floor_hi + 0.01f && s->env_hi > 0.6f * s->env_lo) {
+        if (s->armed_hi && !s->hold_hi && up_hi && s->env_hi > 4.f * s->floor_hi + 0.01f && s->env_hi > 0.6f * s->env_lo) {
             if (ne < max_ev) { ev[ne].kind = TARAB_TAK; ev[ne].sample = s->t; ev[ne].strength = s->env_hi; ne++; }
             s->hold_hi = refr;
+            s->armed_hi = 0;
+            s->peak_hi = s->env_hi;
         }
         s->prev_lo = s->env_lo; s->prev_hi = s->env_hi;
     }

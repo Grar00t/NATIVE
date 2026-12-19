@@ -18,6 +18,8 @@ typedef struct {
     float prev_lo, prev_hi;    /* previous envelope for flux */
     float floor_lo, floor_hi;  /* slow noise-floor trackers */
     uint32_t hold_lo, hold_hi; /* refractory counters (samples) */
+    uint8_t armed_lo, armed_hi; /* re-arm after envelope dip */
+    float peak_lo, peak_hi; /* env peak since last trigger */
     uint64_t t;                /* absolute sample counter */
 } tarab_t;
 
