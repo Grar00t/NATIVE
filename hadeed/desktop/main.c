@@ -321,7 +321,164 @@ static void term_print(const char *text)
     }
 }
 
+
 static u64 free_page_count(void);
+
+/* Native Object Shell: bounded, allocation-free terminal output. */
+
+typedef enum {
+    NATIVE_OBJECT_MEMORY = 1,
+    NATIVE_OBJECT_VOLUME = 2,
+    NATIVE_OBJECT_FILE = 3
+} native_object_type_t;
+
+typedef struct {
+    native_object_type_t type;
+    u64 id;
+    u64 value;
+    u32 flags;
+    const char *name;
+} native_object_t;
+
+static void native_object_print(const native_object_t *obj)
+{
+    char out[160];
+    usize n = 0;
+
+    if (!obj) return;
+
+    n = append(out, n, sizeof out, obj->name ? obj->name : "object");
+    n = append(out, n, sizeof out, " | id=");
+    n = append_number(out, n, sizeof out, obj->id);
+    n = append(out, n, sizeof out, " | value=");
+    n = append_number(out, n, sizeof out, obj->value);
+
+    term_print(out);
+}
+
+static void native_get_memory(void)
+{
+    native_object_t obj;
+
+    term_print("TYPE | ID | VALUE");
+
+    obj.type = NATIVE_OBJECT_MEMORY;
+    obj.id = 0;
+    obj.flags = 0;
+
+    obj.name = "usable_pages";
+    obj.value = usable_pages;
+    native_object_print(&obj);
+
+    obj.name = "free_pages";
+    obj.value = free_page_count();
+    native_object_print(&obj);
+
+    obj.name = "used_pages";
+    obj.value = usable_pages >= obj.value
+              ? usable_pages - obj.value : 0;
+    native_object_print(&obj);
+}
+
+static void native_get_volume(void)
+{
+    native_object_t obj;
+
+    if (!disk_ready) {
+        term_print("D: no mounted FAT32 volume");
+        return;
+    }
+
+    term_print("VOLUME D: FAT32");
+
+    obj.type = NATIVE_OBJECT_VOLUME;
+    obj.flags = 0;
+    obj.id = 0;
+
+    obj.name = "total_sectors";
+    obj.value = disk.total_sectors;
+    native_object_print(&obj);
+
+    obj.name = "sector_bytes";
+    obj.value = FAT32_SECTOR_SIZE;
+    native_object_print(&obj);
+
+    obj.name = "cluster_sectors";
+    obj.value = disk.sectors_per_cluster;
+    native_object_print(&obj);
+
+    obj.name = "total_clusters";
+    obj.value = disk.total_clusters;
+    native_object_print(&obj);
+}
+
+typedef struct {
+    u64 count;
+} native_directory_context_t;
+
+static int native_directory_callback(
+    const struct fat32_dirent *entry,
+    void *user
+)
+{
+    native_directory_context_t *ctx =
+        (native_directory_context_t *)user;
+
+    native_object_t obj;
+
+    if (!entry || !ctx) return 1;
+
+    obj.type = NATIVE_OBJECT_FILE;
+    obj.id = ctx->count++;
+    obj.value = entry->size;
+    obj.flags = entry->attr;
+    obj.name = entry->name;
+
+    term_print(
+        (entry->attr & FAT32_ATTR_DIRECTORY)
+        ? "[DIR]"
+        : "[FILE]"
+    );
+
+    native_object_print(&obj);
+
+    return 0;
+}
+
+static void native_get_child_item(const char *path)
+{
+    native_directory_context_t ctx = {0};
+    const char *target = path;
+
+    if (!disk_ready) {
+        term_print("D: no mounted FAT32 volume");
+        return;
+    }
+
+    if (!target || !*target)
+        target = "D:\\";
+
+    if (!(target[0] == 'D' || target[0] == 'd') ||
+        target[1] != ':') {
+        term_print("Only D: is currently supported");
+        return;
+    }
+
+    const int rc = fat32_list_dir(
+        &disk,
+        target,
+        native_directory_callback,
+        &ctx
+    );
+
+    if (rc != FAT32_OK) {
+        term_print("Get-ChildItem: FAT32 operation failed");
+        return;
+    }
+
+    if (ctx.count == 0)
+        term_print("Directory is empty");
+}
 
 static void term_run(const char *cmd)
 {
@@ -341,8 +498,18 @@ static void term_run(const char *cmd)
                    "lang     switch language: lang [en|ar]\n"
                    "memwin   open or close the memory window\n"
                    "open X   show text or picture X from disk D\n"
+                   "win32 X  run PE32+ X from disk D\n"
                    "clear    clear the screen\n"
                    "reboot   restart the machine");
+    } else if (str_eq(cmd, "Get-Memory") ||
+               str_eq(cmd, "get-memory")) {
+        native_get_memory();
+    } else if (str_eq(cmd, "Get-Volume") ||
+               str_eq(cmd, "get-volume")) {
+        native_get_volume();
+    } else if ((arg = after_word(cmd, "Get-ChildItem")) ||
+               (arg = after_word(cmd, "get-childitem"))) {
+        native_get_child_item(arg);
     } else if (str_eq(cmd, "mem")) {
         const u64 freep = free_page_count();
         used = append(out, 0, sizeof out, "usable ");
@@ -426,6 +593,22 @@ static void raise_window(int id)
     while (z_order[i] != id) ++i;
     for (; i + 1 < WIN_COUNT; ++i) z_order[i] = z_order[i + 1];
     z_order[i] = id;
+}
+
+static void cycle_window(void)
+{
+    int seen_top = 0;
+    for (int i = WIN_COUNT; i--;) {
+        const int id = z_order[i];
+        if (!windows[id].open) continue;
+        if (!seen_top) {
+            seen_top = 1;
+            continue;
+        }
+        raise_window(id);
+        debug_text("DESKTOP_ALT_TAB\n");
+        return;
+    }
 }
 
 /* Returns 1 when the window changed state. Opening also raises it. */
@@ -716,7 +899,7 @@ static void run_win32_file(const char *name)
     usize u = append(msg, 0, sizeof msg, rc == ERR_OK ? "win32 exit=" : "win32 trap=");
     append_number(msg, u, sizeof msg, exit_code);
     term_print(msg);
-    debug_value("DESKTOP_WIN32_EXIT ", exit_code);
+    debug_value(rc == ERR_OK ? "DESKTOP_WIN32_EXIT " : "DESKTOP_WIN32_TRAP ", exit_code);
 }
 
 static void document_key(char c)
@@ -1403,6 +1586,17 @@ void kmain(void)
         case DESKTOP_KEY_ESCAPE:
             if (launcher_open) set_launcher(0);
             else close_window(top_window());
+            changed = 1;
+            break;
+        case DESKTOP_KEY_ALT_TAB:
+            set_launcher(0);
+            cycle_window();
+            changed = 1;
+            break;
+        case DESKTOP_KEY_CTRL_ALT_T:
+            set_launcher(0);
+            debug_text("DESKTOP_CTRL_ALT_T\n");
+            open_terminal();
             changed = 1;
             break;
         case DESKTOP_KEY_LEFT: input.x -= 12; break;

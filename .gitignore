@@ -44,3 +44,4 @@ native-platform-openapi.json
 kaggle.json
 
 asm/weights
+.aider*

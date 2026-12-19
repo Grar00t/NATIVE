@@ -399,7 +399,13 @@ static int run_gui_case(const uint8_t *pe, size_t size, int sse_enabled,
     }
     if (fn_blt == NULL) return 33;
     const uint64_t bad_blt[9] = { 0, 0, 0, 10, 10, 0, 0, 0, 0x00550009ULL };
-    if (fn_blt(bad_blt) != WIN32_FALSE || win32_get_last_error(&rt) != WIN32_ERROR_NOT_SUPPORTED) {
+    win32_log_fn saved_log = g_ext_log;
+    const size_t log_before = g_log_len;
+    g_ext_log = NULL;
+    const uint64_t bad_result = fn_blt(bad_blt);
+    g_ext_log = saved_log;
+    if (bad_result != WIN32_FALSE || win32_get_last_error(&rt) != WIN32_ERROR_NOT_SUPPORTED ||
+        !str_contains(g_log_cap + log_before, "WIN32_GDI_ERROR unsupported BitBlt ROP")) {
         return 34;
     }
 

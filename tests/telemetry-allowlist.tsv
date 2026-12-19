@@ -66,3 +66,5 @@ hadeed/desktop/third_party/plutovg/source/plutovg-ft-raster.c	host	d6a933dfefabf
 hadeed/desktop/third_party/plutovg/source/plutovg-stb-image-write.h	host	405a76d6e1b7a7c7	Upstream plutovg documentation and license URLs in comments
 hadeed/desktop/third_party/plutovg/source/plutovg-stb-image.h	host	f4cf5d18fe9cb8fa	Upstream plutovg documentation and license URLs in comments
 hadeed/desktop/third_party/plutovg/source/plutovg-stb-truetype.h	host	a893cd5138f55df3	Upstream plutovg documentation and license URLs in comments
+tools/semantic-search.sh	host	5bff48dbdf24afda	Local-only EmbeddingGemma development CLI; loopback endpoint and curl.
+tools/semantic-search.sh	net	2fa87715a84e8a28	Local-only EmbeddingGemma development CLI; loopback endpoint and curl.
