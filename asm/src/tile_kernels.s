@@ -25,6 +25,14 @@ nx_tilecfg:
 # bit2 does NOT mean Linux process permission has been granted.
 nx_detect:
  push rbx
+ xor eax,eax
+ mov [rip+nx_cpu_record+8],rax
+ mov [rip+nx_cpu_record+16],rax
+ mov [rip+nx_cpu_record+24],rax
+ mov [rip+nx_cpu_record+32],rax
+ mov [rip+nx_cpu_record+40],rax
+ mov [rip+nx_cpu_record+48],rax
+ mov [rip+nx_cpu_record+56],rax
  mov rax,0x314449555043594e
  mov [rip+nx_cpu_record],rax
  xor eax,eax

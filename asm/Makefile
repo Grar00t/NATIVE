@@ -159,7 +159,7 @@ test-training: $(QKV_BUILD)/check
 	  timeout "$(TRAINING_TIMEOUT)" ./trainer > weights; \
 	  "$(abspath $(QKV_BUILD)/check)" --trained weights; \
 	  head -c -38464 weights
-.PHONY: test-g4-plan test-g4-vision test-g4-all g4-tensor-link tarab-test
+.PHONY: test-g4-plan test-g4-vision test-g4-all test-detect g4-tensor-link tarab-test
 
 test-g4-plan: $(BIN)/test_g4_plan
 	$(BIN)/test_g4_plan
@@ -178,6 +178,12 @@ test-g4-all: $(BIN)/test_g4_all
 
 $(BIN)/test_g4_all: src/ge.p.s src/ge.v.s src/g4_dual_plan_runner.s tests/test_g4_all.s g4_text_plan_60x32.bin g4_vision_plan_27x32.bin g4_pread_slice.s $(BIN)/g4_stage_nd_spans.o | $(BIN)
 	$(CC) $(NATIVE_FLAGS) -o $@ src/ge.p.s src/ge.v.s src/g4_dual_plan_runner.s tests/test_g4_all.s g4_pread_slice.s $(BIN)/g4_stage_nd_spans.o
+
+test-detect: $(BIN)/test_detect
+	$(BIN)/test_detect
+
+$(BIN)/test_detect: tests/test_detect.s src/tile_kernels.s src/tensor_dispatch.s | $(BIN)
+	$(CC) $(NATIVE_FLAGS) -o $@ tests/test_detect.s src/tile_kernels.s src/tensor_dispatch.s
 
 G4_SHARD_DIR ?= /home/user/Downloads
 G4_SHARD_PATHS_S := $(BIN)/g4_shard_paths.s
