@@ -5,7 +5,6 @@
 .global nx_run_plan_table, nx_run_g4_all_plans
 .extern g4_text_plan, g4_text_plan_count
 .extern g4_vision_plan, g4_vision_plan_count
-.extern nx_cpu, nx_vector_program, nx_amx_program
 .weak g4_layer_weight_hook
 
 nx_run_plan_table:
@@ -34,21 +33,9 @@ nx_run_plan_table:
     mov rdi, r12
     mov rsi, r14
     call rax
+    test eax, eax
+    jnz .Lplan_fail
 .Lskip_weight_hook:
-    mov rdx, [r12 + 0]
-    mov rcx, [r12 + 8]
-    mov r8,  [r12 + 16]
-    mov rdi, r12
-    mov rsi, r14
-
-    cmp qword ptr [rip+nx_cpu+48], 3
-    je .Lcall_amx
-    call nx_vector_program
-    jmp .Lplan_next
-
-.Lcall_amx:
-    call nx_amx_program
-
 .Lplan_next:
     add r12, 32
     inc r14
@@ -62,6 +49,16 @@ nx_run_plan_table:
     pop rbx
     pop rbp
     xor eax, eax
+    ret
+
+.Lplan_fail:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    pop rbp
+    mov eax, 1
     ret
 
 nx_run_g4_all_plans:
