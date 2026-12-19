@@ -3,7 +3,7 @@ set -euo pipefail
 REPO="${NATIVE_REPO:-/home/user/Projects/NATIVE}"
 INDEX="${NATIVE_SEMANTIC_INDEX:-/home/user/niyah-data/native-gemma-index/repos_embeddings.jsonl}"
 SIDECAR="${NATIVE_SEMANTIC_SIDECAR:-${INDEX}.sha256}"
-CANDIDATES="${NATIVE_CANDIDATES:-/tmp/first-party-code.txt}"
+CANDIDATES="${NATIVE_CANDIDATES:-}"
 API="${NATIVE_EMBED_URL:-http://127.0.0.1:8091/v1/embeddings}"
 MODEL="${NATIVE_EMBED_MODEL:-embedding-gemma}"
 MAX_BYTES="${NATIVE_MAX_BYTES:-3500}"
@@ -13,7 +13,7 @@ for cmd in bash python3 jq curl git sha256sum comm sort mktemp mv grep cat wc; d
 [[ "$MAX_BYTES" =~ ^[0-9]+$ && "$MIN_BYTES" =~ ^[0-9]+$ ]] && (( MAX_BYTES >= MIN_BYTES && MIN_BYTES >= 64 )) || {     echo "ERROR: Invalid byte bounds (MAX_BYTES=$MAX_BYTES MIN_BYTES=$MIN_BYTES)" >&2;     exit 1; }
 git -C "$REPO" rev-parse --is-inside-work-tree >/dev/null 2>&1 || {     echo "ERROR: Not a git repository: $REPO" >&2;     exit 1; }
 [[ ! -d "$INDEX" && ! -d "$SIDECAR" ]] || {     echo "ERROR: Index or sidecar path is a directory" >&2;     exit 2; }
-[[ -s "$CANDIDATES" ]] || {     echo "ERROR: Candidates file missing or empty: $CANDIDATES" >&2;     exit 1; }
+[[ -z "$CANDIDATES" || -s "$CANDIDATES" ]] || {     echo "ERROR: Candidates file missing or empty: $CANDIDATES" >&2;     exit 1; }
 index_dir="$(dirname -- "$INDEX")"
 sidecar_dir="$(dirname -- "$SIDECAR")"
 mkdir -p -- "$index_dir" "$sidecar_dir"
@@ -37,6 +37,15 @@ TMP_RESP="$TMP_DIR/resp.json"
 : > "$TMP_NEW_ROWS"
 : > "$TMP_SIDECAR"
 git -C "$REPO" -c core.quotepath=false ls-files | LC_ALL=C sort -u > "$TMP_TRACKED"
+if [[ -z "$CANDIDATES" ]]; then
+    CANDIDATES="$TMP_DIR/candidates.txt"
+    grep -vE '(^|/)(third_party|upstream)/' "$TMP_TRACKED" \
+        | grep -viE '\.(png|ttf|bin)$' \
+        | grep -vE '(^|/)(LICENSE|\.gitignore|\.gitattributes)$' \
+        | grep -vE '^(asm/equs/|asm/data/|asm/tests/qkv/data/|docs/images/|autopilot/mmr-xdp/|agent/)' \
+        | grep -vE '(components\.lock\.json|c11\.tokens\.json|vocab\.json|g4_table\.s|atlas\.spec|icons\.txt|\.expected)$' \
+        > "$CANDIDATES"
+fi
 declare -A HAVE_ROW=()
 EXPECTED_DIM=""
 if [[ -s "$INDEX" ]]; then     jq -r '
