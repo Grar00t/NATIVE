@@ -26,7 +26,7 @@ language_model norm: bytes 10752 FILE_OFF 48645676844
 ## plans and tests
 g4_text_plan: 60 entries, 60*32=1920 bytes, required .incbin input
 g4_vision_plan: 27 entries, 27*32=864 bytes, required .incbin input
-test_g4_all expects 87 visits = 60 + 27
+test_g4_all expects 87 hook visits = 60 + 27, 0 program calls
 test-g4-plan exit 0, test-g4-vision exit 0, test-g4-all exit 0
 rebuild from repo copy: cc 0, ld -r 0, link 0, baseline 0
 
@@ -39,15 +39,15 @@ rebuild from repo copy: cc 0, ld -r 0, link 0, baseline 0
 6b04f3b32f0795a7e58e1de0e723959aa03c5416e6abfe4c2edb95fae730a003  asm/equs/text_1d_norms_equs.s
 573e0083564f247d00c0a7fd5f7fe77a07c308c784cb885081ce52e0b79209d6  asm/equs/other_tensors_equs.s
 2ca1f9953f35056604640077260476dc9f4f0d85d7c1e30364218ee210478e46  asm/equs/multi_shard_text_equs.s
-3f280aabf4959b09b2e13a5a9ed105bbf0b7550fe8b2170d49e83cf6463ed4c9  asm/src/g4_dual_plan_runner.s
+1ec0c0c9e25c683a5d98cdf8f5d657ea6afcda51e5e7687f4519f677eb9e8107  asm/src/g4_dual_plan_runner.s
 893b8a51ee4d01dc86cbef0e3544c726307d98428f0ffe5768bfdfe2220424de  asm/src/ge.p.s
 ced8c1eafd9ebcf424a916086275a004e5473de32a4b237cd9b145a2f2674e49  asm/src/ge.v.s
-9a25e1e268952bc50a4530ca34f018e65fbe8b89eb0e449f3648367eab066ecb  asm/tests/test_g4_all.s
+0ad18553818e91c15bbd770369cb11d5c944e559b22d068b27a2a8cd33bedc7a  asm/tests/test_g4_all.s
 bc61f2045c719acad24a14c9d66209ba74c6752b082e8c51ab617e5b14c605a4  asm/tests/test_g4_plan.s
 414c443c8b222c94a5cf5d577052bf96ecb8247bd5c456b9da7b1e1bec40017a  asm/tests/test_g4_vision.s
 621b2ab324a4f002d13b7f05d8a5d5a4c73588e15d3dd8e7e04688cfa6b54f46  asm/g4_text_plan_60x32.bin
 ffb51ce715f580f8bc967c94349a260d878eaa198d61679a80894d9291af8f2a  asm/g4_vision_plan_27x32.bin
-ae712215c4d8380fa88a63f7bbd87325948861ac467e4256b891dbbf0299823a  asm/Makefile
+1065160dc00f85c9a3a9c408b7052c7a38641e1ab317fff3b94fb11556b499b6  asm/Makefile
 169ecc50ad75e10e9119b3e9fdeaba5f65d631e1665c4286eef59c66871fa645  asm/src/tensor_runtime.s
 
 ## includes

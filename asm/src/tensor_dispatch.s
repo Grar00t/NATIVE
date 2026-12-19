@@ -95,8 +95,8 @@ nx_decode_caps:
 .decode_amx:
  bt r9d,27
  jnc .decode_done
- and r10d,0x03000000
- cmp r10d,0x03000000
+ and r10d,0x02400000
+ cmp r10d,0x02400000
  jne .decode_done
  mov rax,[rip+nx_cpu+16]
  and eax,0x60000

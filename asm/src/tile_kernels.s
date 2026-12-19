@@ -73,8 +73,8 @@ nx_detect:
  jne .Ldetect_amx
  or qword ptr [rip+nx_cpu_record+8],2
 .Ldetect_amx:
- and r10d,0x03000000
- cmp r10d,0x03000000
+ and r10d,0x02400000
+ cmp r10d,0x02400000
  jne .Ldetect_done
  mov rax,[rip+nx_cpu_record+40]
  and eax,0x60000
