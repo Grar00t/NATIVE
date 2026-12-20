@@ -21,7 +21,7 @@ CFLAGS := -std=c11 -Oz -ffunction-sections -fdata-sections -Wall -Wextra -Wpedan
           -fno-unwind-tables -Ikernel -Idesktop -I$(BUILD) -MMD -MP $(EXTRA_CFLAGS)
 
 C_SOURCES := kernel/idt.c kernel/pic.c kernel/pit.c kernel/memory.c \
-             kernel/heap.c kernel/ata.c kernel/fat32.c \
+             kernel/heap.c kernel/ata.c kernel/fat32.c kernel/pci.c kernel/pci_cfg.c \
              desktop/document.c desktop/media.c desktop/main.c desktop/input.c desktop/third_party_wiring.c desktop/native_app.c desktop/plutovg_stubs.c
 ASM_SOURCES := kernel/entry.asm kernel/isr.asm desktop/ps2_irq.asm
 COMPAT_C_SOURCES := compat/mem_pool.c compat/pe_loader.c compat/test_pe_loader.c \
@@ -84,12 +84,12 @@ $(BUILD)/kernel.elf: $(OBJECTS) $(TEXT_OBJS) $(PLUTOVG_OBJS) desktop/linker.ld
 $(BUILD)/kernel.bin: $(BUILD)/kernel.elf
 	$(OBJCOPY) -O binary $< $@
 	@test $$(wc -c < $@) -gt 0
-	@test $$(wc -c < $@) -le 229376
+	@test $$(wc -c < $@) -le 524288
 
 $(BUILD)/stage1.o: desktop/stage1.asm desktop/vbe.inc $(BUILD)/kernel.bin
 	@set -eu; bytes=$$(wc -c < $(BUILD)/kernel.bin); \
 	sectors=$$(( (bytes + 511) / 512 )); \
-	test $$sectors -gt 0; test $$sectors -le 448; \
+	test $$sectors -gt 0; test $$sectors -le 1024; \
 	$(AS) --64 --defsym KERNEL_SECTORS=$$sectors $< -o $@
 
 $(BUILD)/stage1.bin: $(BUILD)/stage1.o

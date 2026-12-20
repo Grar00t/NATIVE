@@ -3,10 +3,12 @@
 #define E820_INFO_ADDR 0x5000UL
 #define E820_ENTRIES_ADDR 0x5010UL
 #define E820_USABLE 1U
-#define LOW_RESERVED_END 0x00200000UL
+#define LOW_RESERVED_END 0x00400000UL
 #define PML4_ADDR 0x00009000UL
 #define PTE_PRESENT 0x001UL
 #define PTE_WRITE 0x002UL
+#define PTE_PWT 0x008UL
+#define PTE_PCD 0x010UL
 #define PTE_PS 0x080UL
 #define PTE_ADDR_MASK 0x000ffffffffff000UL
 #define PT_POOL_TABLES 24U
@@ -248,7 +250,7 @@ static u64 *alloc_page_table(u64 *out_phys, int *from_buddy)
     return table;
 }
 
-__attribute__((noinline)) int map_pages_4k(u64 physical_page, u64 virtual_address, usize count)
+static int map_pages_flags(u64 physical_page, u64 virtual_address, usize count, u64 flags)
 {
     const u64 first = (virtual_address >> 12) & 511UL;
     const u64 top = virtual_address >> 47;
@@ -300,7 +302,8 @@ __attribute__((noinline)) int map_pages_4k(u64 physical_page, u64 virtual_addres
     for (i = 0; i < count; ++i) {
         u64 entry = table[first + i];
         u64 expected = physical_page + i * HADEED_PAGE_SIZE;
-        if ((entry & PTE_PRESENT) && ((entry & PTE_ADDR_MASK) != expected || !(entry & PTE_WRITE)))
+        if ((entry & PTE_PRESENT) && ((entry & PTE_ADDR_MASK) != expected ||
+            (entry & (PTE_PRESENT | PTE_WRITE | PTE_PWT | PTE_PCD)) != flags))
             return -1;
     }
     for (i = 0; i < count; ++i) {
@@ -308,13 +311,24 @@ __attribute__((noinline)) int map_pages_4k(u64 physical_page, u64 virtual_addres
         u64 va = virtual_address + i * HADEED_PAGE_SIZE;
 #endif
         if (!(table[first + i] & PTE_PRESENT)) {
-            table[first + i] = (physical_page + i * HADEED_PAGE_SIZE) | PTE_PRESENT | PTE_WRITE;
+            table[first + i] = (physical_page + i * HADEED_PAGE_SIZE) | flags;
 #ifndef HADEED_HOST_TEST
             __asm__ volatile ("invlpg (%0)" : : "r" (va) : "memory");
 #endif
         }
     }
     return 0;
+}
+
+__attribute__((noinline)) int map_pages_4k(u64 physical_page, u64 virtual_address, usize count)
+{
+    return map_pages_flags(physical_page, virtual_address, count, PTE_PRESENT | PTE_WRITE);
+}
+
+int map_mmio_pages_4k(u64 physical_page, u64 virtual_address, usize count)
+{
+    return map_pages_flags(physical_page, virtual_address, count,
+                           PTE_PRESENT | PTE_WRITE | PTE_PWT | PTE_PCD);
 }
 
 int map_page_4k(u64 physical_page, u64 virtual_address)

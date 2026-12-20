@@ -13,6 +13,7 @@
 #include "rtc.h"
 #include "ata.h"
 #include "fat32.h"
+#include "pci.h"
 #include "document.h"
 #include "media.h"
 #include "win32_dispatch.h"
@@ -1488,7 +1489,7 @@ static void check_high_paging(void)
     const u64 high_phys = page_alloc(0U);
     volatile u32 *const direct = (volatile u32 *)(usize)high_phys;
     u64 va = 0UL;
-    if (high_phys < 0x00200000UL) fail("high_paging_phys_low");
+    if (high_phys < 0x00400000UL) fail("high_paging_phys_low");
     *direct = 0xCAFEBABEU;
     for (u64 i = 0UL; i < 20UL; ++i) {
         va = 0xffff800110000000UL + i * 0x00200000UL;
@@ -1514,6 +1515,7 @@ void kmain(void)
     heap_init();
     display_init();
     check_high_paging();
+    pci_probe_debug();
     if (compat_self_test(debug_text) != 0) fail("compat_pe_test");
     check_storage_fat32();
     for (int id = 0; id < WIN_COUNT; ++id)

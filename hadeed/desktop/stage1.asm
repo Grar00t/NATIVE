@@ -81,6 +81,11 @@ e820_error:
     jmp 1b
 
 e820_ready:
+    /* Fail closed if conventional memory does not cover the bounce buffer. */
+    movzwl 0x413, %eax
+    shll $10, %eax
+    cmpl $(0x10000 + KERNEL_SECTORS * 512), %eax
+    jb mem_error
     movw $KERNEL_SECTORS, kernel_remaining
 load_chunk:
     movw kernel_remaining, %ax
@@ -157,6 +162,15 @@ load_chunk:
 
     ljmpl $0x18, $long_mode
 
+mem_error:
+    movb $'M', %al
+    outb %al, $0xe9
+    movb $'\n', %al
+    outb %al, $0xe9
+4:
+    hlt
+    jmp 4b
+
 disk_error:
     movb $'D', %al
     outb %al, $0xe9
@@ -203,7 +217,7 @@ long_mode:
     movw %ax, %ds
     movw %ax, %es
     movw %ax, %ss
-    movq $0x70000, %rsp
+    movq $0x7c00, %rsp
     xorq %rbp, %rbp
     cld
 

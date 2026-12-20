@@ -45,3 +45,5 @@ kaggle.json
 
 asm/weights
 .aider*
+*.bak
+apps/native-launcher-bin

@@ -10,8 +10,8 @@ SECTIONS
     /* Last word of the loaded image; the kernel reads it back at start. */
     .tail : ALIGN(4) { KEEP(*(.tail)) } :data
     __kernel_file_end = .;
-    /* stage1 loads at 0x10000 and the bounce buffer ends at 0x48000. */
-    ASSERT(__kernel_file_end - 0x00100000 <= 229376, "desktop kernel exceeds BIOS load limit")
+    /* stage1 loads at 0x10000 and the bounce buffer ends at 0x90000. */
+    ASSERT(__kernel_file_end - 0x00100000 <= 524288, "desktop kernel exceeds BIOS load limit")
     .bss (NOLOAD) : ALIGN(16) { __bss_start = .; *(COMMON) *(.bss*) } :data
     __bss_end = .;
     . = ALIGN(4096);
@@ -21,6 +21,6 @@ SECTIONS
     . = ALIGN(4096);
     .m4pt (NOLOAD) : { KEEP(*(.m4pt*)) } :data
     __kernel_reserved_end = .;
-    ASSERT(__kernel_reserved_end <= 0x00200000, "desktop kernel exceeds reserved identity mapping")
+    ASSERT(__kernel_reserved_end <= 0x00400000, "desktop kernel exceeds reserved identity mapping")
     /DISCARD/ : { *(.comment*) *(.note*) *(.eh_frame*) }
 }

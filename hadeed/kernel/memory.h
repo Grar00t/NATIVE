@@ -32,5 +32,7 @@ __attribute__((noinline)) void page_free(u64 physical_page, u32 order);
 /* Map a contiguous span within one 512-entry leaf table. */
 int map_pages_4k(u64 physical_page, u64 virtual_address, usize count);
 __attribute__((noinline)) int map_page_4k(u64 physical_page, u64 virtual_address);
+/* MMIO variant: PWT+PCD set, uncacheable. Same span limits. */
+int map_mmio_pages_4k(u64 physical_page, u64 virtual_address, usize count);
 
 #endif
