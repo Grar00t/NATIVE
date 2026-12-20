@@ -9,8 +9,10 @@
  * PE32+ loader self-test and the SysV -> Microsoft x64 trampoline checks,
  * which need compat/ linked in.
  */
+#include "audio_ring.h"
 #include "bidi_isolate.h"
 #include "native_object.h"
+#include "net_stack.h"
 #include "olive_vbe_bridge.h"
 
 #ifdef HADEED_HARNESS_HOSTED
@@ -198,6 +200,311 @@ static void test_pixel_bridge(void)
                   "BLIT_REJECTS_OFFSCREEN_AND_BAD_ARGS");
 }
 
+/* ---- network stack, driven with hand-built frames ---- */
+
+static uint8_t g_tx_frame[NET_FRAME_MAX];
+static size_t g_tx_len;
+static uint32_t g_tx_count;
+
+static int capture_tx(void *ctx, const uint8_t *frame, size_t len)
+{
+    (void)ctx;
+    for (size_t i = 0; i < len && i < sizeof g_tx_frame; ++i)
+        g_tx_frame[i] = frame[i];
+    g_tx_len = len;
+    ++g_tx_count;
+    return 0;
+}
+
+static void put16(uint8_t *p, uint16_t v)
+{
+    p[0] = (uint8_t)(v >> 8);
+    p[1] = (uint8_t)v;
+}
+
+static void put32(uint8_t *p, uint32_t v)
+{
+    put16(p, (uint16_t)(v >> 16));
+    put16(p + 2, (uint16_t)v);
+}
+
+static uint16_t get16(const uint8_t *p)
+{
+    return (uint16_t)((p[0] << 8) | p[1]);
+}
+
+static uint32_t get32(const uint8_t *p)
+{
+    return ((uint32_t)get16(p) << 16) | get16(p + 2);
+}
+
+static const uint8_t k_our_mac[NET_MAC_LEN] = {0x02, 0, 0, 0, 0, 0x01};
+static const uint8_t k_peer_mac[NET_MAC_LEN] = {0x02, 0, 0, 0, 0, 0x99};
+static const uint8_t k_gw_mac[NET_MAC_LEN] = {0x02, 0, 0, 0, 0, 0x77};
+#define K_OUR_IP NET_IPV4(192, 168, 7, 2)
+#define K_PEER_IP NET_IPV4(192, 168, 7, 9)
+#define K_GW_IP NET_IPV4(192, 168, 7, 1)
+#define K_REMOTE_IP NET_IPV4(172, 16, 4, 4)
+
+static void eth_build(uint8_t *f, const uint8_t *dst, const uint8_t *src, uint16_t type)
+{
+    for (unsigned i = 0; i < NET_MAC_LEN; ++i) {
+        f[i] = dst[i];
+        f[6 + i] = src[i];
+    }
+    put16(f + 12, type);
+}
+
+static size_t arp_build(uint8_t *f, uint16_t op, const uint8_t *sha, uint32_t spa,
+                        uint32_t tpa, const uint8_t *dst)
+{
+    eth_build(f, dst, sha, NET_ETHERTYPE_ARP);
+    uint8_t *a = f + NET_ETH_HLEN;
+    put16(a, 1U);
+    put16(a + 2, NET_ETHERTYPE_IPV4);
+    a[4] = 6U;
+    a[5] = 4U;
+    put16(a + 6, op);
+    for (unsigned i = 0; i < NET_MAC_LEN; ++i) {
+        a[8 + i] = sha[i];
+        a[18 + i] = 0U;
+    }
+    put32(a + 14, spa);
+    put32(a + 24, tpa);
+    return NET_ETH_HLEN + 28U;
+}
+
+static uint8_t *ipv4_build(uint8_t *f, uint32_t src, uint32_t dst, uint8_t proto,
+                           size_t payload)
+{
+    eth_build(f, k_our_mac, k_peer_mac, NET_ETHERTYPE_IPV4);
+    uint8_t *ip = f + NET_ETH_HLEN;
+    ip[0] = 0x45U;
+    ip[1] = 0U;
+    put16(ip + 2, (uint16_t)(NET_IPV4_HLEN + payload));
+    put16(ip + 4, 0x1234U);
+    put16(ip + 6, 0U);
+    ip[8] = 64U;
+    ip[9] = proto;
+    put16(ip + 10, 0U);
+    put32(ip + 12, src);
+    put32(ip + 16, dst);
+    put16(ip + 10, net_checksum(ip, NET_IPV4_HLEN));
+    return ip + NET_IPV4_HLEN;
+}
+
+static uint16_t udp_sum(uint32_t src, uint32_t dst, const uint8_t *udp, size_t len)
+{
+    static uint8_t buf[12 + NET_MTU];
+    put32(buf, src);
+    put32(buf + 4, dst);
+    buf[8] = 0U;
+    buf[9] = NET_IP_PROTO_UDP;
+    put16(buf + 10, (uint16_t)len);
+    for (size_t i = 0; i < len; ++i)
+        buf[12 + i] = udp[i];
+    return net_checksum(buf, 12U + len);
+}
+
+static size_t icmp_echo_build(uint8_t *f, uint16_t ident, uint16_t seq)
+{
+    static const uint8_t data[] = {'p', 'i', 'n', 'g', '!'};
+    uint8_t *icmp = ipv4_build(f, K_PEER_IP, K_OUR_IP, NET_IP_PROTO_ICMP,
+                               NET_ICMP_HLEN + sizeof data);
+    icmp[0] = 8U;
+    icmp[1] = 0U;
+    put16(icmp + 2, 0U);
+    put16(icmp + 4, ident);
+    put16(icmp + 6, seq);
+    for (size_t i = 0; i < sizeof data; ++i)
+        icmp[8 + i] = data[i];
+    put16(icmp + 2, net_checksum(icmp, NET_ICMP_HLEN + sizeof data));
+    return NET_ETH_HLEN + NET_IPV4_HLEN + NET_ICMP_HLEN + sizeof data;
+}
+
+static struct {
+    uint32_t calls, src_ip;
+    uint16_t src_port, dst_port;
+    uint8_t payload[16];
+    size_t len;
+} g_udp_seen;
+
+static void udp_record(void *ctx, net_iface_t *iface, uint32_t src_ip, uint16_t src_port,
+                       uint16_t dst_port, const uint8_t *payload, size_t len)
+{
+    (void)ctx;
+    (void)iface;
+    ++g_udp_seen.calls;
+    g_udp_seen.src_ip = src_ip;
+    g_udp_seen.src_port = src_port;
+    g_udp_seen.dst_port = dst_port;
+    g_udp_seen.len = len;
+    for (size_t i = 0; i < len && i < sizeof g_udp_seen.payload; ++i)
+        g_udp_seen.payload[i] = payload[i];
+}
+
+static void test_net_stack(void)
+{
+    static net_iface_t nif;
+    static uint8_t f[NET_FRAME_MAX];
+    (void)net_iface_init(&nif, k_our_mac, K_OUR_IP, NET_IPV4(255, 255, 255, 0), K_GW_IP,
+                         capture_tx, NULL);
+    static const uint8_t bcast[NET_MAC_LEN] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+    uint8_t mac[NET_MAC_LEN];
+
+    g_tx_count = 0U;
+    size_t n = arp_build(f, 1U, k_peer_mac, K_PEER_IP, K_OUR_IP, bcast);
+    net_rx_kind_t kind = net_input(&nif, f, n);
+    const uint8_t *a = g_tx_frame + NET_ETH_HLEN;
+    harness_check(kind == NET_RX_ARP && g_tx_count == 1U && g_tx_len == NET_ETH_MIN_FRAME &&
+                      bytes_equal((const char *)g_tx_frame, (const char *)k_peer_mac, 6U) &&
+                      get16(g_tx_frame + 12) == NET_ETHERTYPE_ARP && get16(a + 6) == 2U &&
+                      bytes_equal((const char *)a + 8, (const char *)k_our_mac, 6U) &&
+                      get32(a + 14) == K_OUR_IP && get32(a + 24) == K_PEER_IP &&
+                      net_arp_lookup(&nif, K_PEER_IP, mac) &&
+                      bytes_equal((const char *)mac, (const char *)k_peer_mac, 6U),
+                  "NET_ARP_REQUEST_REPLY");
+
+    g_tx_count = 0U;
+    n = arp_build(f, 1U, k_gw_mac, K_GW_IP, NET_IPV4(192, 168, 7, 50), bcast);
+    kind = net_input(&nif, f, n);
+    harness_check(kind == NET_RX_IGNORED && g_tx_count == 0U && !net_arp_lookup(&nif, K_GW_IP, mac),
+                  "NET_ARP_IGNORES_OTHER_TARGET");
+
+    g_tx_count = 0U;
+    n = icmp_echo_build(f, 0xbeefU, 7U);
+    kind = net_input(&nif, f, n);
+    const uint8_t *ip = g_tx_frame + NET_ETH_HLEN;
+    const uint8_t *icmp = ip + NET_IPV4_HLEN;
+    harness_check(kind == NET_RX_ICMP_ECHO_REQUEST && g_tx_count == 1U &&
+                      bytes_equal((const char *)g_tx_frame, (const char *)k_peer_mac, 6U) &&
+                      net_checksum(ip, NET_IPV4_HLEN) == 0U && get32(ip + 12) == K_OUR_IP &&
+                      get32(ip + 16) == K_PEER_IP && icmp[0] == 0U && get16(icmp + 4) == 0xbeefU &&
+                      get16(icmp + 6) == 7U && bytes_equal((const char *)icmp + 8, "ping!", 5U) &&
+                      net_checksum(icmp, NET_ICMP_HLEN + 5U) == 0U,
+                  "NET_ICMP_ECHO_REPLY");
+
+    g_tx_count = 0U;
+    const uint64_t dropped = nif.rx_dropped;
+    n = icmp_echo_build(f, 1U, 1U);
+    f[NET_ETH_HLEN + 10] ^= 0x01U;
+    kind = net_input(&nif, f, n);
+    harness_check(kind == NET_RX_DROPPED && g_tx_count == 0U && nif.rx_dropped == dropped + 1U,
+                  "NET_DROP_BAD_IP_CHECKSUM");
+
+    n = icmp_echo_build(f, 1U, 1U);
+    harness_check(net_input(&nif, f, n - 4U) == NET_RX_DROPPED &&
+                      net_input(&nif, f, NET_ETH_HLEN - 1U) == NET_RX_DROPPED && g_tx_count == 0U,
+                  "NET_DROP_TRUNCATED");
+
+    static const uint8_t msg[] = {'h', 'e', 'l', 'l', 'o'};
+    uint8_t *udp = ipv4_build(f, K_PEER_IP, K_OUR_IP, NET_IP_PROTO_UDP, NET_UDP_HLEN + sizeof msg);
+    put16(udp, 40000U);
+    put16(udp + 2, 7000U);
+    put16(udp + 4, (uint16_t)(NET_UDP_HLEN + sizeof msg));
+    put16(udp + 6, 0U);
+    for (size_t i = 0; i < sizeof msg; ++i)
+        udp[8 + i] = msg[i];
+    put16(udp + 6, udp_sum(K_PEER_IP, K_OUR_IP, udp, NET_UDP_HLEN + sizeof msg));
+    n = NET_ETH_HLEN + NET_IPV4_HLEN + NET_UDP_HLEN + sizeof msg;
+    g_udp_seen.calls = 0U;
+    const net_rx_kind_t unbound = net_input(&nif, f, n);
+    const bool bound = net_udp_bind(&nif, 7000U, udp_record, NULL) &&
+                       !net_udp_bind(&nif, 7000U, udp_record, NULL);
+    kind = net_input(&nif, f, n);
+    harness_check(unbound == NET_RX_IGNORED && bound && kind == NET_RX_UDP &&
+                      g_udp_seen.calls == 1U && g_udp_seen.src_ip == K_PEER_IP &&
+                      g_udp_seen.src_port == 40000U && g_udp_seen.dst_port == 7000U &&
+                      g_udp_seen.len == sizeof msg &&
+                      bytes_equal((const char *)g_udp_seen.payload, "hello", 5U) &&
+                      net_udp_unbind(&nif, 7000U) && net_input(&nif, f, n) == NET_RX_IGNORED,
+                  "NET_UDP_DISPATCH");
+
+    g_tx_count = 0U;
+    const int pending = net_udp_send(&nif, K_REMOTE_IP, 5000U, 53U, msg, sizeof msg);
+    const bool asked = g_tx_count == 1U && get16(g_tx_frame + 12) == NET_ETHERTYPE_ARP &&
+                       get16(g_tx_frame + NET_ETH_HLEN + 6) == 1U &&
+                       get32(g_tx_frame + NET_ETH_HLEN + 24) == K_GW_IP;
+    n = arp_build(f, 2U, k_gw_mac, K_GW_IP, K_OUR_IP, k_our_mac);
+    (void)net_input(&nif, f, n);
+    const int sent = net_udp_send(&nif, K_REMOTE_IP, 5000U, 53U, msg, sizeof msg);
+    ip = g_tx_frame + NET_ETH_HLEN;
+    udp = g_tx_frame + NET_ETH_HLEN + NET_IPV4_HLEN;
+    harness_check(pending == NET_ERR_ARP_PENDING && asked && sent == NET_OK &&
+                      bytes_equal((const char *)g_tx_frame, (const char *)k_gw_mac, 6U) &&
+                      get32(ip + 16) == K_REMOTE_IP && ip[9] == NET_IP_PROTO_UDP &&
+                      get16(udp + 2) == 53U &&
+                      udp_sum(K_OUR_IP, K_REMOTE_IP, udp, NET_UDP_HLEN + sizeof msg) == 0U,
+                  "NET_UDP_SEND_VIA_GATEWAY");
+
+    native_object_system_init();
+    const bool published = net_object_publish(&nif, "net0");
+    const native_object_t *obj = native_object_get_by_id(nif.object_id);
+    harness_check(published && obj && obj->kind == NATIVE_OBJ_KIND_NET_ADAPTER &&
+                      bytes_equal(obj->name, "net0", 5U) &&
+                      bytes_equal((const char *)obj->attr.net.mac, (const char *)k_our_mac, 6U) &&
+                      obj->attr.net.ipv4_address == K_OUR_IP &&
+                      obj->attr.net.rx_packets == nif.rx_frames &&
+                      obj->attr.net.tx_packets == nif.tx_frames && obj->attr.net.mtu == NET_MTU,
+                  "NET_NATIVE_OBJECT_BINDING");
+    native_object_system_init();
+}
+
+/* ---- PCM ring buffer ---- */
+
+static void test_audio_ring(void)
+{
+    static audio_ring_t ring;
+    static int16_t buf[(AUDIO_RING_FRAMES + 16U) * AUDIO_CHANNELS];
+    audio_ring_init(&ring);
+
+    const int16_t three[6] = {1, -1, 2, -2, 3, -3};
+    int16_t out[8];
+    const uint32_t w = audio_ring_write(&ring, three, 3U);
+    const uint32_t r = audio_ring_read(&ring, out, 3U);
+    harness_check(w == 3U && r == 3U && out[0] == 1 && out[1] == -1 && out[4] == 3 &&
+                      out[5] == -3 && audio_ring_queued(&ring) == 0U,
+                  "AUDIO_RING_WRITE_READ");
+
+    for (uint32_t i = 0; i < AUDIO_RING_FRAMES * AUDIO_CHANNELS; ++i)
+        buf[i] = (int16_t)(i & 0x7fff);
+    (void)audio_ring_write(&ring, buf, AUDIO_RING_FRAMES - 2U);
+    (void)audio_ring_read(&ring, buf, AUDIO_RING_FRAMES - 2U);
+    const int16_t five[10] = {10, 11, 12, 13, 14, 15, 16, 17, 18, 19};
+    int16_t back[10];
+    (void)audio_ring_write(&ring, five, 5U);
+    const uint32_t got = audio_ring_read(&ring, back, 5U);
+    bool same = got == 5U;
+    for (unsigned i = 0; i < 10U; ++i)
+        same = same && back[i] == five[i];
+    harness_check(same, "AUDIO_RING_WRAP");
+
+    for (uint32_t i = 0; i < (AUDIO_RING_FRAMES + 16U) * AUDIO_CHANNELS; ++i)
+        buf[i] = 5;
+    const uint32_t fit = audio_ring_write(&ring, buf, AUDIO_RING_FRAMES + 16U);
+    harness_check(fit == AUDIO_RING_FRAMES && audio_ring_space(&ring) == 0U &&
+                      audio_ring_write(&ring, three, 1U) == 0U,
+                  "AUDIO_RING_FULL_REJECTS");
+
+    audio_ring_init(&ring);
+    (void)audio_ring_write(&ring, three, 2U);
+    for (unsigned i = 0; i < 8U; ++i)
+        out[i] = 99;
+    const uint32_t taken = audio_ring_read(&ring, out, 4U);
+    harness_check(taken == 2U && out[2] == 2 && out[3] == -2 && out[4] == 0 && out[5] == 0 &&
+                      out[6] == 0 && out[7] == 0 && ring.underrun_frames == 2U,
+                  "AUDIO_RING_UNDERRUN_SILENCE");
+
+    uint32_t phase = 0;
+    audio_square_wave(buf, 200U, 441U, 1000, &phase);
+    bool square = true;
+    for (uint32_t i = 0; i < 200U; ++i) {
+        const int16_t want = (i % 100U) < 50U ? 1000 : -1000;
+        square = square && buf[i * 2U] == want && buf[i * 2U + 1U] == want;
+    }
+    harness_check(square && phase == 0U, "AUDIO_SQUARE_WAVE_441HZ");
+}
+
 #ifdef HADEED_HARNESS_COMPAT
 #include "win32_abi.h"
 
@@ -267,6 +574,8 @@ uint32_t run_baremetal_exclusive_harness(void)
     test_object_pool();
     test_bidi_isolation();
     test_pixel_bridge();
+    test_net_stack();
+    test_audio_ring();
 #ifdef HADEED_HARNESS_COMPAT
     test_win32_bridge();
 #endif

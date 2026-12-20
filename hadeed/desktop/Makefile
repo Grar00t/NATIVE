@@ -23,7 +23,9 @@ CFLAGS := -std=c11 -Oz -ffunction-sections -fdata-sections -Wall -Wextra -Wpedan
 C_SOURCES := kernel/idt.c kernel/pic.c kernel/pit.c kernel/memory.c \
              kernel/heap.c kernel/ata.c kernel/fat32.c kernel/pci.c kernel/pci_cfg.c kernel/disk.c kernel/ahci.c kernel/nvme.c kernel/xhci.c \
              desktop/document.c desktop/media.c desktop/main.c desktop/input.c desktop/third_party_wiring.c desktop/native_app.c desktop/plutovg_stubs.c \
-             kernel/native_object.c tests/exclusive_harness.c
+             kernel/native_object.c tests/exclusive_harness.c \
+             kernel/net_stack.c kernel/net_dev.c kernel/e1000.c kernel/virtio_net.c kernel/dma.c kernel/fw_cfg.c \
+             kernel/audio_ring.c kernel/audio_dev.c kernel/hda.c
 ASM_SOURCES := kernel/entry.asm kernel/isr.asm desktop/ps2_irq.asm
 COMPAT_C_SOURCES := compat/mem_pool.c compat/pe_loader.c compat/test_pe_loader.c \
                     compat/win32_dispatch.c compat/kernel32_stubs.c compat/user32_gdi_bridge.c compat/msvcrt_stubs.c
@@ -240,7 +242,7 @@ check-usb: $(IMAGE) $(BUILD)/fat32-d.img
 
 # Boots the desktop image headless and requires every exclusive harness
 # check to print [HARNESS PASS] on the 0xe9 debug console.
-HARNESS_EXPECTED := 25
+HARNESS_EXPECTED := 38
 HARNESS_TIMEOUT := 120
 .PHONY: harness-boot
 harness-boot: $(IMAGE)
@@ -258,3 +260,41 @@ harness-boot: $(IMAGE)
 	    ! grep -q '^HADEED EXCLUSIVE HARNESS OK$$' $$log; then \
 	    echo "harness-boot: $$pass/$(HARNESS_EXPECTED) passed, $$fail failed" >&2; exit 1; fi; \
 	echo "harness-boot: $$pass/$(HARNESS_EXPECTED) passed"
+
+# Boots with each emulated network card on a QEMU user network that has
+# restrict=on (no route to the host or beyond) and asks the kernel, through
+# fw_cfg, to resolve and ping the virtual gateway.
+BOOT_TEST_TIMEOUT := 120
+NET_BOOT_NICS := e1000 virtio-net-pci
+.PHONY: net-boot
+net-boot: $(IMAGE)
+	@set -eu; for nic in $(NET_BOOT_NICS); do \
+	log=$(BUILD)/net-boot-$$nic.log; : > $$log; \
+	$(QEMU) -machine pc,accel=tcg -m 64M -vga std -snapshot \
+	    -netdev user,id=n0,restrict=on -device $$nic,netdev=n0 \
+	    -fw_cfg name=opt/hadeed/net-test,string=1 \
+	    -drive file=$(IMAGE),format=raw -display none -serial none -monitor none \
+	    -debugcon file:$$log -global isa-debugcon.iobase=0xe9 -no-reboot & qpid=$$!; \
+	n=0; while [ $$n -lt $(BOOT_TEST_TIMEOUT) ] && kill -0 $$qpid 2>/dev/null && \
+	    ! grep -Eq 'NET_SELF_TEST=|DESKTOP_FAIL' $$log; do sleep 1; n=$$((n + 1)); done; \
+	kill $$qpid 2>/dev/null || true; wait $$qpid 2>/dev/null || true; \
+	grep -E '^(NET_|DESKTOP_FAIL)' $$log || true; \
+	grep -q '^NET_SELF_TEST=PASS$$' $$log || { echo "net-boot: $$nic failed" >&2; exit 1; }; \
+	echo "net-boot: $$nic passed"; done
+
+# Boots with an HDA controller and codec whose output QEMU records to a WAV
+# file, asks the kernel through fw_cfg for a test tone, then checks the file.
+.PHONY: audio-boot
+audio-boot: $(IMAGE)
+	@set -eu; log=$(BUILD)/audio-boot.log; wav=$(BUILD)/audio-boot.wav; : > $$log; rm -f $$wav; \
+	$(QEMU) -machine pc,accel=tcg -m 64M -vga std -nic none -snapshot \
+	    -device intel-hda -device hda-output,audiodev=snd0 -audiodev wav,id=snd0,path=$$wav \
+	    -fw_cfg name=opt/hadeed/audio-tone,string=1 \
+	    -drive file=$(IMAGE),format=raw -display none -serial none -monitor none \
+	    -debugcon file:$$log -global isa-debugcon.iobase=0xe9 -no-reboot & qpid=$$!; \
+	n=0; while [ $$n -lt $(BOOT_TEST_TIMEOUT) ] && kill -0 $$qpid 2>/dev/null && \
+	    ! grep -Eq 'AUDIO_SELF_TEST=|DESKTOP_FAIL' $$log; do sleep 1; n=$$((n + 1)); done; \
+	kill $$qpid 2>/dev/null || true; wait $$qpid 2>/dev/null || true; \
+	grep -E '^(AUDIO_|DESKTOP_FAIL)' $$log || true; \
+	grep -q '^AUDIO_SELF_TEST=PASS$$' $$log || { echo "audio-boot: self test failed" >&2; exit 1; }; \
+	python3 tests/check_audio_wav.py $$wav 441

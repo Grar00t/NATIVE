@@ -1,0 +1,490 @@
+/* Copyright (c) 2026 Sulaiman Alshammari. MIT. */
+/* Intel High Definition Audio Specification revision 1.0a, sections 3-7. */
+#include "hda.h"
+
+#include <stdbool.h>
+
+#include "hw_io.h"
+#include "memory.h"
+#include "dma.h"
+
+#define HDA_VA 0xffff800107000000UL
+#define HDA_MMIO_PAGES 4U
+
+#define GCAP 0x00U
+#define GCTL 0x08U
+#define STATESTS 0x0eU
+#define INTCTL 0x20U
+#define CORBLBASE 0x40U
+#define CORBUBASE 0x44U
+#define CORBWP 0x48U
+#define CORBRP 0x4aU
+#define CORBCTL 0x4cU
+#define CORBSIZE 0x4eU
+#define RIRBLBASE 0x50U
+#define RIRBUBASE 0x54U
+#define RIRBWP 0x58U
+#define RINTCNT 0x5aU
+#define RIRBCTL 0x5cU
+#define RIRBSTS 0x5dU
+#define RIRBSIZE 0x5eU
+#define SD_BASE 0x80U
+#define SD_STRIDE 0x20U
+#define SD_CTL 0x00U
+#define SD_CTL_TAG 0x02U
+#define SD_STS 0x03U
+#define SD_LPIB 0x04U
+#define SD_CBL 0x08U
+#define SD_LVI 0x0cU
+#define SD_FMT 0x12U
+#define SD_BDPL 0x18U
+#define SD_BDPU 0x1cU
+
+#define GCTL_CRST 1U
+#define DMA_RUN 2U
+#define SD_CTL_SRST 1U
+#define SD_CTL_RUN 2U
+#define CORBRP_RST 0x8000U
+#define RIRBWP_RST 0x8000U
+#define RIRB_UNSOLICITED 0x10U
+
+#define VERB_GET_PARAM 0xf00U
+#define VERB_GET_CONN_LIST 0xf02U
+#define VERB_SET_CONN_SELECT 0x701U
+#define VERB_SET_POWER_STATE 0x705U
+#define VERB_SET_STREAM 0x706U
+#define VERB_SET_PIN_CTL 0x707U
+#define VERB_SET_EAPD 0x70cU
+#define VERB_GET_CONFIG_DEFAULT 0xf1cU
+#define VERB4_SET_FORMAT 0x2U
+#define VERB4_SET_AMP 0x3U
+
+#define PARAM_NODE_COUNT 0x04U
+#define PARAM_FG_TYPE 0x05U
+#define PARAM_WIDGET_CAPS 0x09U
+#define PARAM_PIN_CAPS 0x0cU
+#define PARAM_CONN_LEN 0x0eU
+#define PARAM_OUT_AMP_CAPS 0x12U
+
+#define WIDGET_OUTPUT 0x0U
+#define WIDGET_MIXER 0x2U
+#define WIDGET_SELECTOR 0x3U
+#define WIDGET_PIN 0x4U
+#define WCAP_OUT_AMP (1U << 2)
+#define WCAP_IN_AMP (1U << 1)
+#define PINCAP_OUT (1U << 4)
+#define PINCAP_EAPD (1U << 16)
+
+#define STREAM_TAG 1U
+#define STREAM_FORMAT 0x4011U /* 44.1 kHz base, 16 bits, 2 channels */
+#define BDL_ENTRIES 4U
+#define BDL_ENTRY_BYTES 4096U
+#define DMA_BYTES (BDL_ENTRIES * BDL_ENTRY_BYTES)
+#define DMA_GUARD_BYTES 256U
+#define SPIN_LIMIT 2000000U
+
+typedef struct {
+    uint64_t addr;
+    uint32_t len;
+    uint32_t ioc;
+} hda_bdl_entry_t;
+
+_Static_assert(sizeof(hda_bdl_entry_t) == 16U, "HDA buffer descriptor");
+_Static_assert(DMA_BYTES % AUDIO_BYTES_PER_FRAME == 0U, "whole frames");
+
+static volatile uint8_t *mmio;
+static volatile uint32_t *corb;
+static volatile uint64_t *rirb;
+static uint16_t corb_entries, rirb_entries, rirb_rp;
+static uint8_t codec;
+static uint32_t sd;
+static uint8_t *dma;
+static uint32_t last_lpib;
+static uint64_t played_bytes, filled_bytes;
+static bool running;
+
+static uint8_t r8(uint32_t o) { return mmio[o]; }
+static uint16_t r16(uint32_t o) { return *(volatile uint16_t *)(mmio + o); }
+static uint32_t r32(uint32_t o) { return *(volatile uint32_t *)(mmio + o); }
+static void w8(uint32_t o, uint8_t v) { mmio[o] = v; }
+static void w16(uint32_t o, uint16_t v) { *(volatile uint16_t *)(mmio + o) = v; }
+static void w32(uint32_t o, uint32_t v) { *(volatile uint32_t *)(mmio + o) = v; }
+
+static bool wait8(uint32_t o, uint8_t mask, uint8_t want)
+{
+    for (uint32_t i = 0; i < SPIN_LIMIT; ++i)
+        if ((r8(o) & mask) == want)
+            return true;
+    return false;
+}
+
+static bool wait16(uint32_t o, uint16_t mask, uint16_t want)
+{
+    for (uint32_t i = 0; i < SPIN_LIMIT; ++i)
+        if ((r16(o) & mask) == want)
+            return true;
+    return false;
+}
+
+static void delay_us(uint32_t us)
+{
+    while (us--)
+        hw_io_delay();
+}
+
+static uint16_t ring_entries(uint8_t size_reg, uint8_t *code)
+{
+    const uint8_t caps = (uint8_t)(size_reg >> 4);
+    if (caps & 4U) {
+        *code = 2U;
+        return 256U;
+    }
+    if (caps & 2U) {
+        *code = 1U;
+        return 16U;
+    }
+    *code = 0U;
+    return 2U;
+}
+
+static bool command(uint8_t nid, uint32_t verb_payload, uint32_t *response)
+{
+    const uint16_t wp = (uint16_t)(((r16(CORBWP) & 0xffU) + 1U) % corb_entries);
+    corb[wp] = ((uint32_t)codec << 28) | ((uint32_t)nid << 20) | (verb_payload & 0xfffffU);
+    hw_barrier();
+    w16(CORBWP, wp);
+    for (uint32_t i = 0; i < SPIN_LIMIT; ++i) {
+        if ((r16(RIRBWP) & 0xffU) == rirb_rp)
+            continue;
+        rirb_rp = (uint16_t)((rirb_rp + 1U) % rirb_entries);
+        hw_barrier();
+        const uint64_t entry = rirb[rirb_rp];
+        w8(RIRBSTS, 0x05U);
+        if ((uint32_t)(entry >> 32) & RIRB_UNSOLICITED)
+            continue;
+        if (response)
+            *response = (uint32_t)entry;
+        return true;
+    }
+    return false;
+}
+
+static uint32_t verb12(uint8_t nid, uint32_t verb, uint8_t payload)
+{
+    uint32_t r = 0;
+    (void)command(nid, (verb << 8) | payload, &r);
+    return r;
+}
+
+static uint32_t verb4(uint8_t nid, uint32_t verb, uint16_t payload)
+{
+    uint32_t r = 0;
+    (void)command(nid, (verb << 16) | payload, &r);
+    return r;
+}
+
+static uint32_t param(uint8_t nid, uint8_t id)
+{
+    return verb12(nid, VERB_GET_PARAM, id);
+}
+
+static uint8_t widget_type(uint8_t nid)
+{
+    return (uint8_t)((param(nid, PARAM_WIDGET_CAPS) >> 20) & 0xfU);
+}
+
+/* Short-form connection list of nid into out; returns the entry count. */
+static unsigned connections(uint8_t nid, uint8_t *out, unsigned max)
+{
+    const uint32_t len = param(nid, PARAM_CONN_LEN);
+    if (len & 0x80U)
+        return 0U;
+    unsigned n = len & 0x7fU;
+    if (n > max)
+        n = max;
+    for (unsigned i = 0; i < n; i += 4U) {
+        const uint32_t r = verb12(nid, VERB_GET_CONN_LIST, (uint8_t)i);
+        for (unsigned j = 0; j < 4U && i + j < n; ++j)
+            out[i + j] = (uint8_t)(r >> (j * 8U));
+    }
+    return n;
+}
+
+static bool link_reset(void)
+{
+    w32(GCTL, r32(GCTL) & ~GCTL_CRST);
+    for (uint32_t i = 0; i < SPIN_LIMIT && (r32(GCTL) & GCTL_CRST); ++i) {
+    }
+    delay_us(200U);
+    w32(GCTL, r32(GCTL) | GCTL_CRST);
+    for (uint32_t i = 0; i < SPIN_LIMIT && !(r32(GCTL) & GCTL_CRST); ++i) {
+    }
+    if (!(r32(GCTL) & GCTL_CRST))
+        return false;
+    delay_us(2000U); /* codecs request a state change within 521 us */
+    return true;
+}
+
+static bool rings_start(void)
+{
+    w8(CORBCTL, 0U);
+    w8(RIRBCTL, 0U);
+    if (!wait8(CORBCTL, DMA_RUN, 0U) || !wait8(RIRBCTL, DMA_RUN, 0U))
+        return false;
+    const uint64_t corb_phys = dma_alloc_pages(0U), rirb_phys = dma_alloc_pages(0U);
+    if (!corb_phys || !rirb_phys)
+        return false;
+    corb = (volatile uint32_t *)(usize)corb_phys;
+    rirb = (volatile uint64_t *)(usize)rirb_phys;
+    uint8_t code;
+    corb_entries = ring_entries(r8(CORBSIZE), &code);
+    w8(CORBSIZE, (uint8_t)((r8(CORBSIZE) & ~3U) | code));
+    rirb_entries = ring_entries(r8(RIRBSIZE), &code);
+    w8(RIRBSIZE, (uint8_t)((r8(RIRBSIZE) & ~3U) | code));
+    w32(CORBLBASE, (uint32_t)corb_phys);
+    w32(CORBUBASE, (uint32_t)(corb_phys >> 32));
+    w32(RIRBLBASE, (uint32_t)rirb_phys);
+    w32(RIRBUBASE, (uint32_t)(rirb_phys >> 32));
+    w16(CORBRP, CORBRP_RST);
+    (void)wait16(CORBRP, CORBRP_RST, CORBRP_RST);
+    w16(CORBRP, 0U);
+    (void)wait16(CORBRP, CORBRP_RST, 0U);
+    w16(CORBWP, 0U);
+    w16(RIRBWP, RIRBWP_RST);
+    rirb_rp = 0U;
+    w16(RINTCNT, 0xffU);
+    w32(INTCTL, 0U);
+    w8(RIRBSTS, 0x05U);
+    w8(CORBCTL, DMA_RUN);
+    w8(RIRBCTL, DMA_RUN);
+    return wait8(CORBCTL, DMA_RUN, DMA_RUN) && wait8(RIRBCTL, DMA_RUN, DMA_RUN);
+}
+
+typedef struct {
+    uint8_t afg, pin, mixer, dac;
+    uint8_t pin_index, mixer_index;
+    bool headphone;
+} hda_path_t;
+
+/* Finds a DAC reachable from pin directly or through one mixer/selector. */
+static bool path_from_pin(uint8_t pin, hda_path_t *p)
+{
+    uint8_t list[16], inner[16];
+    const unsigned n = connections(pin, list, 16U);
+    for (unsigned i = 0; i < n; ++i) {
+        const uint8_t t = widget_type(list[i]);
+        if (t == WIDGET_OUTPUT) {
+            p->pin = pin;
+            p->dac = list[i];
+            p->mixer = 0U;
+            p->pin_index = (uint8_t)i;
+            return true;
+        }
+        if (t != WIDGET_MIXER && t != WIDGET_SELECTOR)
+            continue;
+        const unsigned m = connections(list[i], inner, 16U);
+        for (unsigned j = 0; j < m; ++j) {
+            if (widget_type(inner[j]) == WIDGET_OUTPUT) {
+                p->pin = pin;
+                p->mixer = list[i];
+                p->dac = inner[j];
+                p->pin_index = (uint8_t)i;
+                p->mixer_index = (uint8_t)j;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static bool find_path(hda_path_t *p)
+{
+    const uint32_t root = param(0U, PARAM_NODE_COUNT);
+    const uint8_t fg_start = (uint8_t)(root >> 16), fg_count = (uint8_t)root;
+    p->afg = 0U;
+    for (uint8_t fg = fg_start; fg < (uint8_t)(fg_start + fg_count); ++fg) {
+        if ((param(fg, PARAM_FG_TYPE) & 0xffU) == 1U) {
+            p->afg = fg;
+            break;
+        }
+    }
+    if (!p->afg)
+        return false;
+    const uint32_t nodes = param(p->afg, PARAM_NODE_COUNT);
+    const uint8_t start = (uint8_t)(nodes >> 16), count = (uint8_t)nodes;
+    int best = -1;
+    hda_path_t candidate = *p;
+    for (uint8_t nid = start; nid < (uint8_t)(start + count); ++nid) {
+        if (widget_type(nid) != WIDGET_PIN || !(param(nid, PARAM_PIN_CAPS) & PINCAP_OUT))
+            continue;
+        const uint32_t config = verb12(nid, VERB_GET_CONFIG_DEFAULT, 0U);
+        const unsigned port = config >> 30, device = (config >> 20) & 0xfU;
+        if (!path_from_pin(nid, &candidate))
+            continue;
+        /* Prefer a connected line out, speaker or headphone jack. */
+        int score = port == 1U ? 0 : 1;
+        if (device <= 2U)
+            score += 2;
+        if (score > best) {
+            best = score;
+            candidate.headphone = device == 2U;
+            *p = candidate;
+        }
+    }
+    return best >= 0;
+}
+
+static void amp_unmute(uint8_t nid, bool input, uint8_t index, uint8_t afg)
+{
+    const uint32_t caps = param(nid, PARAM_WIDGET_CAPS);
+    if (!(caps & (input ? WCAP_IN_AMP : WCAP_OUT_AMP)))
+        return;
+    uint32_t amp = param(nid, PARAM_OUT_AMP_CAPS);
+    if (amp == 0U)
+        amp = param(afg, PARAM_OUT_AMP_CAPS);
+    const uint16_t gain = (uint16_t)(amp & 0x7fU); /* offset step = 0 dB */
+    const uint16_t which = input ? (uint16_t)(0x7000U | ((uint16_t)index << 8)) : 0xb000U;
+    (void)verb4(nid, VERB4_SET_AMP, (uint16_t)(which | gain));
+}
+
+static void path_configure(const hda_path_t *p)
+{
+    (void)verb12(p->afg, VERB_SET_POWER_STATE, 0U);
+    (void)verb12(p->dac, VERB_SET_POWER_STATE, 0U);
+    (void)verb12(p->pin, VERB_SET_POWER_STATE, 0U);
+    (void)verb4(p->dac, VERB4_SET_FORMAT, STREAM_FORMAT);
+    (void)verb12(p->dac, VERB_SET_STREAM, (uint8_t)(STREAM_TAG << 4));
+    amp_unmute(p->dac, false, 0U, p->afg);
+    if (p->mixer) {
+        (void)verb12(p->mixer, VERB_SET_POWER_STATE, 0U);
+        if (widget_type(p->mixer) == WIDGET_SELECTOR)
+            (void)verb12(p->mixer, VERB_SET_CONN_SELECT, p->mixer_index);
+        amp_unmute(p->mixer, true, p->mixer_index, p->afg);
+        amp_unmute(p->mixer, false, 0U, p->afg);
+    }
+    (void)verb12(p->pin, VERB_SET_CONN_SELECT, p->pin_index);
+    amp_unmute(p->pin, false, 0U, p->afg);
+    (void)verb12(p->pin, VERB_SET_PIN_CTL, (uint8_t)(p->headphone ? 0xc0U : 0x40U));
+    if (param(p->pin, PARAM_PIN_CAPS) & PINCAP_EAPD)
+        (void)verb12(p->pin, VERB_SET_EAPD, 0x02U);
+}
+
+static void fill(audio_ring_t *ring, uint64_t until)
+{
+    while (filled_bytes < until) {
+        const uint32_t at = (uint32_t)(filled_bytes % DMA_BYTES);
+        uint32_t bytes = (uint32_t)(until - filled_bytes);
+        if (bytes > DMA_BYTES - at)
+            bytes = DMA_BYTES - at;
+        bytes -= bytes % AUDIO_BYTES_PER_FRAME;
+        if (bytes == 0U)
+            break;
+        (void)audio_ring_read(ring, (int16_t *)(void *)(dma + at),
+                              bytes / AUDIO_BYTES_PER_FRAME);
+        filled_bytes += bytes;
+    }
+    hw_barrier();
+}
+
+static bool stream_start(audio_ring_t *ring)
+{
+    const uint16_t gcap = r16(GCAP);
+    const uint32_t iss = (gcap >> 8) & 0xfU, oss = (gcap >> 12) & 0xfU;
+    if (oss == 0U)
+        return false;
+    sd = SD_BASE + SD_STRIDE * iss;
+    w8(sd + SD_CTL, (uint8_t)(r8(sd + SD_CTL) & ~SD_CTL_RUN));
+    w8(sd + SD_CTL, (uint8_t)(r8(sd + SD_CTL) | SD_CTL_SRST));
+    (void)wait8(sd + SD_CTL, SD_CTL_SRST, SD_CTL_SRST);
+    w8(sd + SD_CTL, (uint8_t)(r8(sd + SD_CTL) & ~SD_CTL_SRST));
+    if (!wait8(sd + SD_CTL, SD_CTL_SRST, 0U))
+        return false;
+    const uint64_t bdl_phys = dma_alloc_pages(0U), dma_phys = dma_alloc_pages(2U);
+    if (!bdl_phys || !dma_phys)
+        return false;
+    volatile hda_bdl_entry_t *bdl = (volatile hda_bdl_entry_t *)(usize)bdl_phys;
+    for (uint32_t i = 0; i < BDL_ENTRIES; ++i) {
+        bdl[i].addr = dma_phys + (uint64_t)i * BDL_ENTRY_BYTES;
+        bdl[i].len = BDL_ENTRY_BYTES;
+        bdl[i].ioc = 0U;
+    }
+    dma = (uint8_t *)(usize)dma_phys;
+    played_bytes = 0U;
+    filled_bytes = 0U;
+    last_lpib = 0U;
+    fill(ring, DMA_BYTES);
+    w8(sd + SD_STS, 0x1cU);
+    w32(sd + SD_CBL, DMA_BYTES);
+    w16(sd + SD_LVI, BDL_ENTRIES - 1U);
+    w16(sd + SD_FMT, STREAM_FORMAT);
+    w32(sd + SD_BDPL, (uint32_t)bdl_phys);
+    w32(sd + SD_BDPU, (uint32_t)(bdl_phys >> 32));
+    w8(sd + SD_CTL_TAG, (uint8_t)((r8(sd + SD_CTL_TAG) & 0x0fU) | (STREAM_TAG << 4)));
+    w8(sd + SD_CTL, (uint8_t)(r8(sd + SD_CTL) | SD_CTL_RUN));
+    return wait8(sd + SD_CTL, SD_CTL_RUN, SD_CTL_RUN);
+}
+
+int hda_init(const struct pci_device *d)
+{
+    uint64_t bar = 0;
+    static audio_ring_t prefill;
+    if (!d || pci_bar_mmio(d, 0U, &bar) ||
+        pci_enable_device(pci_cfg_read32, pci_cfg_write32, 0, d))
+        return -1;
+    if (map_mmio_pages_4k(bar & ~0xfffUL, HDA_VA, HDA_MMIO_PAGES))
+        return -2;
+    mmio = (volatile uint8_t *)(usize)(HDA_VA + (bar & 0xfffU));
+    if (!link_reset())
+        return -3;
+    const uint16_t present = r16(STATESTS);
+    if (!(present & 0x7fffU))
+        return -4;
+    codec = 0U;
+    while (!(present & (1U << codec)))
+        ++codec;
+    w16(STATESTS, present);
+    if (!rings_start())
+        return -5;
+    hda_path_t path = {0};
+    if (!find_path(&path))
+        return -6;
+    path_configure(&path);
+    audio_ring_init(&prefill);
+    if (!stream_start(&prefill))
+        return -7;
+    running = true;
+    hw_debug_str("AUDIO_HDA codec=");
+    hw_debug_dec(codec);
+    hw_debug_str(" afg=");
+    hw_debug_hex(path.afg, 2);
+    hw_debug_str(" dac=");
+    hw_debug_hex(path.dac, 2);
+    hw_debug_str(" pin=");
+    hw_debug_hex(path.pin, 2);
+    if (path.mixer) {
+        hw_debug_str(" via=");
+        hw_debug_hex(path.mixer, 2);
+    }
+    hw_debug_str(" stream=");
+    hw_debug_dec((sd - SD_BASE) / SD_STRIDE);
+    hw_debug_str(" fmt=");
+    hw_debug_hex(STREAM_FORMAT, 4);
+    hw_debug_str("\n");
+    return 0;
+}
+
+void hda_pump(audio_ring_t *ring)
+{
+    if (!running || !ring)
+        return;
+    const uint32_t lpib = r32(sd + SD_LPIB) % DMA_BYTES;
+    played_bytes += (lpib + DMA_BYTES - last_lpib) % DMA_BYTES;
+    last_lpib = lpib;
+    /* Stay one guard behind the read position: the FIFO prefetches. */
+    fill(ring, played_bytes + DMA_BYTES - DMA_GUARD_BYTES);
+}
+
+uint64_t hda_played_bytes(void)
+{
+    return played_bytes;
+}

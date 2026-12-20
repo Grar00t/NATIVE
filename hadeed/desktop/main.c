@@ -21,6 +21,9 @@
 #include "document.h"
 #include "media.h"
 #include "win32_dispatch.h"
+#include "net_dev.h"
+#include "audio_dev.h"
+#include "fw_cfg.h"
 
 #define BACK_BYTES ((usize)SCREEN_W * SCREEN_H * sizeof(u32))
 #define FB_VIRTUAL 0xffff800100000000UL
@@ -1559,6 +1562,12 @@ void kmain(void)
     (void)xhci_probe_debug();
     if (compat_self_test(debug_text) != 0) fail("compat_pe_test");
     if (run_baremetal_exclusive_harness() != 0U) fail("exclusive_harness");
+    if (net_dev_probe() == 0 && fw_cfg_has_file("opt/hadeed/net-test") &&
+        net_dev_self_test() != 0)
+        fail("net_self_test");
+    if (audio_dev_probe() == AUDIO_BACKEND_HDA && fw_cfg_has_file("opt/hadeed/audio-tone") &&
+        audio_dev_self_test() != 0)
+        fail("audio_self_test");
     check_storage_fat32();
     for (int id = 0; id < WIN_COUNT; ++id)
         windows[id].r = box_mirror_rtl(windows[id].r, ui.rtl);
@@ -1679,6 +1688,8 @@ void kmain(void)
         } else if (moved) {
             cursor_move(input.x, input.y);
         }
+        net_dev_poll();
+        audio_dev_pump();
         __asm__ volatile ("sti; hlt" : : : "memory");
     }
 }
