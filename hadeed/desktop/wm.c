@@ -1,4 +1,4 @@
-/* Copyright (c) 2026 Suliman Alshammari. MIT. */
+/* Copyright (c) 2026 Sulaiman Alshammari. MIT. */
 #include "wm.h"
 #include <stddef.h>
 #include <stdint.h>

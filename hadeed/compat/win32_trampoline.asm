@@ -1,5 +1,5 @@
 ; win32_trampoline.asm — MS x64 <-> System V AMD64 ABI bridge & import/trap thunks.
-; Copyright (c) 2026 Suliman Alshammari. MIT; see ../LICENSE.
+; Copyright (c) 2026 Sulaiman Alshammari. MIT; see ../LICENSE.
 ;
 ; Build: nasm -f elf64 -Werror win32_trampoline.asm -o win32_trampoline.o
 

@@ -1,4 +1,4 @@
-/* Copyright (c) 2026 Suliman Alshammari. MIT; see ../LICENSE. */
+/* Copyright (c) 2026 Sulaiman Alshammari. MIT; see ../LICENSE. */
 #ifndef HADEED_WIN32_INTERNAL_H
 #define HADEED_WIN32_INTERNAL_H
 

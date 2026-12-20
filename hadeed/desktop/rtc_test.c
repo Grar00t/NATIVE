@@ -1,4 +1,4 @@
-/* Copyright (c) 2026 Suliman Alshammari. MIT; see ../LICENSE.
+/* Copyright (c) 2026 Sulaiman Alshammari. MIT; see ../LICENSE.
  *
  * Host test of rtc.h: the weekday for fixed dates, leap years, register
  * decoding in BCD, binary, 24-hour and 12-hour modes, and text formats. */

@@ -1,4 +1,4 @@
-/* Copyright (c) 2026 Suliman Alshammari. MIT; see ../LICENSE.
+/* Copyright (c) 2026 Sulaiman Alshammari. MIT; see ../LICENSE.
  *
  * Writes the two files the desktop check opens from the test disk: a bilingual
  * text and a 64x48 QOI picture of four flat quadrants. */

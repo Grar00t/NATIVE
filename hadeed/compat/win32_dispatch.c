@@ -1,4 +1,4 @@
-/* Copyright (c) 2026 Suliman Alshammari. MIT; see ../LICENSE. */
+/* Copyright (c) 2026 Sulaiman Alshammari. MIT; see ../LICENSE. */
 #include "win32_internal.h"
 
 typedef struct {

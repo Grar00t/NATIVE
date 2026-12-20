@@ -1,5 +1,5 @@
 ; test_gui.asm — Real PE32+ (x86-64) Win32 GUI executable (user32 + gdi32 + kernel32).
-; Copyright (c) 2026 Suliman Alshammari. MIT; see ../LICENSE.
+; Copyright (c) 2026 Sulaiman Alshammari. MIT; see ../LICENSE.
 ; Build: nasm -f bin -Werror test_gui.asm -o test_gui.exe
 
 bits 64

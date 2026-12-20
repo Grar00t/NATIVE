@@ -1,4 +1,4 @@
-/* Copyright (c) 2026 Suliman Alshammari. MIT; see ../../LICENSE.
+/* Copyright (c) 2026 Sulaiman Alshammari. MIT; see ../../LICENSE.
  *
  * Host test of the desktop's shaping and layout code over a fixed string set.
  * It checks the visual code point sequence of each line, then renders the line

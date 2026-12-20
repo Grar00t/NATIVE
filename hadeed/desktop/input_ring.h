@@ -1,4 +1,4 @@
-/* Copyright (c) 2026 Suliman Alshammari. MIT; see ../LICENSE.
+/* Copyright (c) 2026 Sulaiman Alshammari. MIT; see ../LICENSE.
  *
  * Single producer, single consumer queue between the PS/2 interrupt handler
  * and the event loop. */

@@ -1,5 +1,5 @@
 ; win32_elf_entry.asm — Freestanding QEMU PVH/Multiboot2 entry & PE32+ fixture incbin.
-; Copyright (c) 2026 Suliman Alshammari. MIT; see ../LICENSE.
+; Copyright (c) 2026 Sulaiman Alshammari. MIT; see ../LICENSE.
 
 default rel
 

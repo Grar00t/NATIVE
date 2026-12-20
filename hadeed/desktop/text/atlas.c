@@ -1,4 +1,4 @@
-/* Copyright (c) 2026 Suliman Alshammari. MIT; see ../../LICENSE.
+/* Copyright (c) 2026 Sulaiman Alshammari. MIT; see ../../LICENSE.
  *
  * Host tool: rasterize chosen code points from TrueType fonts with FreeType
  * into 4-bit glyph tables for the desktop. It never runs in the kernel.

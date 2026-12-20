@@ -1,4 +1,4 @@
-/* Copyright (c) 2026 Suliman Alshammari. MIT; see ../LICENSE.
+/* Copyright (c) 2026 Sulaiman Alshammari. MIT; see ../LICENSE.
  *
  * Desktop geometry at 1024x768. Every box is written for the left-to-right
  * layout; box_mirror_rtl gives the right-to-left one. Include after theme.h. */

@@ -1,5 +1,5 @@
 ; pe64_macros.inc — Minimal PE32+ (x86-64) flat binary generator helpers for NASM -f bin.
-; Copyright (c) 2026 Suliman Alshammari. MIT; see ../LICENSE.
+; Copyright (c) 2026 Sulaiman Alshammari. MIT; see ../LICENSE.
 
 %define PE_IMAGE_BASE   0x140000000
 %define PE_FILE_ALIGN   0x200

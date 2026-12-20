@@ -1,4 +1,4 @@
-;; Copyright (c) 2026 Suliman Alshammari. MIT; see ../LICENSE.
+;; Copyright (c) 2026 Sulaiman Alshammari. MIT; see ../LICENSE.
 ;;
 ;; Linear-memory GDI framebuffer host matching loader.wat's memory guard and
 ;; bounds-checked addressing convention (page 0 reserved as null guard).

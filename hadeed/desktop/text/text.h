@@ -1,4 +1,4 @@
-/* Copyright (c) 2026 Suliman Alshammari. MIT; see ../../LICENSE.
+/* Copyright (c) 2026 Sulaiman Alshammari. MIT; see ../../LICENSE.
  *
  * Single line text layout shared by the desktop kernel and its host test:
  * UTF-8 decoding, the Unicode bidirectional algorithm (SheenBidi), Arabic

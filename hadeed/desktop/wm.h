@@ -1,4 +1,4 @@
-/* Copyright (c) 2026 Suliman Alshammari. MIT. */
+/* Copyright (c) 2026 Sulaiman Alshammari. MIT. */
 #ifndef HADEED_WM_H
 #define HADEED_WM_H
 

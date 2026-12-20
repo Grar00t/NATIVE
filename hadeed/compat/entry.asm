@@ -1,5 +1,5 @@
 ; entry.asm — Boots the loader tests without an operating system. NASM, elf64.
-; Copyright (c) 2026 Suliman Alshammari. MIT; see ../LICENSE.
+; Copyright (c) 2026 Sulaiman Alshammari. MIT; see ../LICENSE.
 ;
 ; The Multiboot2 header serves boot loaders such as GRUB. QEMU's -kernel option
 ; does not read Multiboot2; it starts a 64-bit ELF through the PVH note below.

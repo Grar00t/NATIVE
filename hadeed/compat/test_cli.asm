@@ -1,5 +1,5 @@
 ; test_cli.asm — Real PE32+ (x86-64) CLI executable for Phase 2 Win32 ABI verification.
-; Copyright (c) 2026 Suliman Alshammari. MIT; see ../LICENSE.
+; Copyright (c) 2026 Sulaiman Alshammari. MIT; see ../LICENSE.
 ; Build: nasm -f bin -Werror test_cli.asm -o test_cli.exe
 
 bits 64

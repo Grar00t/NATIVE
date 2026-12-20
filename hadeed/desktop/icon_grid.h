@@ -1,4 +1,4 @@
-/* Copyright (c) 2026 Suliman Alshammari. MIT; see ../LICENSE.
+/* Copyright (c) 2026 Sulaiman Alshammari. MIT; see ../LICENSE.
  *
  * Six desktop icons in a 3 by 2 grid, one per action. Each is a C11 line icon:
  * straight segments on a 24 px grid, stroked 1.5 px with round caps and joins.

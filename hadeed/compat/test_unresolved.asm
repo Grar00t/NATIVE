@@ -1,5 +1,5 @@
 ; test_unresolved.asm — Negative PE32+ executable calling an unimplemented Win32 API.
-; Copyright (c) 2026 Suliman Alshammari. MIT; see ../LICENSE.
+; Copyright (c) 2026 Sulaiman Alshammari. MIT; see ../LICENSE.
 ; Build: nasm -f bin -Werror test_unresolved.asm -o test_unresolved.exe
 
 bits 64

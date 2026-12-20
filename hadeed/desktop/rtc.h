@@ -1,4 +1,4 @@
-/* Copyright (c) 2026 Suliman Alshammari. MIT; see ../LICENSE.
+/* Copyright (c) 2026 Sulaiman Alshammari. MIT; see ../LICENSE.
  *
  * Calendar arithmetic and CMOS register decoding for the desktop clock.
  * Pure functions with no port access: rtc_test.c runs them on the host. */

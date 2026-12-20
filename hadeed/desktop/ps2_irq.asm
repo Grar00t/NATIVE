@@ -1,5 +1,5 @@
 /* PS/2 interrupt entry points for the HADEED desktop. GNU as syntax.
- * Copyright (c) 2026 Suliman Alshammari. MIT; see ../LICENSE. */
+ * Copyright (c) 2026 Sulaiman Alshammari. MIT; see ../LICENSE. */
 .code64
 .section .text,"ax",@progbits
 .extern desktop_input_irq

@@ -1,4 +1,4 @@
-/* Copyright (c) 2026 Suliman Alshammari. MIT; see ../LICENSE.
+/* Copyright (c) 2026 Sulaiman Alshammari. MIT; see ../LICENSE.
  *
  * The document window's text: a bounded UTF-8 buffer with a caret, paragraph
  * directions and line wrapping. Freestanding and free of allocation; the host

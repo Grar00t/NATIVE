@@ -1,4 +1,4 @@
-;; Copyright (c) 2026 Suliman Alshammari. MIT; see ../LICENSE.
+;; Copyright (c) 2026 Sulaiman Alshammari. MIT; see ../LICENSE.
 ;;
 ;; The loader's bounded reads, bump allocator and scrub for WebAssembly linear
 ;; memory. Results come in pairs (value, ok), so 0xFFFFFFFF read from memory is

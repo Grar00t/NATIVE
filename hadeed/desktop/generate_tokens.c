@@ -1,4 +1,4 @@
-/* Copyright (c) 2026 Suliman Alshammari. MIT; see ../LICENSE.
+/* Copyright (c) 2026 Sulaiman Alshammari. MIT; see ../LICENSE.
  * Generates build/desktop/c11_tokens.h from DTCG c11.tokens.json. */
 #include <ctype.h>
 #include <math.h>

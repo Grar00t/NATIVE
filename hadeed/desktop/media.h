@@ -1,4 +1,4 @@
-/* Copyright (c) 2026 Suliman Alshammari. MIT; see ../LICENSE.
+/* Copyright (c) 2026 Sulaiman Alshammari. MIT; see ../LICENSE.
  *
  * Still picture decoding into memory the caller owns. A decoder writes straight
  * into the surface: no allocation and no intermediate copy. The surface is one
