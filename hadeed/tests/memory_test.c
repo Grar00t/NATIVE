@@ -4,7 +4,11 @@
 #include <string.h>
 
 #define PAGE HADEED_PAGE_SIZE
-#define BASE (2UL * 1024 * 1024)
+/* First allocatable byte: memory.c reserves everything below LOW_RESERVED_END,
+ * 4 MiB since commit 29e138e raised the desktop kernel's load limit. The page
+ * just below BASE is reserved, which overlap_and_rounding and
+ * allocation_lifetime rely on. */
+#define BASE (4UL * 1024 * 1024)
 #define LIMIT (HADEED_MAX_PHYS_PAGES * PAGE)
 #define CHECK(expr) do { if (!(expr)) { \
     fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #expr); exit(1); \
