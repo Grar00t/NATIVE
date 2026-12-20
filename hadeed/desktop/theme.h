@@ -1,4 +1,4 @@
-/* Copyright (c) 2026 Suliman Alshammari. MIT; see ../LICENSE.
+/* Copyright (c) 2026 Sulaiman Alshammari. MIT; see ../LICENSE.
  *
  * The flat desktop theme: the generated palette[] and integer drawing
  * primitives on an Olive.c canvas. Solid fills and 1 px borders only.
