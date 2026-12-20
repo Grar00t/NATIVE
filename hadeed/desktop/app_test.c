@@ -6,6 +6,8 @@
 #include "input_decode.h"
 #include "input_ring.h"
 #include "media.h"
+#include "pe_info.h"
+#include "layout.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -172,6 +174,23 @@ static void keyboard_test(void)
     e = pop_key(&q); CHECK(e.repeat && input_key_command(&e) == DESKTOP_KEY_UP);
     CHECK(ps2_bytes(&q, (const unsigned char[]){0xe0, 0xc8}, 2) == 1); (void)pop_key(&q);
 
+    /* GUI+Up and GUI+Down are window commands, once per press; GUI+Left does
+     * not move the pointer. */
+    CHECK(ps2_bytes(&q, (const unsigned char[]){0xe0, 0x5b, 0xe0, 0x48, 0xe0, 0x48, 0xe0, 0xc8,
+                                               0xe0, 0x50, 0xe0, 0xd0, 0xe0, 0x4b, 0xe0, 0xcb,
+                                               0xe0, 0xdb}, 18) == 9);
+    e = pop_key(&q); CHECK(e.usage == INPUT_USAGE_LEFT_GUI && e.modifiers == INPUT_MOD_LEFT_GUI);
+    e = pop_key(&q); CHECK(input_key_command(&e) == DESKTOP_KEY_MAXIMIZE && input_key_char(&e) == 0);
+    e = pop_key(&q); CHECK(e.repeat && input_key_command(&e) == DESKTOP_KEY_NONE);
+    (void)pop_key(&q);
+    e = pop_key(&q); CHECK(input_key_command(&e) == DESKTOP_KEY_MINIMIZE);
+    (void)pop_key(&q);
+    e = pop_key(&q); CHECK(input_key_command(&e) == DESKTOP_KEY_NONE);
+    (void)pop_key(&q); (void)pop_key(&q);
+    CHECK(ps2_bytes(&q, (const unsigned char[]){0xe0, 0x48, 0xe0, 0xc8}, 4) == 2);
+    e = pop_key(&q); CHECK(input_key_command(&e) == DESKTOP_KEY_UP);
+    (void)pop_key(&q);
+
     /* A resync forgets a dangling prefix: 0x4b is then keypad 4 (Num Lock is
      * still on), not the Left arrow. */
     input_queue_ps2_key(&q, 0xe0);
@@ -302,6 +321,168 @@ static void mouse_test(void)
     CHECK(packets_seen == INPUT_MOUSE_QUEUE && total == (int)INPUT_MOUSE_QUEUE + 4 && p.buttons == 1);
     input_queue_hid_mouse(&q, (const unsigned char[2]){1, 1}, 2);
     CHECK(input_queue_mouse_count(&q) == 0);
+}
+
+static int same_box(struct box a, struct box b)
+{
+    return a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h;
+}
+
+static int overlap(struct box a, struct box b)
+{
+    return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+}
+
+static int inside_box(struct box inner, struct box outer)
+{
+    return inner.x >= outer.x && inner.y >= outer.y && inner.w > 0 && inner.h > 0 &&
+           inner.x + inner.w <= outer.x + outer.w && inner.y + inner.h <= outer.y + outer.h;
+}
+
+/* Taskbar, launcher, build stamp and icons at the boot size and two wider
+ * ones, in both directions. */
+static void layout_test(void)
+{
+    /* The boot geometry is exactly the one check.cpp probes. */
+    CHECK(TASK_Y == 730 && TASK_H == 38);
+    CHECK(same_box(layout_taskbar(SCREEN_W, SCREEN_H), (struct box){0, 730, 1024, 38}));
+    static const struct box boot_slots[TASK_SLOT_COUNT] = {
+        {4, 734, 104, 30}, {112, 734, 144, 30}, {260, 734, 144, 30}, {408, 734, 144, 30},
+        {784, 734, 44, 30}, {832, 734, 88, 30}, {924, 734, 96, 30},
+    };
+    for (int slot = 0; slot < TASK_SLOT_COUNT; ++slot) {
+        CHECK(same_box(task_box(slot, 0), boot_slots[slot]));
+        CHECK(same_box(task_box(slot, 1), box_mirror_rtl(boot_slots[slot], SCREEN_W, 1)));
+    }
+    CHECK(same_box(layout_launcher_menu(SCREEN_W, SCREEN_H, 0), (struct box){0, 554, 220, 176}));
+    CHECK(same_box(launcher_row_box(0, 0), (struct box){8, 562, 204, 32}));
+    CHECK(same_box(launcher_row_box(4, 1), (struct box){1024 - 8 - 204, 690, 204, 32}));
+    CHECK(same_box(layout_build_stamp(SCREEN_W, SCREEN_H, 0), (struct box){812, 702, 200, 16}));
+    CHECK(same_box(layout_task_box(TASK_SLOT_COUNT, SCREEN_W, SCREEN_H, 0), (struct box){0, 0, 0, 0}));
+
+    static const struct { int w, h; } sizes[] = {{1024, 768}, {1366, 768}, {1920, 1080}};
+    for (unsigned k = 0; k < sizeof sizes / sizeof sizes[0]; ++k) {
+        const int fw = sizes[k].w, fh = sizes[k].h;
+        const struct box bar = layout_taskbar(fw, fh), work = layout_workspace(fw, fh);
+        CHECK(bar.y == fh - 38 && bar.h == 38 && bar.w == fw && work.h == bar.y);
+        for (int rtl = 0; rtl < 2; ++rtl) {
+            for (int a = 0; a < TASK_SLOT_COUNT; ++a) {
+                const struct box b = layout_task_box(a, fw, fh, rtl);
+                CHECK(inside_box(b, bar) && b.y == bar.y + TASK_ITEM_INSET);
+                CHECK(same_box(box_mirror_rtl(box_mirror_rtl(b, fw, 1), fw, 1), b));
+                CHECK(same_box(b, box_mirror_rtl(layout_task_box(a, fw, fh, !rtl), fw, 1)));
+                for (int c = a + 1; c < TASK_SLOT_COUNT; ++c)
+                    CHECK(!overlap(b, layout_task_box(c, fw, fh, rtl)));
+            }
+            /* The tray keeps its distance from the trailing edge. */
+            const struct box clock = layout_task_box(TASK_CLOCK, fw, fh, rtl);
+            CHECK(rtl ? clock.x == 4 : clock.x + clock.w == fw - 4);
+            const struct box menu = layout_launcher_menu(fw, fh, rtl);
+            CHECK(menu.y + menu.h == bar.y && inside_box(menu, work));
+            CHECK(rtl ? menu.x + menu.w == fw : menu.x == 0);
+            for (int row = 0; row < LAUNCHER_ROWS; ++row)
+                CHECK(inside_box(layout_launcher_row(row, fw, fh, rtl), menu));
+            const struct box stamp = layout_build_stamp(fw, fh, rtl);
+            CHECK(inside_box(stamp, work));
+            for (int a = 0; a < 6; ++a) {
+                const struct box icon = layout_icon_tile(a, fw, rtl);
+                CHECK(inside_box(icon, work) && !overlap(icon, stamp) && !overlap(icon, menu));
+                for (int c = a + 1; c < 6; ++c) CHECK(!overlap(icon, layout_icon_tile(c, fw, rtl)));
+            }
+        }
+    }
+    /* At boot no icon lies under a window's first position, in either
+     * direction. */
+    static const struct box windows_ltr[] = {
+        {WINDOW_X, WINDOW_Y, WINDOW_W, WINDOW_H}, {TERM_X, TERM_Y, TERM_W, TERM_H},
+        {DOC_X, DOC_Y, DOC_W, DOC_H},
+    };
+    for (int rtl = 0; rtl < 2; ++rtl)
+        for (unsigned w = 0; w < sizeof windows_ltr / sizeof windows_ltr[0]; ++w) {
+            const struct box win = box_mirror_rtl(windows_ltr[w], SCREEN_W, rtl);
+            CHECK(inside_box(win, layout_workspace(SCREEN_W, SCREEN_H)));
+            for (int a = 0; a < 6; ++a) CHECK(!overlap(layout_icon_tile(a, SCREEN_W, rtl), win));
+        }
+}
+
+static void put16(unsigned char *p, unsigned v) { p[0] = (unsigned char)v; p[1] = (unsigned char)(v >> 8); }
+static void put32(unsigned char *p, unsigned long v) { put16(p, (unsigned)(v & 0xffff)); put16(p + 2, (unsigned)(v >> 16)); }
+
+/* A minimal PE32+: one .text section with the entry point in its raw data. */
+#define PE_FIXTURE_BYTES 0x400U
+static void pe_fixture(unsigned char *f)
+{
+    memset(f, 0, PE_FIXTURE_BYTES);
+    f[0] = 'M'; f[1] = 'Z';
+    put32(f + 0x3c, 0x40);
+    memcpy(f + 0x40, "PE\0\0", 4);
+    put16(f + 0x44, 0x8664);          /* machine */
+    put16(f + 0x46, 1);               /* sections */
+    put16(f + 0x54, 240);             /* optional header size */
+    unsigned char *opt = f + 0x58;
+    put16(opt, 0x20b);
+    put32(opt + 16, 0x1000);          /* entry */
+    put32(opt + 24, 0x40000000UL); put32(opt + 28, 0x1); /* image base 0x140000000 */
+    put32(opt + 56, 0x2000);          /* image size */
+    put32(opt + 60, 0x200);           /* headers size */
+    put16(opt + 68, 3);               /* console */
+    unsigned char *sec = opt + 240;
+    memcpy(sec, ".text", 5);
+    put32(sec + 8, 0x100);            /* virtual size */
+    put32(sec + 12, 0x1000);          /* virtual address */
+    put32(sec + 16, 0x200);           /* raw size */
+    put32(sec + 20, 0x200);           /* raw pointer */
+}
+
+static void pe_info_test(void)
+{
+    static unsigned char f[PE_FIXTURE_BYTES], g[PE_FIXTURE_BYTES];
+    struct pe_info info;
+    pe_fixture(f);
+    CHECK(pe_info_read(f, sizeof f, &info) == PE_INFO_OK);
+    CHECK(info.machine == 0x8664 && info.section_count == 1 && info.entry_rva == 0x1000 &&
+          info.image_base == 0x140000000ULL && info.image_size == 0x2000 &&
+          info.headers_size == 0x200 && info.subsystem == 3 && info.entry_in_file);
+    CHECK(!strcmp(pe_info_machine_name(info.machine), "x86-64") && pe_info_machine_name(0x14c) == NULL);
+    CHECK(!strcmp(pe_info_subsystem_name(3), "console") && !strcmp(pe_info_subsystem_name(9), "other"));
+    /* Every truncation that cuts the headers is refused; one that cuts only
+     * the raw data leaves the entry point outside the file. */
+    const size_t table_end = 0x58 + 240 + 40;
+    for (size_t n = 0; n < sizeof f; ++n) {
+        const int status = pe_info_read(f, n, &info);
+        if (n < table_end) CHECK(status != PE_INFO_OK);
+        else CHECK(status == PE_INFO_OK && info.entry_in_file == (n >= 0x201));
+    }
+    struct { size_t at; unsigned value, width; int status; } damage[] = {
+        {0, 'X', 1, PE_INFO_NO_MZ},
+        {0x3c, 0x10, 4, PE_INFO_BAD_NT_OFFSET},
+        {0x3c, 0x3f0, 4, PE_INFO_BAD_NT_OFFSET},
+        {0x41, 'X', 1, PE_INFO_NO_PE},
+        {0x58, 0x10b, 2, PE_INFO_NOT_PE32_PLUS},
+        {0x54, 100, 2, PE_INFO_NOT_PE32_PLUS},
+        {0x46, 0, 2, PE_INFO_BAD_SECTIONS},
+        {0x46, PE_INFO_MAX_SECTIONS + 1, 2, PE_INFO_BAD_SECTIONS},
+        {0x46, 20, 2, PE_INFO_BAD_SECTIONS},
+    };
+    for (unsigned i = 0; i < sizeof damage / sizeof damage[0]; ++i) {
+        memcpy(g, f, sizeof g);
+        if (damage[i].width == 1) g[damage[i].at] = (unsigned char)damage[i].value;
+        else if (damage[i].width == 2) put16(g + damage[i].at, damage[i].value);
+        else put32(g + damage[i].at, damage[i].value);
+        CHECK(pe_info_read(g, sizeof g, &info) == damage[i].status);
+        CHECK(strcmp(pe_info_status_text(damage[i].status), "ok") != 0);
+    }
+    memcpy(g, f, sizeof g); put32(g + 0x3c, 0xffffffffUL);
+    CHECK(pe_info_read(g, sizeof g, &info) == PE_INFO_BAD_NT_OFFSET);
+    memcpy(g, f, sizeof g); put32(g + 0x58 + 16, 0x5000);
+    CHECK(pe_info_read(g, sizeof g, &info) == PE_INFO_OK && !info.entry_in_file);
+    CHECK(pe_info_read(NULL, 0, &info) != PE_INFO_OK && pe_info_read(f, sizeof f, NULL) != PE_INFO_OK);
+    /* Random damage to the headers never reads outside the buffer. */
+    for (unsigned round = 0; round < 20000; ++round) {
+        memcpy(g, f, sizeof g);
+        for (unsigned k = 0; k < 4; ++k) g[draw(table_end)] = (unsigned char)draw(256);
+        (void)pe_info_read(g, draw(sizeof g + 1), &info);
+    }
 }
 
 static void document_test(void)
@@ -495,9 +676,11 @@ int main(void)
     keyboard_test();
     usb_keyboard_test();
     mouse_test();
+    layout_test();
+    pe_info_test();
     document_test();
     document_sweep();
     media_test();
-    puts("DESKTOP_APP_TEST=PASS input_decode=3 edits=60000 damaged_pictures=100000");
+    puts("DESKTOP_APP_TEST=PASS input_decode=3 layout_sizes=3 damaged_pe=20000 edits=60000 damaged_pictures=100000");
     return 0;
 }

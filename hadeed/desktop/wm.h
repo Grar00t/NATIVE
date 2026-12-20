@@ -57,5 +57,15 @@ int wm_maximize(struct wm *manager, uint32_t id);
 int wm_restore(struct wm *manager, uint32_t id);
 int wm_focus(struct wm *manager, uint32_t id);
 int wm_close(struct wm *manager, uint32_t id);
+/* Moves a window in WM_NORMAL mode; the new bounds must fit the workspace.
+ * They also become the bounds a later restore returns to. */
+int wm_move(struct wm *manager, uint32_t id, struct wm_rect bounds);
+/* Reflects every window, and every saved restore position, across the
+ * vertical centre line, for a change of layout direction. */
+void wm_mirror(struct wm *manager);
+/* enum wm_mode of a window, or -1 when there is none with that id. */
+int wm_mode(const struct wm *manager, uint32_t id);
+/* Current bounds of a window; -1 when there is none with that id. */
+int wm_bounds(const struct wm *manager, uint32_t id, struct wm_rect *out);
 
 #endif

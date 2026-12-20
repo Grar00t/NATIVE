@@ -98,7 +98,7 @@ int input_queue_pop_mouse(struct input_queue *queue, struct input_mouse_packet *
 char input_key_char(const struct input_key_event *event);
 /* The desktop command for a press, or DESKTOP_KEY_NONE. Arrow keys (and the
  * keypad arrows with Num Lock off) repeat; the other commands fire once per
- * physical press. */
+ * physical press. While GUI is held only GUI+Up and GUI+Down mean anything. */
 unsigned input_key_command(const struct input_key_event *event);
 
 #endif

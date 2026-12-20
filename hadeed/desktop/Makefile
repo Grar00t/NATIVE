@@ -22,7 +22,7 @@ CFLAGS := -std=c11 -Oz -ffunction-sections -fdata-sections -Wall -Wextra -Wpedan
 
 C_SOURCES := kernel/idt.c kernel/pic.c kernel/pit.c kernel/memory.c \
              kernel/heap.c kernel/ata.c kernel/fat32.c kernel/pci.c kernel/pci_cfg.c kernel/disk.c kernel/ahci.c kernel/nvme.c kernel/xhci.c \
-             desktop/document.c desktop/media.c desktop/main.c desktop/input.c desktop/input_decode.c desktop/third_party_wiring.c desktop/native_app.c desktop/plutovg_stubs.c \
+             desktop/document.c desktop/media.c desktop/main.c desktop/input.c desktop/input_decode.c desktop/wm.c desktop/pe_info.c desktop/third_party_wiring.c desktop/native_app.c desktop/plutovg_stubs.c \
              kernel/native_object.c tests/exclusive_harness.c \
              kernel/net_stack.c kernel/net_dev.c kernel/e1000.c kernel/virtio_net.c kernel/dma.c kernel/fw_cfg.c \
              kernel/audio_ring.c kernel/audio_dev.c kernel/hda.c
@@ -50,6 +50,7 @@ PLUTOVG_OBJS := $(patsubst desktop/%.c,$(BUILD)/desktop/%.o,$(PLUTOVG_SRCS))
 TEXT_OBJS := $(BUILD)/desktop/text/text.o $(TEXT_GEN)/sheenbidi.o
 
 $(BUILD)/desktop/main.o: CFLAGS += -Idesktop/text -I$(TEXT_GEN) -Icompat
+$(BUILD)/desktop/pe_info.o: CFLAGS += -Icompat
 $(BUILD)/desktop/main.o: desktop/input.h desktop/theme.h desktop/layout.h desktop/icon_grid.h desktop/third_party/olive.c \
                          desktop/text/text.h $(TEXT_GEN)/atlas.h $(BUILD)/icons.h \
                          $(BUILD)/c11_tokens.h compat/win32_dispatch.h
@@ -142,13 +143,24 @@ $(BUILD)/rtc-test: desktop/rtc_test.c desktop/rtc.h
 rtc-test: $(BUILD)/rtc-test
 	$(BUILD)/rtc-test
 
+$(BUILD)/wm-test: desktop/wm_test.c desktop/wm.c desktop/wm.h
+	mkdir -p $(dir $@)
+	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror $(APP_TEST_CFLAGS) -Idesktop \
+	    desktop/wm_test.c desktop/wm.c -o $@
+
+wm-test: $(BUILD)/wm-test
+	$(BUILD)/wm-test
+
 APP_TEST_CFLAGS ?=
 $(BUILD)/app-test: desktop/app_test.c desktop/document.c desktop/document.h desktop/media.c \
                    desktop/media.h desktop/input_ring.h desktop/input.h desktop/input_decode.c \
-                   desktop/input_decode.h desktop/text/utf8.h
+                   desktop/input_decode.h desktop/text/utf8.h desktop/box.h desktop/layout.h \
+                   desktop/pe_info.c desktop/pe_info.h compat/pe_loader.c compat/pe_loader.h \
+                   compat/mem_pool.c compat/mem_pool.h
 	mkdir -p $(dir $@)
-	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror $(APP_TEST_CFLAGS) -Idesktop \
-	    desktop/app_test.c desktop/document.c desktop/media.c desktop/input_decode.c -o $@
+	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror $(APP_TEST_CFLAGS) -Idesktop -Icompat \
+	    desktop/app_test.c desktop/document.c desktop/media.c desktop/input_decode.c \
+	    desktop/pe_info.c compat/pe_loader.c compat/mem_pool.c -o $@
 
 app-test: $(BUILD)/app-test
 	$(BUILD)/app-test
@@ -193,7 +205,7 @@ $(BUILD)/fat32-d.img: $(BUILD)/gen-fat32-fixture $(BUILD)/gen-app-fixture build/
 fat32-test: $(BUILD)/fat32-test $(BUILD)/fat32-d.img
 	$(BUILD)/fat32-test $(BUILD)/fat32-d.img
 
-check: $(IMAGE) text-test rtc-test app-test fat32-test $(BUILD)/desktop-check $(BUILD)/generate-tokens
+check: $(IMAGE) text-test rtc-test wm-test app-test fat32-test $(BUILD)/desktop-check $(BUILD)/generate-tokens
 	$(BUILD)/generate-icons --test desktop/icons.txt
 	$(BUILD)/generate-tokens --test desktop/identity/tokens/c11.tokens.json
 	$(MAKE) -C compat test

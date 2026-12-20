@@ -540,6 +540,32 @@ public:
         pass("DESKTOP_WIN32_CLI");
         type("win32 gui.exe","DESKTOP_WIN32_EXIT 0");
         pass("DESKTOP_WIN32_GUI_EXIT");
+        /* ls, peinfo and about read the FAT32 slave and the live kernel. */
+        type("ls","DESKTOP_LS entries=");
+        pass("TERMINAL_LS");
+        type("peinfo test.exe","DESKTOP_PEINFO machine=0x8664 sections=");
+        type("peinfo note.txt","DESKTOP_PEINFO_ERROR ");
+        pass("TERMINAL_PEINFO");
+        type("about","DESKTOP_ABOUT kernel_bytes=");
+        {
+            const std::string tag="DESKTOP_ABOUT kernel_bytes=";
+            const auto log=healthy();const auto at=log.rfind(tag);
+            need(std::stoull(log.substr(at+tag.size()))==fs::file_size(image.parent_path()/"kernel.bin"),
+                 "about reports the size of kernel.bin");
+        }
+        pass("TERMINAL_ABOUT");
+        /* Window modes: GUI+Up and GUI+Down, the taskbar and a titlebar
+         * double-click. The terminal is window 1. */
+        auto gui=[this](const char *arrow){key_down("meta_l");key(arrow);key_up("meta_l");};
+        change([&]{gui("up");},"DESKTOP_WINDOW_MAXIMIZE 1");park();
+        settle("terminal-maximized",[&](const Frame &f){return window_at(f,{0,0,1024,730},true);});
+        change([&]{gui("down");},"DESKTOP_WINDOW_RESTORE 1");
+        change([&]{gui("down");},"DESKTOP_WINDOW_MINIMIZE 1");park();
+        settle("terminal-minimized",[&](const Frame &f){return !indicator(f,terminal_tab);});
+        tap_ltr(terminal_tab,"DESKTOP_WINDOW_RESTORE 1");
+        change([&]{gui("up");},"DESKTOP_WINDOW_MAXIMIZE 1");
+        move(512,12);change([this]{click();click();},"DESKTOP_WINDOW_RESTORE 1");
+        pass("WINDOW_MAXIMIZE_MINIMIZE_RESTORE");
         change([this]{key("esc");},"DESKTOP_TERMINAL_CLOSE");
         std::string report;for(const auto &line:golden_failures)report+="\n  "+line;
         need(golden_failures.empty(),"golden frames differ:"+report);

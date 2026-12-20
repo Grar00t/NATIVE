@@ -19,6 +19,8 @@
 #include "xhci.h"
 #include "pci.h"
 #include "document.h"
+#include "wm.h"
+#include "pe_info.h"
 #include "media.h"
 #include "win32_dispatch.h"
 #include "net_dev.h"
@@ -61,6 +63,15 @@ static struct { int open; struct box r; } windows[WIN_COUNT] = {
 };
 static int z_order[WIN_COUNT] = {WIN_TERMINAL, WIN_MEMORY, WIN_DOCUMENT}; /* bottom to top */
 static int dragging, drag_dx, drag_dy, drag_window;
+/* Window modes (normal, minimized, maximized) and restore positions. main.c
+ * keeps open/closed and the stacking order; wm.c keeps the modes. */
+static struct wm shell_wm;
+/* Two presses on one titlebar within this many 100 Hz ticks maximize or
+ * restore the window. */
+#define DOUBLE_CLICK_TICKS 50U
+#define DOUBLE_CLICK_SLOP 4
+static u64 title_click_tick;
+static int title_click_window = WIN_NONE, title_click_x, title_click_y;
 
 /* The terminal window. */
 static struct { int theme; int rtl; } ui = {THEME_LIGHT, 1};
@@ -261,6 +272,16 @@ static usize append_number(char *out, usize used, usize size, u64 value)
     return used;
 }
 
+/* "0x" and exactly digits hexadecimal digits. */
+static usize append_hex(char *out, usize used, usize size, u64 value, unsigned digits)
+{
+    used = append(out, used, size, "0x");
+    while (digits-- && used + 1 < size)
+        out[used++] = "0123456789abcdef"[(value >> (digits * 4U)) & 0xfU];
+    out[used] = '\0';
+    return used;
+}
+
 
 static u64 free_page_count(void)
 {
@@ -282,6 +303,8 @@ static void run_win32_file(const char *name);
 static void open_document(void);
 static void set_theme(int theme);
 static void set_language(int rtl);
+static int window_visible(int id);
+static void debug_value(const char *label, u64 value);
 
 static int str_eq(const char *a, const char *b)
 {
@@ -488,6 +511,160 @@ static void native_get_child_item(const char *path)
         term_print("Directory is empty");
 }
 
+/* Builds "D:\NAME" from a terminal argument; an argument that already names
+ * drive D keeps it. Returns 0 for a path on another drive. */
+static int disk_d_path(const char *arg, char *path, usize size)
+{
+    if (arg[0] && arg[1] == ':') {
+        if (arg[0] != 'D' && arg[0] != 'd') return 0;
+        append(path, 0, size, arg);
+        return 1;
+    }
+    append(path, append(path, 0, size, "D:\\"), size, arg);
+    return 1;
+}
+
+struct ls_context { u64 entries; };
+
+static int ls_entry(const struct fat32_dirent *entry, void *user)
+{
+    struct ls_context *ctx = (struct ls_context *)user;
+    char out[TERM_COLS + 1];
+    usize used = 0;
+    if (entry->attr & FAT32_ATTR_DIRECTORY) used = append(out, used, sizeof out, "     <DIR>  ");
+    else {
+        char digits[24];
+        const usize n = append_number(digits, 0, sizeof digits, entry->size);
+        for (usize pad = n; pad < 10; ++pad) used = append(out, used, sizeof out, " ");
+        used = append(out, used, sizeof out, digits);
+        used = append(out, used, sizeof out, "  ");
+    }
+    append(out, used, sizeof out, entry->name);
+    term_print(out);
+    ++ctx->entries;
+    return 0;
+}
+
+/* ls [path]: a directory of the FAT32 volume on disk D. */
+static void term_ls(const char *arg)
+{
+    char path[TERM_COLS + 4];
+    char out[TERM_COLS + 16];
+    struct ls_context ctx = {0};
+    if (!disk_ready) { term_print("ls: no FAT32 volume is mounted on D:"); return; }
+    if (!disk_d_path(arg, path, sizeof path)) { term_print("ls: only drive D: is available"); return; }
+    if (fat32_list_dir(&disk, path, ls_entry, &ctx) != FAT32_OK) {
+        usize used = append(out, 0, sizeof out, "ls: cannot list ");
+        append(out, used, sizeof out, path);
+        term_print(out);
+        return;
+    }
+    usize used = append_number(out, 0, sizeof out, ctx.entries);
+    append(out, used, sizeof out, ctx.entries == 1 ? " entry" : " entries");
+    term_print(out);
+    debug_value("DESKTOP_LS entries=", ctx.entries);
+}
+
+/* peinfo FILE: the PE32+ headers of a file on disk D. */
+static void term_peinfo(const char *arg)
+{
+    char path[TERM_COLS + 4];
+    char out[TERM_COLS + 16];
+    usize used;
+    size_t size = 0;
+    struct pe_info info;
+    if (!*arg) { term_print("usage: peinfo <file.exe>"); return; }
+    if (!disk_ready) { term_print("peinfo: no FAT32 volume is mounted on D:"); return; }
+    if (!disk_d_path(arg, path, sizeof path)) { term_print("peinfo: only drive D: is available"); return; }
+    /* The same 64 KiB limit as win32, from the page allocator. */
+    const u64 phys = page_alloc(4U);
+    if (!phys) { term_print("peinfo: out of memory"); return; }
+    u8 *const bytes = (u8 *)(usize)phys;
+    if (fat32_read_file(&disk, path, bytes, DOC_FILE_BYTES, &size) != FAT32_OK) {
+        page_free(phys, 4U);
+        used = append(out, 0, sizeof out, "peinfo: cannot read ");
+        used = append(out, used, sizeof out, path);
+        append(out, used, sizeof out, " (missing or over 64 KiB)");
+        term_print(out);
+        return;
+    }
+    const int status = pe_info_read(bytes, size, &info);
+    page_free(phys, 4U);
+    if (status != PE_INFO_OK) {
+        used = append(out, 0, sizeof out, "peinfo: ");
+        append(out, used, sizeof out, pe_info_status_text(status));
+        term_print(out);
+        debug_value("DESKTOP_PEINFO_ERROR ", (u64)status);
+        return;
+    }
+    const char *machine = pe_info_machine_name(info.machine);
+    used = append(out, 0, sizeof out, "PE32+ ");
+    used = append(out, used, sizeof out, machine ? machine : "machine");
+    used = append(out, used, sizeof out, " ");
+    used = append_hex(out, used, sizeof out, info.machine, 4);
+    used = append(out, used, sizeof out, ", ");
+    append(out, used, sizeof out, pe_info_subsystem_name(info.subsystem));
+    term_print(out);
+    used = append(out, 0, sizeof out, "entry ");
+    used = append_hex(out, used, sizeof out, info.entry_rva, 8);
+    used = append(out, used, sizeof out, info.entry_in_file ? " in file" : " NOT in file");
+    used = append(out, used, sizeof out, ", base ");
+    append_hex(out, used, sizeof out, info.image_base, 16);
+    term_print(out);
+    used = append_number(out, 0, sizeof out, info.section_count);
+    used = append(out, used, sizeof out, " sections, image ");
+    used = append_number(out, used, sizeof out, info.image_size);
+    used = append(out, used, sizeof out, " B, file ");
+    used = append_number(out, used, sizeof out, size);
+    append(out, used, sizeof out, " B");
+    term_print(out);
+    used = append(out, 0, sizeof out, "DESKTOP_PEINFO machine=");
+    append_hex(out, used, sizeof out, info.machine, 4);
+    debug_text(out);
+    debug_value(" sections=", info.section_count);
+}
+
+/* desktop/linker.ld loads the kernel at 1 MiB and asserts it is at most
+ * 512 KiB; __kernel_file_end marks the end of the loaded bytes. */
+#define KERNEL_LOAD_ADDRESS 0x00100000UL
+#define KERNEL_FILE_LIMIT 524288UL
+extern const char __kernel_file_end[];
+
+/* about: what this desktop is and what it runs with, from live values. */
+static void term_about(void)
+{
+    char out[TERM_COLS + 16];
+    usize used;
+    const u64 kernel_bytes = (u64)(usize)__kernel_file_end - KERNEL_LOAD_ADDRESS;
+    term_print("Hadeed desktop, x86-64 freestanding C11, no libc\n"
+               "renderer olive.c + SheenBidi + Noto glyph atlas");
+    used = append_number(out, 0, sizeof out, SCREEN_W);
+    used = append(out, used, sizeof out, "x");
+    used = append_number(out, used, sizeof out, SCREEN_H);
+    used = append(out, used, sizeof out, "x32 VBE, theme ");
+    used = append(out, used, sizeof out, ui.theme == THEME_DARK ? "dark" : "light");
+    used = append(out, used, sizeof out, ", lang ");
+    append(out, used, sizeof out, ui.rtl ? "ar (RTL)" : "en (LTR)");
+    term_print(out);
+    used = append(out, 0, sizeof out, "kernel.bin ");
+    used = append_number(out, used, sizeof out, kernel_bytes);
+    used = append(out, used, sizeof out, " of ");
+    used = append_number(out, used, sizeof out, KERNEL_FILE_LIMIT);
+    used = append(out, used, sizeof out, " B (");
+    used = append_number(out, used, sizeof out, KERNEL_FILE_LIMIT - kernel_bytes);
+    append(out, used, sizeof out, " B free)");
+    term_print(out);
+    used = append(out, 0, sizeof out, "pages ");
+    used = append_number(out, used, sizeof out, usable_pages);
+    used = append(out, used, sizeof out, " usable, ");
+    used = append_number(out, used, sizeof out, free_page_count());
+    used = append(out, used, sizeof out, " free; back buffer ");
+    used = append_number(out, used, sizeof out, BACK_BYTES);
+    append(out, used, sizeof out, " B");
+    term_print(out);
+    debug_value("DESKTOP_ABOUT kernel_bytes=", kernel_bytes);
+}
+
 static void term_run(const char *cmd)
 {
     char out[160];
@@ -501,12 +678,15 @@ static void term_run(const char *cmd)
                    "uptime   time since boot, from the PIT at 100 Hz\n"
                    "date     wall clock from the CMOS RTC\n"
                    "ver      kernel and desktop build\n"
+                   "about    build, renderer, display and memory figures\n"
                    "echo X   print X\n"
                    "theme    switch theme: theme [light|dark]\n"
                    "lang     switch language: lang [en|ar]\n"
                    "memwin   open or close the memory window\n"
                    "open X   show text or picture X from disk D\n"
                    "win32 X  run PE32+ X from disk D\n"
+                   "ls [P]   list directory P of disk D\n"
+                   "peinfo X PE32+ headers of file X on disk D\n"
                    "clear    clear the screen\n"
                    "reboot   restart the machine");
     } else if (str_eq(cmd, "Get-Memory") ||
@@ -569,13 +749,20 @@ static void term_run(const char *cmd)
         else if (str_eq(arg, "ar")) set_language(1);
         else term_print("usage: lang [en|ar]");
     } else if (str_eq(cmd, "memwin")) {
-        set_window(!windows[WIN_MEMORY].open);
+        set_window(!window_visible(WIN_MEMORY));
     } else if ((arg = after_word(cmd, "open"))) {
         if (*arg) open_file(arg);
         else open_document();
     } else if ((arg = after_word(cmd, "win32"))) {
         if (*arg) run_win32_file(arg);
         else term_print("usage: win32 <file.exe>");
+    } else if ((arg = after_word(cmd, "ls"))) {
+        term_ls(arg);
+    } else if ((arg = after_word(cmd, "peinfo"))) {
+        term_peinfo(arg);
+    } else if ((arg = after_word(cmd, "about"))) {
+        if (*arg) term_print("usage: about");
+        else term_about();
     } else if (str_eq(cmd, "clear")) {
         term_count = 0;
     } else if (str_eq(cmd, "reboot")) {
@@ -589,9 +776,27 @@ static void term_run(const char *cmd)
     }
 }
 
+static int window_mode(int id)
+{
+    return wm_mode(&shell_wm, (uint32_t)id);
+}
+
+/* Open and not minimized: drawn, hit-tested and able to take focus. */
+static int window_visible(int id)
+{
+    return windows[id].open && window_mode(id) != WM_MINIMIZED;
+}
+
+static void sync_window_bounds(int id)
+{
+    struct wm_rect r;
+    if (wm_bounds(&shell_wm, (uint32_t)id, &r) == 0)
+        windows[id].r = (struct box){r.x, r.y, r.w, r.h};
+}
+
 static int top_window(void)
 {
-    for (int i = WIN_COUNT; i--;) if (windows[z_order[i]].open) return z_order[i];
+    for (int i = WIN_COUNT; i--;) if (window_visible(z_order[i])) return z_order[i];
     return WIN_NONE;
 }
 
@@ -608,7 +813,7 @@ static void cycle_window(void)
     int seen_top = 0;
     for (int i = WIN_COUNT; i--;) {
         const int id = z_order[i];
-        if (!windows[id].open) continue;
+        if (!window_visible(id)) continue;
         if (!seen_top) {
             seen_top = 1;
             continue;
@@ -619,10 +824,44 @@ static void cycle_window(void)
     }
 }
 
-/* Returns 1 when the window changed state. Opening also raises it. */
+static void restore_window(int id)
+{
+    if (wm_restore(&shell_wm, (uint32_t)id) != 0) return;
+    sync_window_bounds(id);
+    raise_window(id);
+    dragging = 0;
+    debug_value("DESKTOP_WINDOW_RESTORE ", (u64)id);
+}
+
+static void maximize_window(int id)
+{
+    if (!window_visible(id) || window_mode(id) == WM_MAXIMIZED) return;
+    if (wm_maximize(&shell_wm, (uint32_t)id) != 0) return;
+    sync_window_bounds(id);
+    raise_window(id);
+    dragging = 0;
+    debug_value("DESKTOP_WINDOW_MAXIMIZE ", (u64)id);
+}
+
+static void minimize_window(int id)
+{
+    if (!window_visible(id) || wm_minimize(&shell_wm, (uint32_t)id) != 0) return;
+    dragging = 0;
+    debug_value("DESKTOP_WINDOW_MINIMIZE ", (u64)id);
+}
+
+/* Returns 1 when the window changed state. Opening also raises it, and brings
+ * a minimized window back; a closed window reopens in normal mode. */
 static int show_window(int id, int value)
 {
+    if (value && windows[id].open && window_mode(id) == WM_MINIMIZED) {
+        restore_window(id);
+        return 1;
+    }
     if (windows[id].open == value) return 0;
+    if (!value)
+        for (int step = 0; step < 2 && window_mode(id) != WM_NORMAL; ++step)
+            if (wm_restore(&shell_wm, (uint32_t)id) == 0) sync_window_bounds(id);
     windows[id].open = value;
     dragging = 0;
     if (value) raise_window(id);
@@ -945,11 +1184,9 @@ static void set_language(int rtl)
     if (ui.rtl == rtl) return;
     ui.rtl = rtl;
     dragging = 0;
-    for (int id = 0; id < WIN_COUNT; ++id) {
-        struct box *w = &windows[id].r;
-        w->x = clamp(SCREEN_W - (w->x + w->w), 0, SCREEN_W - w->w);
-        w->y = clamp(w->y, 0, TASK_Y - w->h);
-    }
+    /* Every window, and where each would restore to, changes sides. */
+    wm_mirror(&shell_wm);
+    for (int id = 0; id < WIN_COUNT; ++id) sync_window_bounds(id);
     update_document();
     debug_text(rtl ? "DESKTOP_LANG ar\n" : "DESKTOP_LANG en\n");
 }
@@ -1045,6 +1282,20 @@ static void click_window(int id, int x, int y)
         if (id == WIN_MEMORY) debug_text("DESKTOP_CLOSE_CLICK\n");
         close_window(id);
     } else if (y < r.y + TITLE_H) {
+        const int near = x - title_click_x <= DOUBLE_CLICK_SLOP && title_click_x - x <= DOUBLE_CLICK_SLOP &&
+                         y - title_click_y <= DOUBLE_CLICK_SLOP && title_click_y - y <= DOUBLE_CLICK_SLOP;
+        if (title_click_window == id && near && g_ticks - title_click_tick <= DOUBLE_CLICK_TICKS) {
+            title_click_window = WIN_NONE;
+            if (window_mode(id) == WM_MAXIMIZED) restore_window(id);
+            else maximize_window(id);
+            return;
+        }
+        title_click_window = id;
+        title_click_tick = g_ticks;
+        title_click_x = x;
+        title_click_y = y;
+        /* A maximized window fills the workspace and does not move. */
+        if (window_mode(id) != WM_NORMAL) return;
         dragging = 1;
         drag_window = id;
         drag_dx = x - r.x;
@@ -1054,20 +1305,20 @@ static void click_window(int id, int x, int y)
 
 static void click_taskbar(int x, int y)
 {
-    if (box_has(box_mirror_rtl(task_memory_ltr, ui.rtl), x, y)) {
+    if (box_has(task_box(TASK_MEMORY, ui.rtl), x, y)) {
         debug_text("DESKTOP_TASKBAR_CLICK\n");
         if (top_window() == WIN_MEMORY) set_window(0);
         else open_memory();
-    } else if (box_has(box_mirror_rtl(task_terminal_ltr, ui.rtl), x, y)) {
+    } else if (box_has(task_box(TASK_TERMINAL, ui.rtl), x, y)) {
         if (top_window() == WIN_TERMINAL) set_terminal(0);
         else open_terminal();
     } else if (windows[WIN_DOCUMENT].open &&
-               box_has(box_mirror_rtl(task_document_ltr, ui.rtl), x, y)) {
+               box_has(task_box(TASK_DOCUMENT, ui.rtl), x, y)) {
         if (top_window() == WIN_DOCUMENT) set_document(0);
         else open_document();
-    } else if (box_has(box_mirror_rtl(theme_toggle_ltr, ui.rtl), x, y)) {
+    } else if (box_has(task_box(TASK_THEME, ui.rtl), x, y)) {
         run_action(ACTION_THEME);
-    } else if (box_has(box_mirror_rtl(lang_toggle_ltr, ui.rtl), x, y)) {
+    } else if (box_has(task_box(TASK_LANGUAGE, ui.rtl), x, y)) {
         run_action(ACTION_LANGUAGE);
     }
 }
@@ -1076,12 +1327,12 @@ static void click_taskbar(int x, int y)
  * windows, desktop icons. */
 static void click(int x, int y)
 {
-    if (box_has(box_mirror_rtl(launcher_button_ltr, ui.rtl), x, y)) {
+    if (box_has(task_box(TASK_START, ui.rtl), x, y)) {
         set_launcher(!launcher_open);
         return;
     }
     if (launcher_open) {
-        const int inside = box_has(box_mirror_rtl(launcher_menu_ltr, ui.rtl), x, y);
+        const int inside = box_has(layout_launcher_menu(SCREEN_W, SCREEN_H, ui.rtl), x, y);
         for (int row = 0; row < LAUNCHER_ROWS; ++row)
             if (box_has(launcher_row_box(row, ui.rtl), x, y)) {
                 set_launcher(0);
@@ -1097,7 +1348,7 @@ static void click(int x, int y)
     }
     for (int i = WIN_COUNT; i--;) {
         const int id = z_order[i];
-        if (windows[id].open && box_has(windows[id].r, x, y)) {
+        if (window_visible(id) && box_has(windows[id].r, x, y)) {
             click_window(id, x, y);
             return;
         }
@@ -1140,12 +1391,25 @@ static void text_centered(struct box b, int baseline, const char *utf8, u32 colo
     write_text(&face_ui, b.x + b.w / 2, baseline, ALIGN_CENTER, utf8, color);
 }
 
+/* The wallpaper is a flat grid every GRID_PITCH pixels, so it has two kinds
+ * of row: a grid line, and background crossed by the vertical lines. Both are
+ * rasterized once per theme and copied into each frame. */
+static u32 wallpaper_line_row[SCREEN_W], wallpaper_plain_row[SCREEN_W];
+static int wallpaper_theme = -1;
+
 static void draw_background(void)
 {
-    for (int y = 0; y < TASK_Y; ++y)
-        for (int x = 0; x < SCREEN_W; ++x)
-            OLIVEC_PIXEL(canvas, x, y) =
-                x % GRID_PITCH == 0 || y % GRID_PITCH == 0 ? PAL->grid : PAL->bg_desktop;
+    if (wallpaper_theme != ui.theme) {
+        for (int x = 0; x < SCREEN_W; ++x) {
+            wallpaper_line_row[x] = PAL->grid;
+            wallpaper_plain_row[x] = x % GRID_PITCH == 0 ? PAL->grid : PAL->bg_desktop;
+        }
+        wallpaper_theme = ui.theme;
+    }
+    for (int y = 0; y < TASK_Y; ++y) {
+        const u32 *row = y % GRID_PITCH == 0 ? wallpaper_line_row : wallpaper_plain_row;
+        for (int x = 0; x < SCREEN_W; ++x) OLIVEC_PIXEL(canvas, x, y) = row[x];
+    }
 }
 
 static void draw_window_frame(struct box r, int active, const char *title,
@@ -1280,10 +1544,10 @@ static void draw_document(const struct desktop_input *input)
     }
 }
 
-static void draw_task_item(const struct desktop_input *input, struct box ltr,
+static void draw_task_item(const struct desktop_input *input, int slot,
                            const char *label, int active)
 {
-    const struct box b = box_mirror_rtl(ltr, ui.rtl);
+    const struct box b = task_box(slot, ui.rtl);
     fill(canvas, b, box_has(b, input->x, input->y) ? PAL->bg_panel : PAL->bg_surface);
     frame(canvas, b, PAL->border_control);
     if (active)
@@ -1294,33 +1558,33 @@ static void draw_task_item(const struct desktop_input *input, struct box ltr,
 
 static void draw_taskbar(const struct desktop_input *input)
 {
-    fill(canvas, (struct box){0, TASK_Y, SCREEN_W, TASK_H}, PAL->bg_surface);
+    fill(canvas, layout_taskbar(SCREEN_W, SCREEN_H), PAL->bg_surface);
     fill(canvas, (struct box){0, TASK_Y, SCREEN_W, 1}, PAL->border_control);
-    const struct box start = box_mirror_rtl(launcher_button_ltr, ui.rtl);
+    const struct box start = task_box(TASK_START, ui.rtl);
     fill(canvas, start, PAL->accent);
     text_centered(start, start.y + UI_BASELINE, tr("NATIVE", "حديد"), PAL->accent_text);
-    draw_task_item(input, task_memory_ltr, tr("Memory", "الذاكرة"),
+    draw_task_item(input, TASK_MEMORY, tr("Memory", "الذاكرة"),
                    top_window() == WIN_MEMORY);
-    draw_task_item(input, task_terminal_ltr, tr("Terminal", "الطرفية"),
+    draw_task_item(input, TASK_TERMINAL, tr("Terminal", "الطرفية"),
                    top_window() == WIN_TERMINAL);
     /* This tab exists only while its window is open. */
     if (windows[WIN_DOCUMENT].open)
-        draw_task_item(input, task_document_ltr, tr("Document", "المستند"),
+        draw_task_item(input, TASK_DOCUMENT, tr("Document", "المستند"),
                        top_window() == WIN_DOCUMENT);
-    draw_task_item(input, lang_toggle_ltr, ui.rtl ? "AR" : "EN", 0);
-    draw_task_item(input, theme_toggle_ltr,
+    draw_task_item(input, TASK_LANGUAGE, ui.rtl ? "AR" : "EN", 0);
+    draw_task_item(input, TASK_THEME,
                    ui.theme == THEME_DARK ? tr("Dark", "داكن") : tr("Light", "فاتح"), 0);
     char clock[RTC_TIME_CHARS] = "--:--:--";
     struct rtc_time now;
     if (rtc_read(&now)) rtc_format_time(&now, clock);
-    const struct box tray = box_mirror_rtl(clock_ltr, ui.rtl);
+    const struct box tray = task_box(TASK_CLOCK, ui.rtl);
     write_text_in(&face_ui, tray.x + tray.w / 2, tray.y + UI_BASELINE, ALIGN_CENTER, TEXT_LTR,
                   clock, PAL->text_primary);
 }
 
 static void draw_launcher(const struct desktop_input *input)
 {
-    const struct box menu = box_mirror_rtl(launcher_menu_ltr, ui.rtl);
+    const struct box menu = layout_launcher_menu(SCREEN_W, SCREEN_H, ui.rtl);
     fill(canvas, menu, PAL->bg_surface);
     frame(canvas, menu, PAL->border_control);
     const char *labels[LAUNCHER_ROWS] = {
@@ -1380,18 +1644,18 @@ static void cursor_move(int cx, int cy)
 static int hover_id(int x, int y)
 {
     int id = 1;
-    const struct box fixed_boxes[] = {
-        launcher_button_ltr, task_memory_ltr, task_terminal_ltr, lang_toggle_ltr, theme_toggle_ltr,
+    static const int fixed_slots[] = {
+        TASK_START, TASK_MEMORY, TASK_TERMINAL, TASK_LANGUAGE, TASK_THEME,
     };
-    for (usize i = 0; i < sizeof fixed_boxes / sizeof fixed_boxes[0]; ++i, ++id)
-        if (box_has(box_mirror_rtl(fixed_boxes[i], ui.rtl), x, y)) return id;
+    for (usize i = 0; i < sizeof fixed_slots / sizeof fixed_slots[0]; ++i, ++id)
+        if (box_has(task_box(fixed_slots[i], ui.rtl), x, y)) return id;
     for (int row = 0; row < LAUNCHER_ROWS; ++row, ++id)
         if (launcher_open && box_has(launcher_row_box(row, ui.rtl), x, y)) return id;
     for (int w = 0; w < WIN_COUNT; ++w, ++id)
-        if (windows[w].open && box_has(window_close_box(windows[w].r, ui.rtl), x, y)) return id;
+        if (window_visible(w) && box_has(window_close_box(windows[w].r, ui.rtl), x, y)) return id;
     if (windows[WIN_DOCUMENT].open) {
         if (box_has(document_keys_box(document_rect(), ui.rtl), x, y)) return id;
-        if (box_has(box_mirror_rtl(task_document_ltr, ui.rtl), x, y)) return id + 1;
+        if (box_has(task_box(TASK_DOCUMENT, ui.rtl), x, y)) return id + 1;
     }
     id += 2;
     for (int action = 0; action < ICON_COUNT; ++action, ++id)
@@ -1402,14 +1666,14 @@ static int hover_id(int x, int y)
 static void draw(const struct desktop_input *input)
 {
     draw_background();
-    const struct box stamp = box_mirror_rtl(build_stamp_ltr, ui.rtl);
+    const struct box stamp = layout_build_stamp(SCREEN_W, SCREEN_H, ui.rtl);
     write_text_in(&face_mono, stamp.x, stamp.y + STAMP_BASELINE, ALIGN_LEFT, TEXT_LTR,
                   "HADEED64 1024x768x32", PAL->text_muted);
     for (int action = 0; action < ICON_COUNT; ++action)
         icon_draw(canvas, action, ui.rtl, PAL,
                   box_has(icon_tile_box(action, ui.rtl), input->x, input->y));
     for (int i = 0; i < WIN_COUNT; ++i) {
-        if (!windows[z_order[i]].open) continue;
+        if (!window_visible(z_order[i])) continue;
         if (z_order[i] == WIN_MEMORY) draw_window(input);
         else if (z_order[i] == WIN_TERMINAL) draw_terminal(input);
         else draw_document(input);
@@ -1569,8 +1833,13 @@ void kmain(void)
         audio_dev_self_test() != 0)
         fail("audio_self_test");
     check_storage_fat32();
-    for (int id = 0; id < WIN_COUNT; ++id)
-        windows[id].r = box_mirror_rtl(windows[id].r, ui.rtl);
+    wm_init(&shell_wm, SCREEN_W, SCREEN_H, TASK_Y);
+    for (int id = 0; id < WIN_COUNT; ++id) {
+        windows[id].r = box_mirror_rtl(windows[id].r, SCREEN_W, ui.rtl);
+        const struct box r = windows[id].r;
+        if (wm_create(&shell_wm, (uint32_t)id, (struct wm_rect){r.x, r.y, r.w, r.h}) != 0)
+            fail("wm_create");
+    }
     document_load(&doc, 0, 0);
     update_document();
     if (desktop_input_init(&input, SCREEN_W, SCREEN_H) && !xhci_hid_count())
@@ -1635,7 +1904,7 @@ void kmain(void)
         }
         switch (input.key) {
         case DESKTOP_KEY_MEMORY:
-            if (!typing) { set_window(!windows[WIN_MEMORY].open); changed = 1; }
+            if (!typing) { set_window(!window_visible(WIN_MEMORY)); changed = 1; }
             break;
         case DESKTOP_KEY_ESCAPE:
             if (launcher_open) set_launcher(0);
@@ -1652,6 +1921,16 @@ void kmain(void)
             debug_text("DESKTOP_CTRL_ALT_T\n");
             open_terminal();
             changed = 1;
+            break;
+        case DESKTOP_KEY_MAXIMIZE:
+            if (top_window() != WIN_NONE) { maximize_window(top_window()); changed = 1; }
+            break;
+        case DESKTOP_KEY_MINIMIZE:
+            if (top_window() != WIN_NONE) {
+                if (window_mode(top_window()) == WM_MAXIMIZED) restore_window(top_window());
+                else minimize_window(top_window());
+                changed = 1;
+            }
             break;
         case DESKTOP_KEY_LEFT: input.x -= 12; break;
         case DESKTOP_KEY_RIGHT: input.x += 12; break;
@@ -1674,6 +1953,9 @@ void kmain(void)
             if (x != w->x || y != w->y) {
                 w->x = x;
                 w->y = y;
+                if (wm_move(&shell_wm, (uint32_t)drag_window,
+                            (struct wm_rect){w->x, w->y, w->w, w->h}) != 0)
+                    fail("wm_move");
                 changed = 1;
             }
         }

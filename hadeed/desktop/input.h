@@ -13,7 +13,11 @@ enum desktop_key {
     DESKTOP_KEY_DOWN,
     DESKTOP_KEY_ENTER,
     DESKTOP_KEY_ALT_TAB,
-    DESKTOP_KEY_CTRL_ALT_T
+    DESKTOP_KEY_CTRL_ALT_T,
+    /* GUI+Up maximizes the focused window; GUI+Down restores a maximized one
+     * and minimizes a normal one. */
+    DESKTOP_KEY_MAXIMIZE,
+    DESKTOP_KEY_MINIMIZE
 };
 
 /* Physical keys, numbered as usages of the USB HID Keyboard/Keypad page

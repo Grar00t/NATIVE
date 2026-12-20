@@ -170,3 +170,44 @@ int wm_close(struct wm *manager, uint32_t id)
     refresh_focus(manager);
     return 0;
 }
+
+int wm_move(struct wm *manager, uint32_t id, struct wm_rect bounds)
+{
+    if (!valid_manager(manager) || !fits(manager, &bounds)) return -1;
+    int index = locate(manager, id);
+    if (index < 0 || !manager->windows[index].open ||
+        manager->windows[index].mode != WM_NORMAL) return -1;
+    manager->windows[index].bounds = bounds;
+    manager->windows[index].restore_bounds = bounds;
+    return 0;
+}
+
+static void mirror_rect(const struct wm *m, struct wm_rect *r)
+{
+    if (r->w > 0) r->x = m->screen_width - (r->x + r->w);
+}
+
+void wm_mirror(struct wm *manager)
+{
+    if (!valid_manager(manager)) return;
+    for (uint32_t i = 0; i < manager->count; ++i) {
+        mirror_rect(manager, &manager->windows[i].bounds);
+        mirror_rect(manager, &manager->windows[i].restore_bounds);
+    }
+}
+
+int wm_mode(const struct wm *manager, uint32_t id)
+{
+    if (!valid_manager(manager)) return -1;
+    const int index = locate(manager, id);
+    return index < 0 ? -1 : (int)manager->windows[index].mode;
+}
+
+int wm_bounds(const struct wm *manager, uint32_t id, struct wm_rect *out)
+{
+    if (!valid_manager(manager) || !out) return -1;
+    const int index = locate(manager, id);
+    if (index < 0) return -1;
+    *out = manager->windows[index].bounds;
+    return 0;
+}

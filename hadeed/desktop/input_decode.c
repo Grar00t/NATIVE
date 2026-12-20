@@ -339,6 +339,12 @@ static unsigned arrow_command(unsigned usage, unsigned locks)
 unsigned input_key_command(const struct input_key_event *event)
 {
     if (!event || !event->down) return DESKTOP_KEY_NONE;
+    if (event->modifiers & INPUT_MOD_GUI) {
+        if (event->repeat) return DESKTOP_KEY_NONE;
+        if (event->usage == INPUT_USAGE_UP) return DESKTOP_KEY_MAXIMIZE;
+        if (event->usage == INPUT_USAGE_DOWN) return DESKTOP_KEY_MINIMIZE;
+        return DESKTOP_KEY_NONE;
+    }
     const unsigned arrow = arrow_command(event->usage, event->locks);
     if (arrow != DESKTOP_KEY_NONE) return arrow;
     /* Holding M must not open and close the memory window repeatedly. */

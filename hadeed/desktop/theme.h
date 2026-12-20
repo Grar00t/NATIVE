@@ -6,9 +6,6 @@
 #ifndef HADEED_THEME_H
 #define HADEED_THEME_H
 
-#define SCREEN_W 1024
-#define SCREEN_H 768
-
 /* Olive.c colours are ABGR words. */
 #define THEME_CHANNEL_BITS 8U
 #define THEME_CHANNEL_MAX 255U
@@ -18,13 +15,7 @@
 #define THEME_RGB(r, g, b) THEME_RGBA(r, g, b, THEME_CHANNEL_MAX)
 
 #include "c11_tokens.h"
-
-struct box { int x, y, w, h; };
-
-static int box_has(struct box b, int x, int y)
-{
-    return x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h;
-}
+#include "box.h"
 
 /* Blends color over one pixel by coverage 0..THEME_CHANNEL_MAX. */
 static void put(Olivec_Canvas c, int x, int y, u32 color, unsigned coverage)

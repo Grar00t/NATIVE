@@ -14,12 +14,8 @@ enum desktop_action {
     ACTION_DOCUMENT = ICON_COUNT
 };
 
-#define ICON_COLS 3
-#define ICON_X 16
-#define ICON_Y 16
-#define ICON_TILE 48
-#define ICON_GAP C11_SPACE_3
 #define ICON_ART 24
+_Static_assert(ICON_GAP == C11_SPACE_3, "icon gap follows the C11_SPACE_3 token");
 /* Distances are in 1/16 px. A pixel is fully inked within half the stroke
  * minus half a pixel, and fades to nothing over the next pixel. */
 #define ICON_SUBPIXELS 16
@@ -64,10 +60,7 @@ _Static_assert(sizeof grid_icons / sizeof grid_icons[0] == ICON_COUNT,
 
 static struct box icon_tile_box(int action, int rtl)
 {
-    const int pitch = ICON_TILE + ICON_GAP;
-    return box_mirror_rtl((struct box){ICON_X + action % ICON_COLS * pitch,
-                                       ICON_Y + action / ICON_COLS * pitch,
-                                       ICON_TILE, ICON_TILE}, rtl);
+    return layout_icon_tile(action, SCREEN_W, rtl);
 }
 
 static unsigned icon_isqrt(unsigned value)
