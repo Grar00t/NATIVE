@@ -68,7 +68,7 @@ static void push_text(struct desktop_input*s,char c){
 }
 static char hid_ascii(unsigned usage,int shift){
     if(usage>=4u&&usage<=29u)return (char)((shift?'A':'a')+(int)usage-4);
-    if(usage>=30u&&usage<=38u)return shift?")!@#$%^&*("[usage-30u]:(char)('1'+(int)usage-30);
+    if(usage>=30u&&usage<=38u)return shift?"!@#$%^&*("[usage-30u]:(char)('1'+(int)usage-30);
     if(usage==39u)return shift?')':'0';
     switch(usage){
     case 40:return '\n'; case 42:return '\b'; case 43:return '\t'; case 44:return ' ';
