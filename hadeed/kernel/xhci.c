@@ -21,7 +21,7 @@ static uint64_t dcbaa_phys, cmd_phys, event_phys, erst_phys;
 static unsigned cmd_enq, cmd_cycle, event_deq, event_cycle;
 static struct hid hids[MAX_HID];
 static unsigned hid_count;
-static int last_cmd_code; static unsigned last_cmd_slot;
+static int last_cmd_code, kbd_seen, mouse_seen; static unsigned last_cmd_slot;
 
 static inline void outb(uint16_t p,uint8_t v){__asm__ volatile("outb %0,%1"::"a"(v),"Nd"(p):"memory");}
 static void dbg(const char*s){while(*s)outb(0xE9u,(uint8_t)*s++);}
@@ -84,6 +84,7 @@ static char hid_ascii(unsigned usage,int shift){
 static void handle_report(struct hid*h,struct desktop_input*s){
     uint8_t*r=(uint8_t*)(usize)h->report_phys;
     if(h->kind==1u){ /* keyboard boot report */
+        if(!kbd_seen){kbd_seen=1;dbg("XHCI_KBD_REPORT usage=");dbg_hex(r[2],2);dbg("\n");}
         int shift=(r[0]&0x22u)!=0;
         for(unsigned i=2;i<8u;i++){
             unsigned u=r[i]; if(!u)continue;
@@ -101,6 +102,7 @@ static void handle_report(struct hid*h,struct desktop_input*s){
         if(s&&(r[0]&0x11u))s->key=DESKTOP_KEY_CTRL;
         if(s&&(r[0]&0x44u))s->key=DESKTOP_KEY_ALT;
     }else if(h->kind==2u&&s){ /* mouse boot report */
+        if(!mouse_seen){mouse_seen=1;dbg("XHCI_MOUSE_REPORT dx=");dbg_hex(r[1],2);dbg("\n");}
         unsigned buttons=r[0]&7u;
         s->x+=(int)(int8_t)r[1]; s->y+=(int)(int8_t)r[2];
         s->pressed|=buttons&~s->buttons;
@@ -336,6 +338,7 @@ int xhci_probe_debug(void){
     if(hid_count)dbg("XHCI_TEST=PASS\n");
     return hid_count?0:-6;
 }
+unsigned xhci_hid_count(void){return hid_count;}
 void xhci_poll_input(struct desktop_input*s){
     if(!regs||!s)return;
     for(unsigned i=0;i<64u;i++){

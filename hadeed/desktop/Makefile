@@ -234,6 +234,4 @@ check-storage: $(IMAGE) $(BUILD)/fat32-d.img
 
 .PHONY: check-usb
 check-usb: $(IMAGE) $(BUILD)/fat32-d.img
-	timeout -k 2 12 qemu-system-x86_64 -machine pc,accel=tcg -m 64M -vga std -nic none -snapshot -drive file=build/desktop/hadeed-desktop.img,format=raw,if=ide,index=0,media=disk -drive file=build/desktop/fat32-d.img,format=raw,if=ide,index=1,media=disk -device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0 -device usb-mouse,bus=xhci.0 -boot c -display none -serial none -monitor none -debugcon stdio -global isa-debugcon.iobase=0xe9 -no-reboot </dev/null > /tmp/hadeed-usb.log 2>&1; \
-	grep -E 'XHCI_|READY' /tmp/hadeed-usb.log; \
-	grep -q 'XHCI_HID keyboard' /tmp/hadeed-usb.log && grep -q 'XHCI_HID mouse' /tmp/hadeed-usb.log && grep -q 'XHCI_TEST=PASS' /tmp/hadeed-usb.log && grep -q 'HADEED_DESKTOP_READY' /tmp/hadeed-usb.log && echo USB_CHECK=PASS
+	python3 desktop/check_usb.py

@@ -28,6 +28,7 @@ static unsigned irq_count[2]; /* keyboard, mouse */
 static unsigned input_width, input_height;
 static input_u8 mouse_packet[3];
 static unsigned mouse_phase;
+static unsigned ps2_present;
 static unsigned keyboard_extended, keyboard_skip, keyboard_held, keyboard_shift;
 static unsigned keyboard_shift_keys;
 static unsigned keyboard_modifiers;
@@ -206,6 +207,7 @@ int desktop_input_init(struct desktop_input *state,
     input_u8 config, response;
     if (!state || !width || !height || width > 32768U || height > 32768U)
         return -1;
+    ps2_present = 0U;
     input_width = width;
     input_height = height;
     state->x = (int)(width / 2U);
@@ -242,12 +244,14 @@ int desktop_input_init(struct desktop_input *state,
         response != 0xaaU || input_reply(1U, &response) || response != 0x00U ||
         device_command(1U, 0xf6U) || device_command(1U, 0xf4U) ||
         device_command(0U, 0xf4U)) return -1;
+    ps2_present = 1U;
     return 0;
 }
 
 /* Moves every waiting controller byte to the ring. Interrupts must be off. */
 static void controller_drain(void)
 {
+    if (!ps2_present) return;
     for (unsigned i = 0U; i < INPUT_BATCH_BYTES; ++i) {
         const unsigned status = input_in(INPUT_STATUS_PORT);
         if (!(status & INPUT_OUTPUT_FULL)) return;

@@ -1528,7 +1528,8 @@ void kmain(void)
         windows[id].r = box_mirror_rtl(windows[id].r, ui.rtl);
     document_load(&doc, 0, 0);
     update_document();
-    if (desktop_input_init(&input, SCREEN_W, SCREEN_H)) fail("ps2_initialization");
+    if (desktop_input_init(&input, SCREEN_W, SCREEN_H) && !xhci_hid_count())
+        fail("ps2_initialization");
     pic_remap_irq0();
     desktop_input_irq_enable();
     pit_init_100hz();
