@@ -76,16 +76,22 @@ uint16_t net_checksum(const uint8_t *data, size_t len)
     return sum_fold(sum_add(0U, data, len));
 }
 
-static uint16_t udp_checksum(uint32_t src, uint32_t dst, const uint8_t *udp,
-                             size_t len)
+uint16_t net_transport_checksum(uint32_t src, uint32_t dst, uint8_t proto,
+                                const uint8_t *segment, size_t len)
 {
     uint8_t pseudo[12];
     wr32(pseudo, src);
     wr32(pseudo + 4, dst);
     pseudo[8] = 0U;
-    pseudo[9] = NET_IP_PROTO_UDP;
+    pseudo[9] = proto;
     wr16(pseudo + 10, (uint16_t)len);
-    return sum_fold(sum_add(sum_add(0U, pseudo, sizeof pseudo), udp, len));
+    return sum_fold(sum_add(sum_add(0U, pseudo, sizeof pseudo), segment, len));
+}
+
+static uint16_t udp_checksum(uint32_t src, uint32_t dst, const uint8_t *udp,
+                             size_t len)
+{
+    return net_transport_checksum(src, dst, NET_IP_PROTO_UDP, udp, len);
 }
 
 bool net_iface_init(net_iface_t *iface, const uint8_t mac[NET_MAC_LEN],
@@ -154,6 +160,14 @@ static void arp_store(net_iface_t *iface, net_arp_entry_t *slot, uint32_t ip,
     copy_bytes(slot->mac, mac, NET_MAC_LEN);
     slot->last_used = ++iface->arp_clock;
     slot->valid = true;
+}
+
+void net_set_time(net_iface_t *iface, uint32_t now_ms)
+{
+    if (!iface)
+        return;
+    iface->now_ms = now_ms;
+    iface->has_clock = true;
 }
 
 bool net_arp_lookup(net_iface_t *iface, uint32_t ip, uint8_t mac[NET_MAC_LEN])
@@ -226,6 +240,11 @@ static bool next_hop_mac(net_iface_t *iface, uint32_t dst, uint8_t mac[NET_MAC_L
         ((dst ^ iface->ip) & iface->netmask) == 0U ? dst : iface->gateway;
     if (net_arp_lookup(iface, hop, mac))
         return true;
+    if (iface->has_clock && iface->arp_pending_ip == hop &&
+        (int32_t)(iface->now_ms - iface->arp_pending_ms) < (int32_t)NET_ARP_RETRY_MS)
+        return false;
+    iface->arp_pending_ip = hop;
+    iface->arp_pending_ms = iface->now_ms;
     (void)net_arp_request(iface, hop);
     return false;
 }
@@ -332,6 +351,17 @@ static net_rx_kind_t ipv4_input(net_iface_t *iface, const uint8_t *eth,
         return icmp_input(iface, eth, src, unicast, ip + ihl, total - ihl);
     if (ip[9] == NET_IP_PROTO_UDP)
         return udp_input(iface, src, dst, ip + ihl, total - ihl);
+    if (ip[9] == NET_IP_PROTO_TCP && unicast) {
+        const uint8_t *seg = ip + ihl;
+        const size_t seg_len = total - ihl;
+        if (seg_len < 20U ||
+            net_transport_checksum(src, dst, NET_IP_PROTO_TCP, seg, seg_len) != 0U)
+            return NET_RX_DROPPED;
+        if (!iface->tcp_input)
+            return NET_RX_IGNORED;
+        iface->tcp_input(iface->tcp_ctx, iface, src, seg, seg_len);
+        return NET_RX_TCP;
+    }
     return NET_RX_IGNORED;
 }
 
@@ -398,7 +428,8 @@ bool net_udp_unbind(net_iface_t *iface, uint16_t port)
 int net_udp_send(net_iface_t *iface, uint32_t dst_ip, uint16_t src_port,
                  uint16_t dst_port, const uint8_t *payload, size_t len)
 {
-    if (!iface || iface->ip == 0U || (!payload && len) || dst_port == 0U)
+    if (!iface || (iface->ip == 0U && dst_ip != NET_IPV4_BROADCAST) ||
+        (!payload && len) || dst_port == 0U)
         return NET_ERR_ARG;
     if (len > NET_UDP_PAYLOAD_MAX)
         return NET_ERR_TOO_BIG;
@@ -415,6 +446,21 @@ int net_udp_send(net_iface_t *iface, uint32_t dst_ip, uint16_t src_port,
     uint16_t sum = udp_checksum(iface->ip, dst_ip, udp, ulen);
     wr16(udp + 6, sum ? sum : 0xffffU);
     return eth_send(iface, NET_ETH_HLEN + NET_IPV4_HLEN + ulen);
+}
+
+int net_ipv4_send(net_iface_t *iface, uint32_t dst_ip, uint8_t proto,
+                  const uint8_t *payload, size_t len)
+{
+    if (!iface || iface->ip == 0U || (!payload && len))
+        return NET_ERR_ARG;
+    if (len > NET_MTU - NET_IPV4_HLEN)
+        return NET_ERR_TOO_BIG;
+    uint8_t mac[NET_MAC_LEN];
+    if (!next_hop_mac(iface, dst_ip, mac))
+        return NET_ERR_ARP_PENDING;
+    uint8_t *body = ipv4_header(iface, mac, dst_ip, proto, len);
+    copy_bytes(body, payload, len);
+    return eth_send(iface, NET_ETH_HLEN + NET_IPV4_HLEN + len);
 }
 
 int net_icmp_echo_send(net_iface_t *iface, uint32_t dst_ip, uint16_t ident,

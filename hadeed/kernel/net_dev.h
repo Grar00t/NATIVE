@@ -5,18 +5,22 @@
 /*
  * Network card layer. Probes PCI for an Intel 82540EM (e1000) or a legacy
  * VirtIO network device, brings it up with polled, statically sized
- * descriptor rings, and binds it to one net_iface_t with a fixed IPv4
- * configuration (the QEMU user network: 10.0.2.15/24, gateway 10.0.2.2).
- * The interface only answers traffic addressed to it; it sends nothing on
- * its own unless net_dev_self_test() is called.
+ * descriptor rings, and binds it to one net_iface_t together with the DHCP
+ * client, TCP, the DNS resolver and an HTTP client. The interface starts
+ * with no address and sends nothing until a caller asks: net_dev_dhcp()
+ * (the terminal's dhcp command) or the QEMU-only self tests.
  */
 
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "dhcp.h"
 #include "dma.h"
+#include "dns.h"
+#include "http.h"
 #include "net_stack.h"
 #include "pci.h"
+#include "tcp.h"
 
 #define PCI_VENDOR_INTEL 0x8086U
 #define PCI_DEVICE_E1000 0x100eU
@@ -44,10 +48,33 @@ typedef struct {
     bool (*link_up)(void);
 } net_driver_t;
 
+/* Millisecond clock for timeouts; needs interrupts on. Set before probing. */
+void net_dev_set_clock(uint32_t (*now_ms)(void));
 int net_dev_probe(void);
+/* Receives frames and runs every protocol timer. */
 void net_dev_poll(void);
 net_iface_t *net_dev_iface(void);
-/* Resolves the gateway with ARP and pings it. 0 when both answer. */
+const char *net_dev_driver_name(void);
+const dhcp_client_t *net_dev_dhcp_client(void);
+tcp_stack_t *net_dev_tcp(void);
+
+/* The calls below wait, polling, until done or out of time. */
+/* Leases an address. 0 when bound. */
+int net_dev_dhcp(void);
+/* Releases the lease and clears the address. */
+void net_dev_release(void);
+/* An IPv4 literal or a DNS name. DNS_FAIL_NONE with *ip set. */
+dns_failure_t net_dev_resolve(const char *name, bool over_tcp, uint32_t *ip);
+/* Sends one echo request; its round trip in ms, or -1 when unanswered. */
+int net_dev_ping(uint32_t ip, uint16_t seq, uint32_t timeout_ms);
+/* GET path from host:port into body. HTTP_FAIL_NONE with *response set. */
+http_failure_t net_dev_fetch(uint32_t ip, uint16_t port, const char *host, const char *path,
+                             uint8_t *body, size_t cap, const http_response_t **response);
+
+/* QEMU user network checks, run only when fw_cfg asks. */
+/* Static address, ARP and ping to the gateway. 0 when both answer. */
 int net_dev_self_test(void);
+/* DHCP, DNS over TCP and an HTTP GET against the test's forwarders. */
+int net_dev_stack_test(void);
 
 #endif /* HADEED_KERNEL_NET_DEV_H */

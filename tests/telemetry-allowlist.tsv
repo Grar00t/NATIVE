@@ -4,6 +4,7 @@
 # the digest. Review the new matches (--list), then update the line.
 Makefile	ident	eeff8c639b9ea1e0	Names the make target and scripts of this check.
 hadeed/desktop/components.lock.json	host	412d96e24dc430d6	Records the upstream and repository addresses of vendored files. Data only; no build step reads it to fetch.
+hadeed/desktop/Makefile	host	c79b9115e6a867d6	The net-stack-boot test address. QEMU guestfwd on a restrict=on user network hands guest TCP to it on ports 53 and 80 to tests/net_responder.c over stdin and stdout; nothing leaves the machine.
 hadeed/desktop/rtc_test.c	host	caf73e57bf34f460	The expected clock text 09:42:07 has the shape of an IPv6 address. It is a time of day checked against the formatter; nothing is contacted.
 hadeed/desktop/third_party/sheenbidi/	host	78ebffe55af11128	Licence and specification addresses in comments of the vendored bidirectional text library.
 hadeed/kernel/fonts/font8x8_basic.h	host	924fcff3bc56a518	Source address of the public domain bitmap font, in its header comment.
@@ -77,9 +78,9 @@ hadeed/kernel/xhci.c	host	43288d65c1c72072	Inline assembly constraint separators
 hadeed/desktop/Makefile	nic	8c1158b3fe7eeca9	Builds the e1000 and VirtIO network drivers into the desktop kernel, and net-boot starts QEMU with those cards on a restrict=on user network.
 hadeed/kernel/e1000.c	nic	142e34b9aabedd7d	Polled Intel 82540EM driver for the desktop kernel: rings and MAC setup only. It sends what the stack in net_stack.c gives it.
 hadeed/kernel/e1000.h	nic	e2f4713676609704	Interface of the e1000 driver.
-hadeed/kernel/net_dev.c	nic	fe40744c5a4ff892	Picks the e1000 or VirtIO card from the PCI scan and binds it to the stack. Sends nothing unless a fw_cfg test flag asks for the gateway self test.
-hadeed/kernel/net_dev.h	host	eafdd4f764086095	Comment stating the fixed QEMU user network address 10.0.2.15/24 and gateway 10.0.2.2 that the interface is configured with.
+hadeed/kernel/net_dev.c	nic	fe40744c5a4ff892	Picks the e1000 or VirtIO card from the PCI scan and binds it to the stack. The interface starts with no address and sends nothing until the user runs a network command (dhcp, ping, resolve, fetch) or a fw_cfg test flag starts a QEMU self test.
 hadeed/kernel/net_dev.h	nic	5bb9804e6fd556b3	PCI identifiers of the two supported network cards.
 hadeed/kernel/virtio_net.c	host	51d1bf9f4f7929df	The VirtIO specification section number 4.1.4.8 in a comment has the shape of an IPv4 address. Nothing is contacted.
 hadeed/kernel/virtio_net.c	nic	afa8c87af3882e93	Polled legacy VirtIO network driver for the desktop kernel: virtqueues and MAC setup only.
 hadeed/kernel/virtio_net.h	nic	3db44eaf2cbd250a	Interface of the VirtIO network driver.
+hadeed/tests/net_stack_test.c	host	a7ac6f606646b636	IPv4 text the resolver parser is tested on, valid and malformed. The test runs two simulated interfaces in memory and opens no connection.

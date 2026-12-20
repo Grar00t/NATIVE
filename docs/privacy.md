@@ -14,7 +14,7 @@ sh tests/check-no-telemetry.sh --list   # every match, grouped, with digests
 | Part | Where it runs | Network behaviour found |
 |---|---|---|
 | `hadeed/` text image | The operating system | No network match in any source file. No network driver or stack |
-| `hadeed/` desktop image | The operating system | Polled drivers for the Intel 82540EM (`kernel/e1000.c`) and legacy VirtIO network cards (`kernel/virtio_net.c`), and a small IPv4 stack (`kernel/net_stack.c`): ARP, ICMP echo replies and a UDP port dispatcher. No DNS, TCP or HTTP, and no socket calls. The interface gets the fixed QEMU user network address 10.0.2.15/24 with gateway 10.0.2.2. It only answers ARP and ping traffic addressed to it; it sends nothing on its own. The one exception is the gateway self test (one ARP request and up to three pings to the gateway), which runs only when QEMU passes the fw_cfg file `opt/hadeed/net-test`; on bare hardware the kernel never reads fw_cfg |
+| `hadeed/` desktop image | The operating system | Polled drivers for the Intel 82540EM (`kernel/e1000.c`) and legacy VirtIO network cards (`kernel/virtio_net.c`), and a hand-written IPv4 stack with no socket API: ARP, ICMP echo and UDP (`kernel/net_stack.c`), a DHCP client (`kernel/dhcp.c`), TCP (`kernel/tcp.c`), an A-record DNS resolver over UDP and TCP (`kernel/dns.c`) and a plain HTTP/1.0 GET client (`kernel/http.c`). No TLS. The interface starts with no address and answers nothing. It sends only when the user types a terminal command: `dhcp` broadcasts DHCP requests and then renews the lease on its own until `dhcp release`; `ping`, `resolve` and `fetch` reach the host typed, with DNS going to the server the lease names; `fetch` sends the request line, `Host`, `User-Agent: Hadeed/1`, `Accept` and `Connection` headers and nothing else. No command runs at boot. Two self tests run only when QEMU passes a fw_cfg file: `opt/hadeed/net-test` (static address 10.0.2.15, one ARP request and up to three pings to 10.0.2.2) and `opt/hadeed/net-stack-test` (DHCP, a ping, DNS and an HTTP GET against `tests/net_responder.c`); on bare hardware the kernel never reads fw_cfg |
 | `model/Core_CPP/casper_rag.c` and `local_http_posix.inc`, linked into `niyah-query` and `niyah-hybrid` | Host tools | An HTTP client for a local search proxy. It accepts only `127.0.0.1:<port>` from the `SEARXNG_HOST` environment variable, which has no default. It uses no proxy and follows no redirect. The proxy it talks to may itself contact other machines |
 | `retrieval/` crawler code | Host libraries and tests | URL normalization, `robots.txt` matching, link extraction, a queue and an address classifier. No code fetches a page: `niyah_web_fetch` is declared and never defined |
 | `retrieval/native/niyah_telemetry.c` | Host library | Appends event counters to a local file chosen by its caller, and does nothing unless enabled. It sends nothing. Only its test calls it |
@@ -56,7 +56,12 @@ Two rules have no exception:
   `-nic none`: `hadeed/tests/boot.sh`, run by `make check`, and
   `hadeed/desktop/check.cpp`, run by the desktop check. `make -C hadeed -f
   desktop/Makefile net-boot` starts the desktop image once with each supported
-  card on an isolated user network to test the drivers.
+  card on an isolated user network to test the drivers. `net-stack-boot` does
+  the same with QEMU's own DHCP server, and `guestfwd` rules that hand TCP
+  connections to one test address on ports 53 and 80 to `tests/net_responder.c`
+  through its standard input and output; the DNS server that QEMU would
+  forward to the host's resolver is never queried. `net-stack-test` runs the
+  stack on the host between two simulated interfaces, with no socket.
 
 ## What a pass shows
 
@@ -81,9 +86,13 @@ that the image reaches its success state on a machine without a network card.
   by the desktop client in `retrieval/ui`, or model files obtained later.
 - It reads sources, not behaviour. Booting without a network card shows that the
   image does not need one. The desktop image does drive a supported card when
-  one is present; what it then sends is what the code in `kernel/net_dev.c` and
-  `kernel/net_stack.c` sends, which this check does not trace. On a real
-  network the fixed address 10.0.2.15 may belong to another machine. A real
+  one is present; what it then sends is what the code in `kernel/net_dev.c`,
+  `kernel/net_stack.c`, `kernel/dhcp.c`, `kernel/tcp.c`, `kernel/dns.c` and
+  `kernel/http.c` sends, which this check does not trace. After `dhcp` on a
+  real network the machine is visible there: its MAC address goes to the DHCP
+  server, names typed into `resolve`, `ping` or `fetch` go to the leased DNS
+  server in clear text, and `fetch` traffic is plain HTTP that anyone on the
+  path can read and change. A real
   machine has firmware, boot ROMs and management hardware that can use the
   network and that this repository does not control.
 - A build that skips `make check` skips this check, and anyone who can edit the

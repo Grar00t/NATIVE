@@ -24,9 +24,9 @@ C_SOURCES := kernel/idt.c kernel/pic.c kernel/pit.c kernel/memory.c \
              kernel/heap.c kernel/ata.c kernel/fat32.c kernel/pci.c kernel/pci_cfg.c kernel/disk.c kernel/ahci.c kernel/nvme.c kernel/xhci.c \
              desktop/document.c desktop/media.c desktop/main.c desktop/input.c desktop/input_decode.c desktop/wm.c desktop/pe_info.c desktop/third_party_wiring.c desktop/native_app.c desktop/plutovg_stubs.c \
              kernel/native_object.c tests/exclusive_harness.c \
-             kernel/net_stack.c kernel/net_dev.c kernel/e1000.c kernel/virtio_net.c kernel/dma.c kernel/fw_cfg.c \
+             kernel/user_mode.c kernel/net_stack.c kernel/dhcp.c kernel/tcp.c kernel/dns.c kernel/http.c kernel/net_dev.c kernel/e1000.c kernel/virtio_net.c kernel/dma.c kernel/fw_cfg.c \
              kernel/audio_ring.c kernel/audio_dev.c kernel/hda.c
-ASM_SOURCES := kernel/entry.asm kernel/isr.asm desktop/ps2_irq.asm
+ASM_SOURCES := kernel/entry.asm kernel/isr.asm desktop/ps2_irq.asm kernel/user_entry.asm desktop/user_programs.asm
 COMPAT_C_SOURCES := compat/mem_pool.c compat/pe_loader.c compat/test_pe_loader.c \
                     compat/win32_dispatch.c compat/kernel32_stubs.c compat/user32_gdi_bridge.c compat/msvcrt_stubs.c
 COMPAT_OBJS := $(addprefix $(BUILD)/,$(COMPAT_C_SOURCES:.c=.o)) \
@@ -205,7 +205,7 @@ $(BUILD)/fat32-d.img: $(BUILD)/gen-fat32-fixture $(BUILD)/gen-app-fixture build/
 fat32-test: $(BUILD)/fat32-test $(BUILD)/fat32-d.img
 	$(BUILD)/fat32-test $(BUILD)/fat32-d.img
 
-check: $(IMAGE) text-test rtc-test wm-test app-test fat32-test $(BUILD)/desktop-check $(BUILD)/generate-tokens
+check: $(IMAGE) text-test rtc-test wm-test app-test net-stack-test ring3-boot fat32-test $(BUILD)/desktop-check $(BUILD)/generate-tokens
 	$(BUILD)/generate-icons --test desktop/icons.txt
 	$(BUILD)/generate-tokens --test desktop/identity/tokens/c11.tokens.json
 	$(MAKE) -C compat test
@@ -300,6 +300,68 @@ net-boot: $(IMAGE)
 	grep -E '^(NET_|DESKTOP_FAIL)' $$log || true; \
 	grep -q '^NET_SELF_TEST=PASS$$' $$log || { echo "net-boot: $$nic failed" >&2; exit 1; }; \
 	echo "net-boot: $$nic passed"; done
+
+# Boots once on QEMU's default CPU and once on -cpu max (NX, SMEP and SMAP),
+# runs the ring 3 test programs, and checks that every one ended as expected
+# and that the desktop then reached its ready state.
+RING3_CPUS := qemu64 max
+.PHONY: ring3-boot
+ring3-boot: $(IMAGE)
+	@set -eu; for cpu in $(RING3_CPUS); do \
+	log=$(abspath $(BUILD))/ring3-$$cpu.log; : > $$log; \
+	$(QEMU) -machine pc,accel=tcg -cpu $$cpu -m 64M -vga std -snapshot -nic none \
+	    -fw_cfg name=opt/hadeed/ring3-test,string=1 \
+	    -drive file=$(IMAGE),format=raw -display none -serial none -monitor none \
+	    -debugcon file:$$log -global isa-debugcon.iobase=0xe9 -no-reboot & qpid=$$!; \
+	n=0; while [ $$n -lt $(BOOT_TEST_TIMEOUT) ] && kill -0 $$qpid 2>/dev/null && \
+	    ! grep -Eq 'HADEED_DESKTOP_READY|^DESKTOP_FAIL|^EXC$$' $$log; do sleep 1; n=$$((n + 1)); done; \
+	kill $$qpid 2>/dev/null || true; wait $$qpid 2>/dev/null || true; \
+	grep -E '^(RING3|DESKTOP_FAIL|EXC$$)' $$log || true; \
+	grep -q '^RING3_TEST=PASS$$' $$log && grep -q 'HADEED_DESKTOP_READY' $$log || \
+	    { echo "ring3-boot: $$cpu failed; log $$log" >&2; exit 1; }; \
+	echo "ring3-boot: $$cpu passed"; done
+
+# Host test of DHCP, DNS, TCP and HTTP over two simulated interfaces.
+$(BUILD)/net-stack-test: tests/net_stack_test.c kernel/net_stack.c kernel/net_stack.h \
+                         kernel/dhcp.c kernel/dhcp.h kernel/tcp.c kernel/tcp.h kernel/dns.c \
+                         kernel/dns.h kernel/http.c kernel/http.h kernel/native_object.c
+	mkdir -p $(dir $@)
+	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror $(APP_TEST_CFLAGS) -Ikernel \
+	    tests/net_stack_test.c kernel/net_stack.c kernel/dhcp.c kernel/tcp.c kernel/dns.c \
+	    kernel/http.c kernel/native_object.c -o $@
+
+.PHONY: net-stack-test
+net-stack-test: $(BUILD)/net-stack-test
+	$(BUILD)/net-stack-test
+
+# Boots with each card on a restrict=on user network. QEMU's own DHCP server
+# leases the address; guestfwd hands TCP connections to the test address on
+# ports 53 and 80 to net-responder on the host (stdin and stdout, no socket),
+# so the kernel resolves a name over TCP and fetches a page without any route
+# off the machine. The DHCP server's DNS forwarder is never queried.
+NET_STACK_FORWARDER := 10.0.2.100
+$(BUILD)/net-responder: tests/net_responder.c
+	mkdir -p $(dir $@)
+	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -D_DEFAULT_SOURCE $< -o $@
+
+.PHONY: net-stack-boot
+net-stack-boot: $(IMAGE) $(BUILD)/net-responder
+	@set -eu; for nic in $(NET_BOOT_NICS); do \
+	log=$(abspath $(BUILD))/net-stack-$$nic.log; rlog=$(abspath $(BUILD))/net-stack-$$nic.requests; \
+	: > $$log; : > $$rlog; resp=$(abspath $(BUILD))/net-responder; \
+	$(QEMU) -machine pc,accel=tcg -m 64M -vga std -snapshot \
+	    -netdev "user,id=n0,restrict=on,guestfwd=tcp:$(NET_STACK_FORWARDER):53-cmd:$$resp dns $$rlog,guestfwd=tcp:$(NET_STACK_FORWARDER):80-cmd:$$resp http $$rlog" \
+	    -device $$nic,netdev=n0 -fw_cfg name=opt/hadeed/net-stack-test,string=1 \
+	    -drive file=$(IMAGE),format=raw -display none -serial none -monitor none \
+	    -debugcon file:$$log -global isa-debugcon.iobase=0xe9 -no-reboot & qpid=$$!; \
+	n=0; while [ $$n -lt $(BOOT_TEST_TIMEOUT) ] && kill -0 $$qpid 2>/dev/null && \
+	    ! grep -Eq 'NET_STACK_TEST=|DESKTOP_FAIL' $$log; do sleep 1; n=$$((n + 1)); done; \
+	kill $$qpid 2>/dev/null || true; wait $$qpid 2>/dev/null || true; \
+	grep -E '^(NET_|DESKTOP_FAIL)' $$log || true; cat $$rlog; \
+	grep -q '^NET_STACK_TEST=PASS$$' $$log || { echo "net-stack-boot: $$nic failed" >&2; exit 1; }; \
+	grep -qx 'DNS hadeed.lan' $$rlog && grep -qx 'HTTP GET /hello.txt HTTP/1.0 host=hadeed.lan' $$rlog || \
+	    { echo "net-stack-boot: $$nic: responder did not see the requests" >&2; exit 1; }; \
+	echo "net-stack-boot: $$nic passed"; done
 
 # Boots with an HDA controller and codec whose output QEMU records to a WAV
 # file, asks the kernel through fw_cfg for a test tone, then checks the file.

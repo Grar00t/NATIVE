@@ -22,6 +22,7 @@
 #include "wm.h"
 #include "pe_info.h"
 #include "media.h"
+#include "user_mode.h"
 #include "win32_dispatch.h"
 #include "net_dev.h"
 #include "audio_dev.h"
@@ -43,6 +44,8 @@ __attribute__((used, section(".tail")))
 static const volatile u32 image_tail = IMAGE_TAIL;
 
 volatile u64 g_ticks;
+#define MS_PER_TICK 10U   /* the PIT runs at 100 Hz */
+static uint32_t clock_ms(void) { return (uint32_t)(g_ticks * MS_PER_TICK); }
 extern void idt_install(void);
 extern int idt_check(void);
 extern void pic_remap_irq0(void);
@@ -112,6 +115,13 @@ static unsigned channel(u32 color, unsigned index)
 static void debug_text(const char *s)
 {
     for (; *s; ++s) __asm__ volatile ("outb %0, $0xe9" : : "a" ((u8)*s));
+}
+
+/* One line on the debug console. */
+static void debug_line(const char *s)
+{
+    debug_text(s);
+    debug_text("\n");
 }
 
 static void debug_number(u64 value)
@@ -624,6 +634,277 @@ static void term_peinfo(const char *arg)
     debug_value(" sections=", info.section_count);
 }
 
+/* ---- Network commands: the stack in kernel/net_dev.c waits by polling. */
+
+static usize append_ipv4(char *out, usize used, usize size, u32 ip)
+{
+    for (int shift = 24; shift >= 0; shift -= 8) {
+        used = append_number(out, used, size, (ip >> shift) & 0xffU);
+        if (shift) used = append(out, used, size, ".");
+    }
+    return used;
+}
+
+static int net_ready(const char *command)
+{
+    char out[TERM_COLS + 16];
+    if (!net_dev_iface()) {
+        usize used = append(out, 0, sizeof out, command);
+        append(out, used, sizeof out, ": no supported network card found");
+        term_print(out);
+        return 0;
+    }
+    return 1;
+}
+
+/* net: the card, the address and the protocol counters. */
+static void term_net(void)
+{
+    char out[TERM_COLS + 16];
+    usize used;
+    if (!net_ready("net")) return;
+    const net_iface_t *nif = net_dev_iface();
+    const dhcp_client_t *dc = net_dev_dhcp_client();
+    const tcp_stack_t *tcp = net_dev_tcp();
+    static const char hex[] = "0123456789abcdef";
+    used = append(out, 0, sizeof out, "card ");
+    used = append(out, used, sizeof out, net_dev_driver_name());
+    used = append(out, used, sizeof out, " mac ");
+    for (unsigned i = 0; i < NET_MAC_LEN; ++i) {
+        const char pair[4] = {hex[nif->mac[i] >> 4], hex[nif->mac[i] & 15U], i + 1U < NET_MAC_LEN ? ':' : '\0', '\0'};
+        used = append(out, used, sizeof out, pair);
+    }
+    append(out, used, sizeof out, nif->link_up ? " link up" : " link down");
+    term_print(out);
+    if (!nif->ip) {
+        used = append(out, 0, sizeof out, "no address (dhcp: ");
+        used = append(out, used, sizeof out, dhcp_state_name(dc->state));
+        append(out, used, sizeof out, "); run dhcp");
+        term_print(out);
+    } else {
+        used = append(out, 0, sizeof out, "ipv4 ");
+        used = append_ipv4(out, used, sizeof out, nif->ip);
+        used = append(out, used, sizeof out, " mask ");
+        used = append_ipv4(out, used, sizeof out, nif->netmask);
+        used = append(out, used, sizeof out, " gateway ");
+        used = append_ipv4(out, used, sizeof out, nif->gateway);
+        term_print(out);
+        used = append(out, 0, sizeof out, "dns ");
+        used = append_ipv4(out, used, sizeof out, nif->dns_server);
+        used = append(out, used, sizeof out, "  dhcp ");
+        used = append(out, used, sizeof out, dhcp_state_name(dc->state));
+        used = append(out, used, sizeof out, ", lease ");
+        used = append_number(out, used, sizeof out, dc->lease_s);
+        append(out, used, sizeof out, " s");
+        term_print(out);
+    }
+    used = append(out, 0, sizeof out, "frames rx ");
+    used = append_number(out, used, sizeof out, nif->rx_frames);
+    used = append(out, used, sizeof out, " tx ");
+    used = append_number(out, used, sizeof out, nif->tx_frames);
+    used = append(out, used, sizeof out, " dropped ");
+    used = append_number(out, used, sizeof out, nif->rx_dropped);
+    used = append(out, used, sizeof out, "; tcp segments in ");
+    used = append_number(out, used, sizeof out, tcp->segments_in);
+    used = append(out, used, sizeof out, " out ");
+    used = append_number(out, used, sizeof out, tcp->segments_out);
+    used = append(out, used, sizeof out, " resent ");
+    append_number(out, used, sizeof out, tcp->retransmits);
+    term_print(out);
+}
+
+/* dhcp [release]: lease an address, or give it back. */
+static void term_dhcp(const char *arg)
+{
+    char out[TERM_COLS + 16];
+    usize used;
+    if (!net_ready("dhcp")) return;
+    if (str_eq(arg, "release")) {
+        net_dev_release();
+        term_print("dhcp: address released");
+        return;
+    }
+    if (*arg) { term_print("usage: dhcp [release]"); return; }
+    term_print("dhcp: asking for an address (up to 20 s)...");
+    if (net_dev_dhcp() != 0) {
+        used = append(out, 0, sizeof out, "dhcp: no lease (");
+        used = append(out, used, sizeof out, dhcp_state_name(net_dev_dhcp_client()->state));
+        append(out, used, sizeof out, "): no DHCP server answered");
+        term_print(out);
+        debug_text("DESKTOP_DHCP failed\n");
+        return;
+    }
+    const net_iface_t *nif = net_dev_iface();
+    used = append(out, 0, sizeof out, "dhcp: bound ");
+    used = append_ipv4(out, used, sizeof out, nif->ip);
+    used = append(out, used, sizeof out, " gateway ");
+    used = append_ipv4(out, used, sizeof out, nif->gateway);
+    used = append(out, used, sizeof out, " dns ");
+    append_ipv4(out, used, sizeof out, nif->dns_server);
+    term_print(out);
+    debug_text("DESKTOP_DHCP bound\n");
+}
+
+/* Splits "word rest": the first word into word, the rest returned. */
+static const char *first_word(const char *s, char *word, usize size)
+{
+    usize n = 0;
+    while (*s == ' ') ++s;
+    while (*s && *s != ' ' && n + 1 < size) word[n++] = *s++;
+    word[n] = '\0';
+    if (*s && *s != ' ') return NULL;            /* word too long */
+    while (*s == ' ') ++s;
+    return s;
+}
+
+/* Resolves for a command, printing the failure. */
+static int term_lookup(const char *command, const char *name, u32 *ip)
+{
+    char out[TERM_COLS + 16];
+    const dns_failure_t why = net_dev_resolve(name, false, ip);
+    if (why == DNS_FAIL_NONE) return 1;
+    usize used = append(out, 0, sizeof out, command);
+    used = append(out, used, sizeof out, ": ");
+    used = append(out, used, sizeof out, name);
+    used = append(out, used, sizeof out, ": ");
+    append(out, used, sizeof out, dns_failure_text(why));
+    term_print(out);
+    return 0;
+}
+
+/* resolve NAME: the IPv4 address of a DNS name. */
+static void term_resolve(const char *arg)
+{
+    char name[DNS_NAME_MAX + 1], out[TERM_COLS + 16];
+    u32 ip;
+    const char *rest = first_word(arg, name, sizeof name);
+    if (!name[0] || !rest || *rest) { term_print("usage: resolve <name>"); return; }
+    if (!net_ready("resolve") || !term_lookup("resolve", name, &ip)) return;
+    usize used = append(out, 0, sizeof out, name);
+    used = append(out, used, sizeof out, " has address ");
+    append_ipv4(out, used, sizeof out, ip);
+    term_print(out);
+    debug_value("DESKTOP_RESOLVE ok ", ip);
+}
+
+/* ping HOST [COUNT]: ICMP echo, one second apart. */
+#define PING_INTERVAL_TICKS 100U  /* one second of the 100 Hz PIT */
+static void term_ping(const char *arg)
+{
+    char host[DNS_NAME_MAX + 1], out[TERM_COLS + 16];
+    u32 ip;
+    const char *rest = first_word(arg, host, sizeof host);
+    unsigned count = 4;
+    if (rest && *rest) {
+        count = 0;
+        for (const char *p = rest; *p; ++p) {
+            if (*p < '0' || *p > '9' || count > 100) { count = 0; break; }
+            count = count * 10 + (unsigned)(*p - '0');
+        }
+    }
+    if (!host[0] || !rest || count == 0 || count > 100) { term_print("usage: ping <host> [1-100]"); return; }
+    if (!net_ready("ping")) return;
+    if (!net_dev_iface()->ip) { term_print("ping: no address; run dhcp"); return; }
+    if (!term_lookup("ping", host, &ip)) return;
+    unsigned answered = 0;
+    for (unsigned seq = 1; seq <= count; ++seq) {
+        const u32 started = (u32)g_ticks;
+        const int ms = net_dev_ping(ip, (u16)seq, 2000);
+        usize used = append(out, 0, sizeof out, "reply from ");
+        if (ms < 0) used = append(out, 0, sizeof out, "no reply from ");
+        used = append_ipv4(out, used, sizeof out, ip);
+        used = append(out, used, sizeof out, " seq ");
+        used = append_number(out, used, sizeof out, seq);
+        if (ms >= 0) {
+            used = append(out, used, sizeof out, " time ");
+            used = append_number(out, used, sizeof out, (u64)ms);
+            append(out, used, sizeof out, " ms");
+            ++answered;
+        }
+        term_print(out);
+        while (seq < count && (u32)g_ticks - started < PING_INTERVAL_TICKS) net_dev_poll();
+    }
+    usize used = append_number(out, 0, sizeof out, answered);
+    used = append(out, used, sizeof out, " of ");
+    used = append_number(out, used, sizeof out, count);
+    append(out, used, sizeof out, " answered");
+    term_print(out);
+    debug_value("DESKTOP_PING answered=", answered);
+}
+
+/* fetch HOST[:PORT] [PATH]: an HTTP/1.0 GET; prints the status and the
+ * start of the body. Plain HTTP only. */
+#define FETCH_BODY_BYTES 16384U
+#define FETCH_PRINT_LINES 8U
+static void term_fetch(const char *arg)
+{
+    static u8 body[FETCH_BODY_BYTES];
+    char target[DNS_NAME_MAX + 8], host[DNS_NAME_MAX + 1], out[TERM_COLS + 16];
+    const char *path = first_word(arg, target, sizeof target);
+    u32 ip, port = HTTP_PORT;
+    usize n = 0, used;
+    if (!target[0] || !path) { term_print("usage: fetch <host>[:port] [/path]"); return; }
+    while (target[n] && target[n] != ':' && n < DNS_NAME_MAX) { host[n] = target[n]; ++n; }
+    host[n] = '\0';
+    if (target[n] == ':') {
+        port = 0;
+        const char *p = target + n + 1;
+        if (!*p) port = 0x10000U;
+        for (; *p; ++p) {
+            if (*p < '0' || *p > '9' || port > 0xffffU) { port = 0x10000U; break; }
+            port = port * 10U + (u32)(*p - '0');
+        }
+    } else if (target[n]) {
+        port = 0x10000U;
+    }
+    if (!*path) path = "/";
+    if (!host[0] || port == 0 || port > 0xffffU || path[0] != '/') {
+        term_print("usage: fetch <host>[:port] [/path]");
+        return;
+    }
+    if (!net_ready("fetch")) return;
+    if (!net_dev_iface()->ip) { term_print("fetch: no address; run dhcp"); return; }
+    if (!term_lookup("fetch", host, &ip)) return;
+    const http_response_t *r = NULL;
+    const http_failure_t why = net_dev_fetch(ip, (u16)port, host, path, body, sizeof body, &r);
+    if (why != HTTP_FAIL_NONE) {
+        used = append(out, 0, sizeof out, "fetch: ");
+        append(out, used, sizeof out, http_failure_text(why));
+        term_print(out);
+        debug_value("DESKTOP_FETCH_ERROR ", (u64)why);
+        return;
+    }
+    used = append(out, 0, sizeof out, "HTTP ");
+    used = append_number(out, used, sizeof out, (u64)r->status);
+    used = append(out, used, sizeof out, " ");
+    used = append(out, used, sizeof out, r->reason);
+    used = append(out, used, sizeof out, ", ");
+    used = append_number(out, used, sizeof out, r->body_seen);
+    used = append(out, used, sizeof out, " bytes");
+    append(out, used, sizeof out, r->body_truncated ? " (first 16 KiB kept)" : "");
+    term_print(out);
+    /* The start of the body, with control bytes shown as dots. */
+    usize at = 0;
+    for (unsigned line = 0; line < FETCH_PRINT_LINES && at < r->body_len; ++line) {
+        used = 0;
+        while (at < r->body_len && body[at] != '\n' && used < TERM_COLS) {
+            const u8 c = body[at++];
+            out[used++] = c >= ' ' && c < 0x7f ? (char)c : (c == '\r' ? ' ' : '.');
+        }
+        out[used] = '\0';
+        if (at < r->body_len && body[at] == '\n') ++at;
+        term_print(out);
+    }
+    debug_value("DESKTOP_FETCH status=", (u64)r->status);
+}
+
+/* ring3: runs the built-in ring 3 programs and shows how each ended. */
+static void term_ring3_line(const char *line)
+{
+    term_print(line);
+    debug_line(line);
+}
+
 /* desktop/linker.ld loads the kernel at 1 MiB and asserts it is at most
  * 512 KiB; __kernel_file_end marks the end of the loaded bytes. */
 #define KERNEL_LOAD_ADDRESS 0x00100000UL
@@ -687,6 +968,12 @@ static void term_run(const char *cmd)
                    "win32 X  run PE32+ X from disk D\n"
                    "ls [P]   list directory P of disk D\n"
                    "peinfo X PE32+ headers of file X on disk D\n"
+                   "ring3    run the ring 3 test programs\n"
+                   "net      network card, address and counters\n"
+                   "dhcp     lease an address (dhcp release: give it back)\n"
+                   "ping H   ICMP echo to host H (ping H N: N times)\n"
+                   "resolve N  IPv4 address of DNS name N\n"
+                   "fetch H[:P] [/path]  HTTP GET, plain HTTP only\n"
                    "clear    clear the screen\n"
                    "reboot   restart the machine");
     } else if (str_eq(cmd, "Get-Memory") ||
@@ -756,6 +1043,20 @@ static void term_run(const char *cmd)
     } else if ((arg = after_word(cmd, "win32"))) {
         if (*arg) run_win32_file(arg);
         else term_print("usage: win32 <file.exe>");
+    } else if ((arg = after_word(cmd, "ring3"))) {
+        if (*arg) term_print("usage: ring3");
+        else if (user_self_test(term_ring3_line) != 0) term_print("ring3: a program did not end as expected");
+    } else if ((arg = after_word(cmd, "net"))) {
+        if (*arg) term_print("usage: net");
+        else term_net();
+    } else if ((arg = after_word(cmd, "dhcp"))) {
+        term_dhcp(arg);
+    } else if ((arg = after_word(cmd, "ping"))) {
+        term_ping(arg);
+    } else if ((arg = after_word(cmd, "resolve"))) {
+        term_resolve(arg);
+    } else if ((arg = after_word(cmd, "fetch"))) {
+        term_fetch(arg);
     } else if ((arg = after_word(cmd, "ls"))) {
         term_ls(arg);
     } else if ((arg = after_word(cmd, "peinfo"))) {
@@ -1826,6 +2127,7 @@ void kmain(void)
     (void)xhci_probe_debug();
     if (compat_self_test(debug_text) != 0) fail("compat_pe_test");
     if (run_baremetal_exclusive_harness() != 0U) fail("exclusive_harness");
+    net_dev_set_clock(clock_ms);
     if (net_dev_probe() == 0 && fw_cfg_has_file("opt/hadeed/net-test") &&
         net_dev_self_test() != 0)
         fail("net_self_test");
@@ -1847,7 +2149,16 @@ void kmain(void)
     pic_remap_irq0();
     desktop_input_irq_enable();
     pit_init_100hz();
+    const int ring3_status = user_init();
+    if (ring3_status != 0) debug_value("RING3_INIT_FAILED ", (u64)(-ring3_status));
     __asm__ volatile ("sti" : : : "memory");
+    /* QEMU-only: the ring 3 programs, then the desktop carries on. */
+    if (fw_cfg_has_file("opt/hadeed/ring3-test") && user_self_test(debug_line) != 0)
+        fail("ring3_test");
+    /* QEMU-only: DHCP, DNS over TCP and HTTP against the test forwarders. */
+    if (net_dev_iface() && fw_cfg_has_file("opt/hadeed/net-stack-test") &&
+        net_dev_stack_test() != 0)
+        fail("net_stack_test");
     draw(&input);
     check_framebuffer();
     last_second = g_ticks / 50UL;
