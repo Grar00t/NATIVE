@@ -4,7 +4,7 @@
 #include "input.h"
 #include <stddef.h>
 
-#define XHCI_VA 0xffff800110000000UL
+#define XHCI_VA 0xffff800105000000UL
 #define RING_TRBS 256U
 #define MAX_HID 4U
 
