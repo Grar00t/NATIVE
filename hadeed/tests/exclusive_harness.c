@@ -74,7 +74,7 @@ static void test_object_pool(void)
                       found->attr.file.drive_letter == 'C',
                   "OBJECT_GET_BY_ID");
 
-    native_object_t *nic = native_object_alloc(NATIVE_OBJ_KIND_NET_ADAPTER, "e1000");
+    native_object_t *nic = native_object_alloc(NATIVE_OBJ_KIND_NET_ADAPTER, "adapter0");
     harness_check(nic && nic != file && nic->id != file_id &&
                       native_object_live_count() == 2U,
                   "OBJECT_ALLOC_SECOND");

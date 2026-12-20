@@ -45,7 +45,7 @@ typedef struct {
 typedef struct {
     uint64_t mmio_base;
     uint16_t vendor_id;
-    uint16_t device_id;
+    uint16_t pci_device;
     uint8_t class_code;
     uint8_t subclass_code;
     uint8_t prog_if;
