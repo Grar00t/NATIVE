@@ -285,8 +285,12 @@ net-boot: $(IMAGE)
 
 # Boots with an HDA controller and codec whose output QEMU records to a WAV
 # file, asks the kernel through fw_cfg for a test tone, then checks the file.
+$(BUILD)/check-audio-wav: tests/check_audio_wav.c
+	mkdir -p $(dir $@)
+	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror $< -o $@
+
 .PHONY: audio-boot
-audio-boot: $(IMAGE)
+audio-boot: $(IMAGE) $(BUILD)/check-audio-wav
 	@set -eu; log=$(BUILD)/audio-boot.log; wav=$(BUILD)/audio-boot.wav; : > $$log; rm -f $$wav; \
 	$(QEMU) -machine pc,accel=tcg -m 64M -vga std -nic none -snapshot \
 	    -device intel-hda -device hda-output,audiodev=snd0 -audiodev wav,id=snd0,path=$$wav \
@@ -298,4 +302,4 @@ audio-boot: $(IMAGE)
 	kill $$qpid 2>/dev/null || true; wait $$qpid 2>/dev/null || true; \
 	grep -E '^(AUDIO_|DESKTOP_FAIL)' $$log || true; \
 	grep -q '^AUDIO_SELF_TEST=PASS$$' $$log || { echo "audio-boot: self test failed" >&2; exit 1; }; \
-	python3 tests/check_audio_wav.py $$wav 441
+	$(BUILD)/check-audio-wav $$wav 441
