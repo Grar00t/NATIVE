@@ -1,7 +1,7 @@
 #include "xhci.h"
 #include "pci.h"
 #include "memory.h"
-#include "input.h"
+#include "input_decode.h"
 #include <stddef.h>
 
 #define XHCI_VA 0xffff800105000000UL
@@ -13,7 +13,7 @@ struct hid {
     int active; unsigned slot, dci, kind, report_len;
     struct ring ep0, intr;
     uint64_t input_phys, dev_phys, data_phys, report_phys;
-    uint8_t prev[6];
+    struct input_hid_keyboard kbd;
 };
 static volatile uint32_t *regs;
 static unsigned caplen, ctx_size, max_ports, db_off, rts_off;
@@ -63,54 +63,19 @@ static int queue_hid(struct hid*h){
     doorbell(h->slot,h->dci);
     return 0;
 }
-static void push_text(struct desktop_input*s,char c){
-    if(s->text_len<sizeof(s->text))s->text[s->text_len++]=c;
-}
-static char hid_ascii(unsigned usage,int shift){
-    if(usage>=4u&&usage<=29u)return (char)((shift?'A':'a')+(int)usage-4);
-    if(usage>=30u&&usage<=38u)return shift?"!@#$%^&*("[usage-30u]:(char)('1'+(int)usage-30);
-    if(usage==39u)return shift?')':'0';
-    switch(usage){
-    case 40:return '\n'; case 42:return '\b'; case 43:return '\t'; case 44:return ' ';
-    case 45:return shift?'_':'-'; case 46:return shift?'+':'=';
-    case 47:return shift?'{':'['; case 48:return shift?'}':']';
-    case 49:return shift?'|':'\\'; case 51:return shift?':':';';
-    case 52:return shift?'"':'\''; case 53:return shift?'~':'`';
-    case 54:return shift?'<':','; case 55:return shift?'>':'.';
-    case 56:return shift?'?':'/';
-    default:return 0;
-    }
-}
-static void handle_report(struct hid*h,struct desktop_input*s){
+/* Reports are decoded only when a queue is given; during enumeration
+ * poll_event runs with none and the transfer is simply queued again. */
+static void handle_report(struct hid*h,struct input_queue*q){
     uint8_t*r=(uint8_t*)(usize)h->report_phys;
     if(h->kind==1u){ /* keyboard boot report */
         if(!kbd_seen){kbd_seen=1;dbg("XHCI_KBD_REPORT usage=");dbg_hex(r[2],2);dbg("\n");}
-        int shift=(r[0]&0x22u)!=0;
-        for(unsigned i=2;i<8u;i++){
-            unsigned u=r[i]; if(!u)continue;
-            int seen=0;
-            for(unsigned j=0;j<6u;j++)if(h->prev[j]==u)seen=1;
-            if(seen||!s)continue;
-            if(u==41u)s->key=DESKTOP_KEY_ESCAPE;
-            else if(u==79u)s->key=DESKTOP_KEY_RIGHT;
-            else if(u==80u)s->key=DESKTOP_KEY_LEFT;
-            else if(u==81u)s->key=DESKTOP_KEY_DOWN;
-            else if(u==82u)s->key=DESKTOP_KEY_UP;
-            else { char c=hid_ascii(u,shift); if(c)push_text(s,c); }
-        }
-        for(unsigned j=0;j<6u;j++)h->prev[j]=r[2u+j];
-        if(s&&(r[0]&0x11u))s->key=DESKTOP_KEY_CTRL;
-        if(s&&(r[0]&0x44u))s->key=DESKTOP_KEY_ALT;
-    }else if(h->kind==2u&&s){ /* mouse boot report */
+        if(q)input_queue_hid_keyboard(q,&h->kbd,r,h->report_len);
+    }else if(h->kind==2u){ /* mouse boot report */
         if(!mouse_seen){mouse_seen=1;dbg("XHCI_MOUSE_REPORT dx=");dbg_hex(r[1],2);dbg("\n");}
-        unsigned buttons=r[0]&7u;
-        s->x+=(int)(int8_t)r[1]; s->y+=(int)(int8_t)r[2];
-        s->pressed|=buttons&~s->buttons;
-        s->released|=s->buttons&~buttons;
-        s->buttons=buttons;
+        if(q)input_queue_hid_mouse(q,r,h->report_len);
     }
 }
-static unsigned poll_event(struct desktop_input*s,int*code,unsigned*slot,unsigned*ep){
+static unsigned poll_event(struct input_queue*s,int*code,unsigned*slot,unsigned*ep){
     uint32_t*t=(uint32_t*)(usize)(event_phys+event_deq*16u);
     if((t[3]&1u)!=event_cycle)return 0;
     unsigned type=(t[3]>>10)&0x3fu;
@@ -339,10 +304,12 @@ int xhci_probe_debug(void){
     return hid_count?0:-6;
 }
 unsigned xhci_hid_count(void){return hid_count;}
-void xhci_poll_input(struct desktop_input*s){
-    if(!regs||!s)return;
-    for(unsigned i=0;i<64u;i++){
+void xhci_poll_input(struct input_queue*q){
+    if(!regs||!q)return;
+    /* Stop while a whole report might not fit: unread events wait in the
+     * event ring and the device holds further reports. */
+    for(unsigned i=0;i<64u&&input_queue_key_space(q)>=INPUT_HID_REPORT_EVENTS;i++){
         int code=0; unsigned slot=0,ep=0;
-        if(!poll_event(s,&code,&slot,&ep))break;
+        if(!poll_event(q,&code,&slot,&ep))break;
     }
 }

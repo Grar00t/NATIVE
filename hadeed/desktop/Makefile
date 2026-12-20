@@ -22,7 +22,7 @@ CFLAGS := -std=c11 -Oz -ffunction-sections -fdata-sections -Wall -Wextra -Wpedan
 
 C_SOURCES := kernel/idt.c kernel/pic.c kernel/pit.c kernel/memory.c \
              kernel/heap.c kernel/ata.c kernel/fat32.c kernel/pci.c kernel/pci_cfg.c kernel/disk.c kernel/ahci.c kernel/nvme.c kernel/xhci.c \
-             desktop/document.c desktop/media.c desktop/main.c desktop/input.c desktop/third_party_wiring.c desktop/native_app.c desktop/plutovg_stubs.c \
+             desktop/document.c desktop/media.c desktop/main.c desktop/input.c desktop/input_decode.c desktop/third_party_wiring.c desktop/native_app.c desktop/plutovg_stubs.c \
              kernel/native_object.c tests/exclusive_harness.c \
              kernel/net_stack.c kernel/net_dev.c kernel/e1000.c kernel/virtio_net.c kernel/dma.c kernel/fw_cfg.c \
              kernel/audio_ring.c kernel/audio_dev.c kernel/hda.c
@@ -144,10 +144,11 @@ rtc-test: $(BUILD)/rtc-test
 
 APP_TEST_CFLAGS ?=
 $(BUILD)/app-test: desktop/app_test.c desktop/document.c desktop/document.h desktop/media.c \
-                   desktop/media.h desktop/input_ring.h desktop/text/utf8.h
+                   desktop/media.h desktop/input_ring.h desktop/input.h desktop/input_decode.c \
+                   desktop/input_decode.h desktop/text/utf8.h
 	mkdir -p $(dir $@)
 	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror $(APP_TEST_CFLAGS) -Idesktop \
-	    desktop/app_test.c desktop/document.c desktop/media.c -o $@
+	    desktop/app_test.c desktop/document.c desktop/media.c desktop/input_decode.c -o $@
 
 app-test: $(BUILD)/app-test
 	$(BUILD)/app-test

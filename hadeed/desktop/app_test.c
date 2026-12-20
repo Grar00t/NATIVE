@@ -1,7 +1,9 @@
 /* Copyright (c) 2026 Sulaiman Alshammari. MIT; see ../LICENSE.
  *
- * Host test of the desktop's input queue, document model and picture decoders. */
+ * Host test of the desktop's input queue and decoders, document model and
+ * picture decoders. */
 #include "document.h"
+#include "input_decode.h"
 #include "input_ring.h"
 #include "media.h"
 
@@ -55,6 +57,251 @@ static int line_is(int i, const char *s, int rtl)
     const int n = doc.line[i].end - doc.line[i].start;
     return i < doc.line_count && n == (int)strlen(s) &&
            !memcmp(doc.text + doc.line[i].start, s, (size_t)n) && doc.line[i].right_to_left == rtl;
+}
+
+/* Feeds PS/2 set 1 bytes and returns how many key events they queued. */
+static unsigned ps2_bytes(struct input_queue *q, const unsigned char *b, unsigned n)
+{
+    const unsigned before = input_queue_key_count(q);
+    for (unsigned i = 0; i < n; ++i) input_queue_ps2_key(q, b[i]);
+    return input_queue_key_count(q) - before;
+}
+
+static struct input_key_event pop_key(struct input_queue *q)
+{
+    struct input_key_event e;
+    CHECK(input_queue_pop_key(q, &e));
+    return e;
+}
+
+/* Types one key on PS/2 and returns the character its press produced. */
+static char ps2_type(struct input_queue *q, unsigned char make)
+{
+    const unsigned char b[2] = {make, (unsigned char)(make | 0x80U)};
+    CHECK(ps2_bytes(q, b, 2) == 2);
+    const struct input_key_event down = pop_key(q);
+    const struct input_key_event up = pop_key(q);
+    CHECK(down.down && !up.down && down.usage == up.usage && input_key_char(&up) == 0);
+    return input_key_char(&down);
+}
+
+static void keyboard_test(void)
+{
+    static struct input_queue q;
+    struct input_key_event e;
+    input_queue_init(&q, 0U);
+
+    /* Make and break codes; a held key repeats. */
+    CHECK(ps2_bytes(&q, (const unsigned char[]){0x1e, 0x1e, 0x9e}, 3) == 3);
+    e = pop_key(&q); CHECK(e.usage == INPUT_USAGE_A && e.down && !e.repeat && input_key_char(&e) == 'a');
+    e = pop_key(&q); CHECK(e.repeat && input_key_char(&e) == 'a');
+    e = pop_key(&q); CHECK(!e.down && input_key_char(&e) == 0);
+    /* A break code for a key that is not down is dropped. */
+    CHECK(ps2_bytes(&q, (const unsigned char[]){0x9f}, 1) == 0);
+
+    /* Extended keys and the fake shift around them. */
+    CHECK(ps2_bytes(&q, (const unsigned char[]){0xe0, 0x2a, 0xe0, 0x4b, 0xe0, 0xcb, 0xe0, 0xaa}, 8) == 2);
+    e = pop_key(&q); CHECK(e.usage == INPUT_USAGE_LEFT && e.modifiers == 0 &&
+                          input_key_command(&e) == DESKTOP_KEY_LEFT);
+    e = pop_key(&q); CHECK(!e.down && input_key_command(&e) == DESKTOP_KEY_NONE);
+    CHECK(ps2_bytes(&q, (const unsigned char[]){0xe0, 0x1c, 0xe0, 0x9c}, 4) == 2);
+    e = pop_key(&q); CHECK(e.usage == INPUT_USAGE_KP_ENTER && input_key_char(&e) == '\n' &&
+                          input_key_command(&e) == DESKTOP_KEY_ENTER);
+    (void)pop_key(&q);
+
+    /* Shift, and both shifts released in either order. */
+    CHECK(ps2_bytes(&q, (const unsigned char[]){0x2a, 0x36}, 2) == 2);
+    (void)pop_key(&q); e = pop_key(&q); CHECK(e.modifiers == (INPUT_MOD_LEFT_SHIFT | INPUT_MOD_RIGHT_SHIFT));
+    CHECK(ps2_type(&q, 0x02) == '!' && ps2_type(&q, 0x1e) == 'A' && ps2_type(&q, 0x35) == '?');
+    CHECK(ps2_bytes(&q, (const unsigned char[]){0xaa}, 1) == 1);
+    e = pop_key(&q); CHECK(e.modifiers == INPUT_MOD_RIGHT_SHIFT);
+    CHECK(ps2_type(&q, 0x28) == '"');
+    CHECK(ps2_bytes(&q, (const unsigned char[]){0xb6}, 1) == 1);
+    e = pop_key(&q); CHECK(e.modifiers == 0);
+    CHECK(ps2_type(&q, 0x28) == '\'' && ps2_type(&q, 0x0e) == '\b' && ps2_type(&q, 0x39) == ' ');
+
+    /* Caps Lock toggles on each press, not on repeats, and only for letters;
+     * Shift inverts it. */
+    CHECK(ps2_bytes(&q, (const unsigned char[]){0x3a, 0x3a, 0xba}, 3) == 3);
+    e = pop_key(&q); CHECK(e.locks == INPUT_LOCK_CAPS);
+    e = pop_key(&q); CHECK(e.repeat && e.locks == INPUT_LOCK_CAPS);
+    (void)pop_key(&q);
+    CHECK(ps2_type(&q, 0x1e) == 'A' && ps2_type(&q, 0x02) == '1');
+    CHECK(ps2_bytes(&q, (const unsigned char[]){0x2a}, 1) == 1); (void)pop_key(&q);
+    CHECK(ps2_type(&q, 0x1e) == 'a' && ps2_type(&q, 0x02) == '!');
+    CHECK(ps2_bytes(&q, (const unsigned char[]){0xaa, 0x3a, 0xba}, 3) == 3);
+    (void)pop_key(&q); e = pop_key(&q); CHECK(e.locks == 0); (void)pop_key(&q);
+
+    /* Num Lock: keypad 4 moves the pointer when off and types when on. */
+    CHECK(ps2_bytes(&q, (const unsigned char[]){0x4b}, 1) == 1);
+    e = pop_key(&q); CHECK(input_key_char(&e) == 0 && input_key_command(&e) == DESKTOP_KEY_LEFT);
+    CHECK(ps2_bytes(&q, (const unsigned char[]){0xcb, 0x45, 0xc5}, 3) == 3);
+    (void)pop_key(&q); e = pop_key(&q); CHECK(e.locks == INPUT_LOCK_NUM); (void)pop_key(&q);
+    CHECK(ps2_type(&q, 0x4b) == '4' && ps2_type(&q, 0x53) == '.' && ps2_type(&q, 0x37) == '*');
+    CHECK(ps2_bytes(&q, (const unsigned char[]){0x4b}, 1) == 1);
+    e = pop_key(&q); CHECK(input_key_command(&e) == DESKTOP_KEY_NONE);
+    CHECK(ps2_bytes(&q, (const unsigned char[]){0xcb}, 1) == 1); (void)pop_key(&q);
+
+    /* Pause is six bytes with no break code: one press and one release. */
+    CHECK(ps2_bytes(&q, (const unsigned char[]){0xe1, 0x1d, 0x45, 0xe1, 0x9d, 0xc5}, 6) == 2);
+    e = pop_key(&q); CHECK(e.usage == INPUT_USAGE_PAUSE && e.down);
+    e = pop_key(&q); CHECK(e.usage == INPUT_USAGE_PAUSE && !e.down);
+    CHECK(ps2_type(&q, 0x1e) == 'a');
+
+    /* Commands: Alt+Tab and Ctrl+Alt+T once per press, no text while Ctrl or
+     * Alt is held, M once per press, arrows on every repeat. */
+    CHECK(ps2_bytes(&q, (const unsigned char[]){0x38, 0x0f, 0x0f, 0x8f}, 4) == 4);
+    (void)pop_key(&q);
+    e = pop_key(&q); CHECK(input_key_command(&e) == DESKTOP_KEY_ALT_TAB && input_key_char(&e) == 0);
+    e = pop_key(&q); CHECK(input_key_command(&e) == DESKTOP_KEY_NONE);
+    (void)pop_key(&q);
+    CHECK(ps2_bytes(&q, (const unsigned char[]){0xe0, 0x1d, 0x14, 0x94, 0xe0, 0x9d, 0xb8}, 7) == 5);
+    (void)pop_key(&q);
+    e = pop_key(&q); CHECK(e.modifiers == (INPUT_MOD_RIGHT_CTRL | INPUT_MOD_LEFT_ALT) &&
+                          input_key_command(&e) == DESKTOP_KEY_CTRL_ALT_T && input_key_char(&e) == 0);
+    (void)pop_key(&q); (void)pop_key(&q);
+    e = pop_key(&q); CHECK(e.usage == INPUT_USAGE_LEFT_ALT && !e.down && e.modifiers == 0);
+    CHECK(ps2_bytes(&q, (const unsigned char[]){0x0f}, 1) == 1);
+    e = pop_key(&q); CHECK(input_key_command(&e) == DESKTOP_KEY_NONE && input_key_char(&e) == 0);
+    CHECK(ps2_bytes(&q, (const unsigned char[]){0x8f, 0x32, 0x32, 0xb2, 0xe0, 0x48, 0xe0, 0x48}, 8) == 6);
+    (void)pop_key(&q);
+    e = pop_key(&q); CHECK(input_key_command(&e) == DESKTOP_KEY_MEMORY && input_key_char(&e) == 'm');
+    e = pop_key(&q); CHECK(input_key_command(&e) == DESKTOP_KEY_NONE && input_key_char(&e) == 'm');
+    (void)pop_key(&q);
+    e = pop_key(&q); CHECK(input_key_command(&e) == DESKTOP_KEY_UP);
+    e = pop_key(&q); CHECK(e.repeat && input_key_command(&e) == DESKTOP_KEY_UP);
+    CHECK(ps2_bytes(&q, (const unsigned char[]){0xe0, 0xc8}, 2) == 1); (void)pop_key(&q);
+
+    /* A resync forgets a dangling prefix: 0x4b is then keypad 4 (Num Lock is
+     * still on), not the Left arrow. */
+    input_queue_ps2_key(&q, 0xe0);
+    input_queue_ps2_resync(&q, 0);
+    CHECK(ps2_type(&q, 0x4b) == '4' && !input_queue_pop_key(&q, &e));
+
+    /* A full queue counts what it drops and keeps the key state right. */
+    input_queue_init(&q, INPUT_LOCK_NUM | 0x80U);
+    CHECK(q.locks == INPUT_LOCK_NUM);
+    for (unsigned i = 0; i < INPUT_KEY_QUEUE + 3U; ++i) input_queue_ps2_key(&q, 0x1e);
+    CHECK(input_queue_key_space(&q) == 0 && q.key_dropped == 3);
+    while (input_queue_pop_key(&q, &e)) {}
+    input_queue_ps2_key(&q, 0x9e);
+    e = pop_key(&q); CHECK(e.usage == INPUT_USAGE_A && !e.down);
+}
+
+static void usb_keyboard_test(void)
+{
+    static struct input_queue q;
+    struct input_hid_keyboard kbd = {0};
+    struct input_key_event e;
+    input_queue_init(&q, 0U);
+
+    input_queue_hid_keyboard(&q, &kbd, (const unsigned char[8]){0, 0, 0x04}, 8);
+    e = pop_key(&q); CHECK(e.usage == INPUT_USAGE_A && e.down && input_key_char(&e) == 'a');
+    CHECK(!input_queue_pop_key(&q, &e));
+    /* The same report again changes nothing: USB has no typematic repeat. */
+    input_queue_hid_keyboard(&q, &kbd, (const unsigned char[8]){0, 0, 0x04}, 8);
+    CHECK(input_queue_key_count(&q) == 0);
+    /* Shift and B in one report: Shift is applied first. */
+    input_queue_hid_keyboard(&q, &kbd, (const unsigned char[8]){0x02, 0, 0x04, 0x05}, 8);
+    e = pop_key(&q); CHECK(e.usage == INPUT_USAGE_LEFT_SHIFT && e.down);
+    e = pop_key(&q); CHECK(e.usage == INPUT_USAGE_B && input_key_char(&e) == 'B');
+    /* Keys may move between slots: B stays down, A goes up. */
+    input_queue_hid_keyboard(&q, &kbd, (const unsigned char[8]){0x02, 0, 0x05}, 8);
+    e = pop_key(&q); CHECK(e.usage == INPUT_USAGE_A && !e.down);
+    CHECK(input_queue_key_count(&q) == 0);
+    /* Six keys and then rollover: no key changes, modifiers still do. */
+    input_queue_hid_keyboard(&q, &kbd, (const unsigned char[8]){0x02, 0, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a}, 8);
+    CHECK(input_queue_key_count(&q) == 5);
+    while (input_queue_pop_key(&q, &e)) CHECK(e.down && !e.repeat);
+    input_queue_hid_keyboard(&q, &kbd, (const unsigned char[8]){0, 0, 1, 1, 1, 1, 1, 1}, 8);
+    e = pop_key(&q); CHECK(e.usage == INPUT_USAGE_LEFT_SHIFT && !e.down);
+    CHECK(input_queue_key_count(&q) == 0);
+    /* Release everything: key releases come before modifier releases. */
+    input_queue_hid_keyboard(&q, &kbd, (const unsigned char[8]){0x11, 0, 0x05}, 8);
+    CHECK(input_queue_key_count(&q) == 7);
+    e = pop_key(&q); CHECK(e.usage == INPUT_USAGE_LEFT_CTRL && e.down);
+    e = pop_key(&q); CHECK(e.usage == INPUT_USAGE_RIGHT_CTRL && e.down);
+    for (unsigned i = 0; i < 5; ++i) { e = pop_key(&q); CHECK(!e.down && e.usage >= 0x06 && e.usage <= 0x0a); }
+    input_queue_hid_keyboard(&q, &kbd, (const unsigned char[8]){0}, 8);
+    e = pop_key(&q); CHECK(e.usage == INPUT_USAGE_B && !e.down && e.modifiers == INPUT_MOD_CTRL);
+    e = pop_key(&q); CHECK(e.usage == INPUT_USAGE_LEFT_CTRL && !e.down);
+    e = pop_key(&q); CHECK(e.usage == INPUT_USAGE_RIGHT_CTRL && !e.down && e.modifiers == 0);
+    /* Worst case report fits the documented bound. */
+    input_queue_hid_keyboard(&q, &kbd, (const unsigned char[8]){0xff, 0, 4, 5, 6, 7, 8, 9}, 8);
+    CHECK(input_queue_key_count(&q) == 14);
+    input_queue_hid_keyboard(&q, &kbd, (const unsigned char[8]){0, 0, 10, 11, 12, 13, 14, 15}, 8);
+    CHECK(input_queue_key_count(&q) == 14 + INPUT_HID_REPORT_EVENTS);
+    while (input_queue_pop_key(&q, &e)) {}
+    /* A duplicated usage in one report is one press. */
+    input_queue_hid_keyboard(&q, &kbd, (const unsigned char[8]){0}, 8);
+    while (input_queue_pop_key(&q, &e)) {}
+    input_queue_hid_keyboard(&q, &kbd, (const unsigned char[8]){0, 0, 0x2c, 0x2c}, 8);
+    e = pop_key(&q); CHECK(input_key_char(&e) == ' ' && !input_queue_pop_key(&q, &e));
+    /* USB Ctrl and Alt with a PS/2 T: both keyboards share modifiers. */
+    input_queue_hid_keyboard(&q, &kbd, (const unsigned char[8]){0x05}, 8);
+    while (input_queue_pop_key(&q, &e)) {}
+    input_queue_ps2_key(&q, 0x14);
+    e = pop_key(&q); CHECK(input_key_command(&e) == DESKTOP_KEY_CTRL_ALT_T);
+    /* Short or missing reports are ignored. */
+    input_queue_hid_keyboard(&q, &kbd, (const unsigned char[2]){0, 0}, 2);
+    input_queue_hid_keyboard(&q, NULL, (const unsigned char[8]){0}, 8);
+    CHECK(input_queue_key_count(&q) == 0);
+}
+
+static struct input_mouse_packet pop_mouse(struct input_queue *q)
+{
+    struct input_mouse_packet p;
+    CHECK(input_queue_pop_mouse(q, &p));
+    return p;
+}
+
+static void mouse_test(void)
+{
+    static struct input_queue q;
+    struct input_mouse_packet p;
+    input_queue_init(&q, 0U);
+
+    /* Bytes before a packet start are skipped; y is turned to screen rows. */
+    const unsigned char packets[] = {
+        0x00, 0x05,          /* noise without bit 3 */
+        0x08, 5, 3,          /* right 5, up 3 */
+        0x38, 0x38, 0xc8,    /* 9-bit negative: left 200, down 56 */
+    };
+    for (unsigned i = 0; i < sizeof packets; ++i) input_queue_ps2_mouse(&q, packets[i]);
+    p = pop_mouse(&q); CHECK(p.dx == 5 - 200 && p.dy == -3 + 56 && p.buttons == 0 && !p.edge);
+    CHECK(!input_queue_pop_mouse(&q, &p));
+    /* Overflow packets carry no usable motion. */
+    for (unsigned i = 0; i < 3; ++i) input_queue_ps2_mouse(&q, (const unsigned char[]){0x48, 9, 9}[i]);
+    CHECK(input_queue_mouse_count(&q) == 0);
+    /* A resync drops a partial packet. */
+    input_queue_ps2_mouse(&q, 0x08);
+    input_queue_ps2_resync(&q, 1);
+    for (unsigned i = 0; i < 3; ++i) input_queue_ps2_mouse(&q, (const unsigned char[]){0x09, 1, 0}[i]);
+    p = pop_mouse(&q); CHECK(p.buttons == 1 && p.edge && p.dx == 1);
+
+    /* Motion joins motion, but never the packet of a click. */
+    input_queue_hid_mouse(&q, (const unsigned char[3]){1, 2, 2}, 3);
+    input_queue_hid_mouse(&q, (const unsigned char[3]){0, 0, 0}, 3);
+    input_queue_hid_mouse(&q, (const unsigned char[3]){0, 3, 0xfe}, 3);
+    input_queue_hid_mouse(&q, (const unsigned char[3]){0, 4, 0}, 3);
+    CHECK(input_queue_mouse_count(&q) == 3);
+    p = pop_mouse(&q); CHECK(p.buttons == 1 && !p.edge && p.dx == 2 && p.dy == 2);
+    p = pop_mouse(&q); CHECK(p.buttons == 0 && p.edge && p.dx == 0);
+    p = pop_mouse(&q); CHECK(!p.edge && p.dx == 7 && p.dy == -2);
+    input_queue_hid_mouse(&q, (const unsigned char[3]){1, 0x14, 0xf6}, 3);
+    p = pop_mouse(&q); CHECK(p.buttons == 1 && p.edge && p.dx == 20 && p.dy == -10);
+
+    /* A full queue folds further clicks into the last packet and counts them;
+     * the final button state is still delivered. */
+    input_queue_init(&q, 0U);
+    for (unsigned i = 0; i < INPUT_MOUSE_QUEUE + 4U; ++i)
+        input_queue_hid_mouse(&q, (const unsigned char[3]){(unsigned char)(i & 1U), 1, 0}, 3);
+    CHECK(input_queue_mouse_count(&q) == INPUT_MOUSE_QUEUE && q.mouse_merged == 4);
+    unsigned packets_seen = 0; int total = 0;
+    while (input_queue_pop_mouse(&q, &p)) { ++packets_seen; total += p.dx; }
+    CHECK(packets_seen == INPUT_MOUSE_QUEUE && total == (int)INPUT_MOUSE_QUEUE + 4 && p.buttons == 1);
+    input_queue_hid_mouse(&q, (const unsigned char[2]){1, 1}, 2);
+    CHECK(input_queue_mouse_count(&q) == 0);
 }
 
 static void document_test(void)
@@ -245,9 +492,12 @@ static void media_test(void)
 int main(void)
 {
     ring_test();
+    keyboard_test();
+    usb_keyboard_test();
+    mouse_test();
     document_test();
     document_sweep();
     media_test();
-    puts("DESKTOP_APP_TEST=PASS edits=60000 damaged_pictures=100000");
+    puts("DESKTOP_APP_TEST=PASS input_decode=3 edits=60000 damaged_pictures=100000");
     return 0;
 }
