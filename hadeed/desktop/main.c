@@ -13,6 +13,7 @@
 #include "rtc.h"
 #include "ata.h"
 #include "fat32.h"
+#include "disk.h"
 #include "ahci.h"
 #include "nvme.h"
 #include "xhci.h"
@@ -1436,6 +1437,12 @@ static int ata_fat32_read(void *ctx, uint64_t lba, uint8_t *buf512)
     return ata_read_sectors((const struct ata_device *)ctx, lba, 1U, buf512);
 }
 
+static int blk_fat32_read(void *ctx, uint64_t lba, uint8_t *buf)
+{
+    struct blkdev *dev = ctx;
+    return dev->read(dev->ctx, lba, 1U, buf);
+}
+
 static void check_storage_fat32(void)
 {
     static uint8_t multi_buf[16384];
@@ -1484,6 +1491,24 @@ static void check_storage_fat32(void)
         }
         disk_ready = 1;
         debug_text("FAT32_SLAVE_TEST=PASS\n");
+    }
+    for (int i = 0; i < disk_count(); ++i) {
+        struct blkdev *dev = disk_get(i);
+        struct fat32_fs bfs;
+        uint8_t buf[64];
+        size_t sz = 0U;
+        if (!dev || dev->sector_size != 512U) continue;
+        if (fat32_mount(&bfs, blk_fat32_read, dev, dev->sectors) != FAT32_OK)
+            fail("blkdev_fat32_mount");
+        if (fat32_read_file(&bfs, "D:\\HELLO.TXT", buf, sizeof(buf), &sz) != FAT32_OK ||
+            sz != 16U)
+            fail("blkdev_fat32_hello");
+        static const char want[] = "HADEED FAT32 OK\n";
+        for (size_t k = 0U; k < 16U; ++k)
+            if (buf[k] != (uint8_t)want[k]) fail("blkdev_fat32_bytes");
+        debug_text("BLKDEV_FAT32 ");
+        debug_text(dev->name);
+        debug_text("=PASS\n");
     }
 }
 
