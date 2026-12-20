@@ -1,5 +1,35 @@
 # NATIVE
 
+**Hadeed is an Arabic-first desktop that boots without a host operating
+system.** It runs offline in QEMU today: Arabic and English layouts, light
+and dark themes, a terminal, a memory window, and a document window that
+opens text and images from a read-only FAT32 disk. No account. No
+subscription to keep it running.
+
+حديد: سطح مكتب عربي أولًا، يقلع بدون نظام مضيف، ويشتغل اليوم في QEMU.
+
+![Hadeed desktop](docs/images/hadeed-desktop.png)
+
+Try the desktop:
+
+~~~bash
+make -C hadeed -f desktop/Makefile run
+~~~
+
+Host requirements and controls are in the
+[desktop README](hadeed/desktop/README.md). Verified claims and their checks
+are in [STATUS.md](STATUS.md).
+
+Honest limits: verified in QEMU, not yet on physical hardware. Theme,
+language, and document edits are not saved across a reboot. This is not a
+general Windows replacement.
+
+Want a prepared package or a fixed-scope pilot instead of building it
+yourself? See [COMMERCIAL.md](COMMERCIAL.md): pay once, optional
+maintenance, no remote disablement.
+
+## The rest of NATIVE
+
 NATIVE contains an Arabic programming language that compiles to x86-64, two model runtimes written in C, a local text index, and a small BIOS kernel. The language tools and model runtimes run on the host. The kernel boots separately and runs its own memory and matrix checks.
 
 ## Build and run
