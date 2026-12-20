@@ -13,6 +13,7 @@
 #include "rtc.h"
 #include "ata.h"
 #include "fat32.h"
+#include "ahci.h"
 #include "pci.h"
 #include "document.h"
 #include "media.h"
@@ -1516,6 +1517,7 @@ void kmain(void)
     display_init();
     check_high_paging();
     pci_probe_debug();
+    (void)ahci_probe_debug();
     if (compat_self_test(debug_text) != 0) fail("compat_pe_test");
     check_storage_fat32();
     for (int id = 0; id < WIN_COUNT; ++id)
