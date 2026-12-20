@@ -133,7 +133,9 @@ class Desktop {
     }
     std::string healthy() {
         auto log=file_text(debug_path);
-        need(log.find("DESKTOP_FAIL")==log.npos&&log.find("EXC")==log.npos,"guest exception");
+        // The exception handler writes "EXC" on a line of its own (kernel/idt.c).
+        need(log.find("DESKTOP_FAIL")==log.npos&&log.rfind("EXC\n",0)!=0&&
+             log.find("\nEXC\n")==log.npos,"guest exception");
         int status=0;pid_t p=waitpid(child,&status,WNOHANG);
         if(p==child) {child=-1;throw std::runtime_error("QEMU exited unexpectedly: "+std::to_string(status));}
         need(p==0,"waitpid failed");return log;
