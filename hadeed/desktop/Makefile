@@ -236,7 +236,7 @@ check-storage: $(IMAGE) $(BUILD)/fat32-d.img
 
 .PHONY: check-usb
 check-usb: $(IMAGE) $(BUILD)/fat32-d.img
-	python3 desktop/check_usb.py
+	python3 ../tests/check_usb.py
 
 # Boots the desktop image headless and requires every exclusive harness
 # check to print [HARNESS PASS] on the 0xe9 debug console.
