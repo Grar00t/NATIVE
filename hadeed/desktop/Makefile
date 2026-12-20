@@ -21,7 +21,7 @@ CFLAGS := -std=c11 -Oz -ffunction-sections -fdata-sections -Wall -Wextra -Wpedan
           -fno-unwind-tables -Ikernel -Idesktop -I$(BUILD) -MMD -MP $(EXTRA_CFLAGS)
 
 C_SOURCES := kernel/idt.c kernel/pic.c kernel/pit.c kernel/memory.c \
-             kernel/heap.c kernel/ata.c kernel/fat32.c kernel/pci.c kernel/pci_cfg.c kernel/disk.c kernel/ahci.c kernel/nvme.c \
+             kernel/heap.c kernel/ata.c kernel/fat32.c kernel/pci.c kernel/pci_cfg.c kernel/disk.c kernel/ahci.c kernel/nvme.c kernel/xhci.c \
              desktop/document.c desktop/media.c desktop/main.c desktop/input.c desktop/third_party_wiring.c desktop/native_app.c desktop/plutovg_stubs.c
 ASM_SOURCES := kernel/entry.asm kernel/isr.asm desktop/ps2_irq.asm
 COMPAT_C_SOURCES := compat/mem_pool.c compat/pe_loader.c compat/test_pe_loader.c \
@@ -231,3 +231,9 @@ check-storage: $(IMAGE) $(BUILD)/fat32-d.img
 	timeout -k 2 12 qemu-system-x86_64 -machine pc,accel=tcg -m 64M -vga std -nic none -snapshot -drive file=build/desktop/hadeed-desktop.img,format=raw,if=ide,index=0,media=disk -drive file=/tmp/hadeed-ahci-d.img,format=raw,if=none,id=ahcidisk -device ich9-ahci,id=ahci -device ide-hd,drive=ahcidisk,bus=ahci.0 -drive file=/tmp/hadeed-nvme-d.img,format=raw,if=none,id=nvmedisk -device nvme,drive=nvmedisk,serial=nvme0 -boot c -display none -serial none -monitor none -debugcon stdio -global isa-debugcon.iobase=0xe9 -no-reboot </dev/null > /tmp/hadeed-storage.log 2>&1; \
 	grep -E 'AHCI_TEST|NVME_TEST|READY' /tmp/hadeed-storage.log; \
 	grep -q 'AHCI_TEST=PASS' /tmp/hadeed-storage.log && grep -q 'NVME_TEST=PASS' /tmp/hadeed-storage.log && grep -q 'HADEED_DESKTOP_READY' /tmp/hadeed-storage.log && echo STORAGE_CHECK=PASS
+
+.PHONY: check-usb
+check-usb: $(IMAGE) $(BUILD)/fat32-d.img
+	timeout -k 2 12 qemu-system-x86_64 -machine pc,accel=tcg -m 64M -vga std -nic none -snapshot -drive file=build/desktop/hadeed-desktop.img,format=raw,if=ide,index=0,media=disk -drive file=build/desktop/fat32-d.img,format=raw,if=ide,index=1,media=disk -device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0 -device usb-mouse,bus=xhci.0 -boot c -display none -serial none -monitor none -debugcon stdio -global isa-debugcon.iobase=0xe9 -no-reboot </dev/null > /tmp/hadeed-usb.log 2>&1; \
+	grep -E 'XHCI_|READY' /tmp/hadeed-usb.log; \
+	grep -q 'XHCI_HID keyboard' /tmp/hadeed-usb.log && grep -q 'XHCI_HID mouse' /tmp/hadeed-usb.log && grep -q 'XHCI_TEST=PASS' /tmp/hadeed-usb.log && grep -q 'HADEED_DESKTOP_READY' /tmp/hadeed-usb.log && echo USB_CHECK=PASS

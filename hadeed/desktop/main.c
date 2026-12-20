@@ -15,6 +15,7 @@
 #include "fat32.h"
 #include "ahci.h"
 #include "nvme.h"
+#include "xhci.h"
 #include "pci.h"
 #include "document.h"
 #include "media.h"
@@ -1520,6 +1521,7 @@ void kmain(void)
     pci_probe_debug();
     (void)ahci_probe_debug();
     (void)nvme_probe_debug();
+    (void)xhci_probe_debug();
     if (compat_self_test(debug_text) != 0) fail("compat_pe_test");
     check_storage_fat32();
     for (int id = 0; id < WIN_COUNT; ++id)

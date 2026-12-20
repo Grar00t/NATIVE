@@ -1,3 +1,4 @@
+#include "xhci.h"
 /* Interrupt driven i8042/PS/2 input for the HADEED desktop. See ../LICENSE. */
 #include "input.h"
 #include "input_ring.h"
@@ -327,4 +328,9 @@ void desktop_input_poll(struct desktop_input *state)
             if ((state->pressed | state->released) & 1U) break;
         } else keyboard_byte(state, (input_u8)value);
     }
+    xhci_poll_input(state);
+    if (state->x < 0) state->x = 0;
+    if (state->y < 0) state->y = 0;
+    if ((unsigned)state->x >= input_width) state->x = (int)input_width - 1;
+    if ((unsigned)state->y >= input_height) state->y = (int)input_height - 1;
 }
