@@ -66,5 +66,12 @@ hadeed/desktop/third_party/plutovg/source/plutovg-ft-raster.c	host	d6a933dfefabf
 hadeed/desktop/third_party/plutovg/source/plutovg-stb-image-write.h	host	405a76d6e1b7a7c7	Upstream plutovg documentation and license URLs in comments
 hadeed/desktop/third_party/plutovg/source/plutovg-stb-image.h	host	f4cf5d18fe9cb8fa	Upstream plutovg documentation and license URLs in comments
 hadeed/desktop/third_party/plutovg/source/plutovg-stb-truetype.h	host	a893cd5138f55df3	Upstream plutovg documentation and license URLs in comments
-tools/semantic-search.sh	host	5bff48dbdf24afda	Local-only EmbeddingGemma development CLI; loopback endpoint and curl.
-tools/semantic-search.sh	net	2fa87715a84e8a28	Local-only EmbeddingGemma development CLI; loopback endpoint and curl.
+tools/semantic-search.sh	host	fd3df1c7a28ddcd1	Local-only EmbeddingGemma development CLI; loopback endpoint and curl.
+tools/semantic-search.sh	net	89932c9acb03e044	Local-only EmbeddingGemma development CLI; loopback endpoint and curl.
+tools/semantic-reindex.sh	host	55fa05627fbe8a8b	Local-only EmbeddingGemma development CLI; loopback endpoint and curl.
+tools/semantic-reindex.sh	net	c2200c5ce3c50cb5	Local-only EmbeddingGemma development CLI; loopback endpoint and curl.
+hadeed/kernel/ahci.c	host	6093b988e88c8f64	Inline assembly constraint separator in outb; not an address, nothing contacted.
+hadeed/kernel/nvme.c	host	295d728581299a8a	Inline assembly constraint separator in outb; not an address, nothing contacted.
+hadeed/kernel/pci_cfg.c	host	05d6c46efcf5e998	Inline assembly constraint separators in outb and outl; not addresses, nothing contacted.
+hadeed/kernel/xhci.c	host	43288d65c1c72072	Inline assembly constraint separators in outb and mfence; not addresses, nothing contacted.
+tests/check_usb.py	net	50dc1464fb11ca73	Host test harness. AF_UNIX socket to the local QEMU QMP monitor; no network socket is opened.

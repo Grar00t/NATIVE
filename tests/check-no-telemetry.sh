@@ -178,7 +178,8 @@ fi
 
 # Every emulator start in the tree must remove the network card. A start is
 # counted for each machine option and, in files naming the emulator, for each
-# boot medium option, whichever count is larger.
+# boot medium option only when no machine option is present, because one
+# start can attach several drives.
 occurrences() { # PATTERN FILE
     { grep -I -o -E -e "$1" -- "$2" || true; } | wc -l
 }
@@ -187,7 +188,7 @@ while IFS= read -r file; do
     starts=$(occurrences "(^|$sep)-machine($sep|\$)" "$file")
     if grep -I -q -F qemu-system -- "$file"; then
         media=$(occurrences "(^|$sep)-(drive|hda|cdrom|kernel)($sep|\$)" "$file")
-        [ "$media" -le "$starts" ] || starts=$media
+        [ "$starts" -gt 0 ] || starts=$media
     fi
     [ "$starts" -gt 0 ] || continue
     quiet=$(occurrences "-nic[\"', ]+none" "$file")

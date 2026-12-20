@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-API="${NATIVE_EMBED_URL:-http://127.0.0.1:8091/v1/embeddings}"
+API="http://127.0.0.1:${NATIVE_EMBED_PORT:-8091}/v1/embeddings"
 MODEL="${NATIVE_EMBED_MODEL:-embedding-gemma}"
 INDEX="${NATIVE_SEMANTIC_INDEX:-/home/user/niyah-data/native-gemma-index/repos_embeddings.jsonl}"
 
