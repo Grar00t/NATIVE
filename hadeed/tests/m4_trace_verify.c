@@ -79,6 +79,15 @@ static isize find_direct_call(struct symbol from,u64 target,usize start)
     return -1;
 }
 
+/* A direct rel32 call (E8) or jump (E9) from one function to a target, for a
+ * wrapper that may tail-call its body. */
+static isize find_direct_transfer(struct symbol from,u64 target)
+{
+    const u8*code=flat_ptr(from.value,(usize)from.size,72L);usize i;
+    for(i=0;i+5UL<=from.size;++i){if(code[i]==0xe8U||code[i]==0xe9U){long rel=(long)(i32)rd32(code+i+1);u64 dst=from.value+i+5UL+(u64)rel;if(dst==target)return (isize)i;}}
+    return -1;
+}
+
 static usize count_direct_calls(struct symbol from,u64 target)
 {
     const u8*code=flat_ptr(from.value,(usize)from.size,71L);usize i,count=0;
@@ -123,8 +132,12 @@ static void verify_buddy_layout(void)
 
 static void verify_allocator_symbols(void)
 {
-    const struct symbol alloc=find_symbol("page_alloc",50L);const struct symbol fre=find_symbol("page_free",51L);const struct symbol map=find_symbol("map_pages_4k",52L);const struct symbol km=find_symbol("kmalloc",53L);const struct symbol kf=find_symbol("kfree",54L);const struct symbol arena=find_symbol("new_arena",55L);
-    if(alloc.size<16UL||fre.size<16UL||map.size<16UL||km.size<16UL||kf.size<16UL||arena.size<16UL)fail(56,"allocator function too small");
+    /* map_pages_4k passes PTE_PRESENT|PTE_WRITE (mov ecx,3) to map_pages_flags,
+     * which holds the mapping code (29e138e); the size floor applies there. */
+    static const u8 mov_ecx_present_write[]={0xb9,0x03,0x00,0x00,0x00};
+    const struct symbol alloc=find_symbol("page_alloc",50L);const struct symbol fre=find_symbol("page_free",51L);const struct symbol map=find_symbol("map_pages_4k",52L);const struct symbol km=find_symbol("kmalloc",53L);const struct symbol kf=find_symbol("kfree",54L);const struct symbol arena=find_symbol("new_arena",55L);const struct symbol flags=find_symbol("map_pages_flags",58L);
+    if(alloc.size<16UL||fre.size<16UL||flags.size<16UL||km.size<16UL||kf.size<16UL||arena.size<16UL)fail(56,"allocator function too small");
+    if(find_bytes(flat_ptr(map.value,(usize)map.size,59L),(usize)map.size,mov_ecx_present_write,sizeof mov_ecx_present_write)<0||find_direct_transfer(map,flags.value)<0)fail(59,"map_pages_4k does not pass present+write to map_pages_flags");
     if(find_direct_call(arena,alloc.value,0UL)<0||find_direct_call(arena,map.value,0UL)<0)fail(57,"heap arena is not backed by buddy plus map_pages_4k");
 }
 
