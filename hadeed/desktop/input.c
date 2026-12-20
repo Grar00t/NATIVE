@@ -28,6 +28,7 @@ static unsigned input_width, input_height;
 static input_u8 mouse_packet[3];
 static unsigned mouse_phase;
 static unsigned keyboard_extended, keyboard_skip, keyboard_held, keyboard_shift;
+static unsigned keyboard_shift_keys;
 static unsigned keyboard_modifiers;
 
 /* Scancode set 1 to US ASCII, without and with Shift. 0 = no character. */
@@ -142,7 +143,10 @@ static void keyboard_byte(struct desktop_input *state, input_u8 byte)
     const unsigned code = byte & 0x7fU;
     unsigned key = DESKTOP_KEY_NONE;
     if (!keyboard_extended && (code == 0x2aU || code == 0x36U)) {
-        keyboard_shift = !released;
+        const unsigned bit = (code == 0x2aU) ? 1U : 2U;
+        if (released) keyboard_shift_keys &= ~bit;
+        else keyboard_shift_keys |= bit;
+        keyboard_shift = !!keyboard_shift_keys;
         keyboard_extended = 0U;
         return;
     }
@@ -209,7 +213,7 @@ int desktop_input_init(struct desktop_input *state,
     state->key = DESKTOP_KEY_NONE;
     state->text_len = 0U;
     mouse_phase = keyboard_extended = keyboard_skip = keyboard_held =
-        keyboard_shift = keyboard_modifiers = 0U;
+        keyboard_shift = keyboard_shift_keys = keyboard_modifiers = 0U;
 
     if (input_write(INPUT_STATUS_PORT, 0xadU) ||
         input_write(INPUT_STATUS_PORT, 0xa7U)) return -1;
