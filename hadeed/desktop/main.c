@@ -1445,6 +1445,7 @@ static int blk_fat32_read(void *ctx, uint64_t lba, uint8_t *buf)
 
 static void check_storage_fat32(void)
 {
+    debug_value("DISK_READY_INIT ", (u64)(u32)disk_ready);
     static uint8_t multi_buf[16384];
     struct ata_device master;
     struct fat32_fs fs;
@@ -1492,6 +1493,7 @@ static void check_storage_fat32(void)
         disk_ready = 1;
         debug_text("FAT32_SLAVE_TEST=PASS\n");
     }
+    debug_value("DISK_READY_AFTER_SLAVE ", (u64)(u32)disk_ready);
     for (int i = 0; i < disk_count(); ++i) {
         struct blkdev *dev = disk_get(i);
         struct fat32_fs bfs;
@@ -1509,6 +1511,13 @@ static void check_storage_fat32(void)
         debug_text("BLKDEV_FAT32 ");
         debug_text(dev->name);
         debug_text("=PASS\n");
+        if (!disk_ready) {
+            disk = bfs;
+            disk_ready = 1;
+            debug_text("DISK_FALLBACK ");
+            debug_text(dev->name);
+            debug_text("\n");
+        }
     }
 }
 
