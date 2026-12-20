@@ -1,5 +1,5 @@
 # Reviewed matches of tests/check-no-telemetry.sh, one per line, tab separated:
-# path, category (net, host, ident), digest of the matches, written reason.
+# path, category (net, nic, host, ident), digest of the matches, written reason.
 # A path ending in "/" covers a directory. Any change to the matches changes
 # the digest. Review the new matches (--list), then update the line.
 Makefile	ident	eeff8c639b9ea1e0	Names the make target and scripts of this check.
@@ -75,3 +75,12 @@ hadeed/kernel/nvme.c	host	295d728581299a8a	Inline assembly constraint separator 
 hadeed/kernel/pci_cfg.c	host	05d6c46efcf5e998	Inline assembly constraint separators in outb and outl; not addresses, nothing contacted.
 hadeed/kernel/xhci.c	host	43288d65c1c72072	Inline assembly constraint separators in outb and mfence; not addresses, nothing contacted.
 tests/check_usb.py	net	50dc1464fb11ca73	Host test harness. AF_UNIX socket to the local QEMU QMP monitor; no network socket is opened.
+hadeed/desktop/Makefile	nic	8c1158b3fe7eeca9	Builds the e1000 and VirtIO network drivers into the desktop kernel, and net-boot starts QEMU with those cards on a restrict=on user network.
+hadeed/kernel/e1000.c	nic	142e34b9aabedd7d	Polled Intel 82540EM driver for the desktop kernel: rings and MAC setup only. It sends what the stack in net_stack.c gives it.
+hadeed/kernel/e1000.h	nic	e2f4713676609704	Interface of the e1000 driver.
+hadeed/kernel/net_dev.c	nic	fe40744c5a4ff892	Picks the e1000 or VirtIO card from the PCI scan and binds it to the stack. Sends nothing unless a fw_cfg test flag asks for the gateway self test.
+hadeed/kernel/net_dev.h	host	eafdd4f764086095	Comment stating the fixed QEMU user network address 10.0.2.15/24 and gateway 10.0.2.2 that the interface is configured with.
+hadeed/kernel/net_dev.h	nic	5bb9804e6fd556b3	PCI identifiers of the two supported network cards.
+hadeed/kernel/virtio_net.c	host	51d1bf9f4f7929df	The VirtIO specification section number 4.1.4.8 in a comment has the shape of an IPv4 address. Nothing is contacted.
+hadeed/kernel/virtio_net.c	nic	afa8c87af3882e93	Polled legacy VirtIO network driver for the desktop kernel: virtqueues and MAC setup only.
+hadeed/kernel/virtio_net.h	nic	3db44eaf2cbd250a	Interface of the VirtIO network driver.

@@ -85,8 +85,10 @@ added 'new match in a listed file' retrieval/search/niyah_url.c \
 added 'new file in a listed directory' hadeed/desktop/third_party/sheenbidi/Source/New.c \
     '/* https://collect.vendor.io */' \
     'unlisted host match in hadeed/desktop/third_party/sheenbidi/'
-added 'network card in the kernel' hadeed/kernel/main.c 'static int pci_port = 0xcf8;' \
-    'net match in operating system source hadeed/kernel/main.c cannot be allowed'
+added 'unreviewed network card code in the kernel' hadeed/kernel/main.c 'static int pci_port = 0xcf8;' \
+    'unlisted nic match in hadeed/kernel/main.c'
+added 'new card match in a reviewed driver' hadeed/kernel/e1000.c '/* rtl8139 */' \
+    'unlisted nic match in hadeed/kernel/e1000.c'
 keep hadeed/desktop/Makefile
 sed 's|desktop/main.c desktop/input.c|desktop/main.c desktop/input.c ../retrieval/search/niyah_url.c|' \
     "$root/hadeed/desktop/Makefile" > "$tree/hadeed/desktop/Makefile"
@@ -132,6 +134,21 @@ keep hadeed/tests/boot.sh
 sed 's/ -nic none/ -nic none -netdev user,id=n0/' "$root/hadeed/tests/boot.sh" \
     > "$tree/hadeed/tests/boot.sh"
 rejects 'boot test with a network backend' '1 other network option(s)'
+
+keep hadeed/tests/boot.sh
+sed 's/ -nic none/ -netdev user,id=n0,restrict=off -device e1000,netdev=n0/' "$root/hadeed/tests/boot.sh" \
+    > "$tree/hadeed/tests/boot.sh"
+rejects 'boot test with an unrestricted user network' '0 isolated, 2 other network option(s)'
+
+keep hadeed/tests/boot.sh
+sed 's/ -nic none/ -nic none -device virtio-net-pci/' "$root/hadeed/tests/boot.sh" \
+    > "$tree/hadeed/tests/boot.sh"
+rejects 'boot test with a card and no isolated backend' '0 isolated, 1 other network option(s)'
+
+keep hadeed/tests/boot.sh
+sed 's/ -nic none/ -netdev user,id=n0,restrict=on -device e1000,netdev=n0 -netdev tap,id=n1/' \
+    "$root/hadeed/tests/boot.sh" > "$tree/hadeed/tests/boot.sh"
+rejects 'boot test with a second, open backend' '1 isolated, 1 other network option(s)'
 
 keep tests/telemetry-allowlist.tsv
 printf 'tools/gone.c\thost\t0123456789abcdef\tan entry for a file that does not exist\n' \

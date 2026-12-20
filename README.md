@@ -1,7 +1,7 @@
 # NATIVE
 
 **Hadeed is an Arabic-first desktop that boots without a host operating
-system.** It runs offline in QEMU today: Arabic and English layouts, light
+system.** It runs in QEMU today, offline unless you give it a network card: Arabic and English layouts, light
 and dark themes, a terminal, a memory window, and a document window that
 opens text and images from a read-only FAT32 disk. No account. No
 subscription to keep it running.

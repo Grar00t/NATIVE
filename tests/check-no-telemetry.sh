@@ -1,9 +1,10 @@
 #!/bin/sh
-# Fails when a source file holds network code, a hard coded host name or IP
-# address, or an update checker, crash uploader or analytics identifier that
-# tests/telemetry-allowlist.tsv does not list with a reason. It also keeps the
-# operating system images apart from the host tools and requires every emulator
-# start to disable the network card. docs/privacy.md states what this proves.
+# Fails when a source file holds network code, a network card driver, a hard
+# coded host name or IP address, or an update checker, crash uploader or
+# analytics identifier that tests/telemetry-allowlist.tsv does not list with a
+# reason. It also keeps the operating system images apart from the host tools
+# and requires every emulator start to disable the network card or to use an
+# isolated (restrict=on) user network. docs/privacy.md states what this proves.
 #
 # Usage: check-no-telemetry.sh [ROOT]
 #        check-no-telemetry.sh --list [ROOT]   print findings with their digests
@@ -76,8 +77,9 @@ search net -i '(ws2_32|winhttp\.lib|wininet|libcurl|[[:space:]]-lcurl|[[:space:]
 search net -E '(^|[^A-Za-z0-9_./-])(curl|wget|ncat|scp|sftp|Invoke-WebRequest|Invoke-RestMethod|Start-BitsTransfer|FetchContent[A-Za-z_]*|ExternalProject[A-Za-z_]*|file\(DOWNLOAD|git (clone|fetch|pull)|pip3? install|npm (install|ci))($|[^A-Za-z0-9_])'
 search net -E '^[[:space:]]*(import|from)[[:space:]]+(socket|urllib|http|requests|ftplib|smtplib|telnetlib|xmlrpc)([[:space:].,]|$)'
 search net -E '(SYS|__NR)_(socket|connect|sendto|recvfrom|sendmsg|recvmsg)'
-# Network card discovery and drivers in freestanding code.
-search net -i '(0xcf8|0xcfc|e1000|rtl81[0-9]{2}|ne2000|virtio[_-]?net)([^0-9a-f]|$)'
+# Network card discovery and drivers in freestanding code. Unlike net, a
+# reviewed nic entry may cover an operating system source.
+search nic -i '(0xcf8|0xcfc|e1000|rtl81[0-9]{2}|ne2000|virtio[_-]?net)([^0-9a-f]|$)'
 
 # Hard coded host names and IP addresses.
 search host -i '(https?|ftp|wss?|git|ssh|mqtt|ldaps?|smtps?)://[^][:space:]"'\''<>(){},;\\]*'
@@ -176,10 +178,11 @@ if grep -rIn -E '(#[[:space:]]*include|\.include|\.incbin|^[[:space:]]*include)[
 $(cat "$work/includes")"
 fi
 
-# Every emulator start in the tree must remove the network card. A start is
-# counted for each machine option and, in files naming the emulator, for each
-# boot medium option only when no machine option is present, because one
-# start can attach several drives.
+# Every emulator start in the tree must remove the network card, or attach it
+# only to a user network with restrict=on, which has no route to the host or
+# beyond. A start is counted for each machine option and, in files naming the
+# emulator, for each boot medium option only when no machine option is
+# present, because one start can attach several drives.
 occurrences() { # PATTERN FILE
     { grep -I -o -E -e "$1" -- "$2" || true; } | wc -l
 }
@@ -192,9 +195,13 @@ while IFS= read -r file; do
     fi
     [ "$starts" -gt 0 ] || continue
     quiet=$(occurrences "-nic[\"', ]+none" "$file")
-    other=$(occurrences "(^|$sep)-(netdev|net)($sep|\$)|-device[\"', ]+(e1000|rtl81|virtio-net|ne2k)" "$file")
-    if [ "$quiet" -ne "$starts" ] || [ "$other" -ne 0 ]; then
-        fail "$file: $starts emulator start(s), $quiet with -nic none, $other other network option(s)"
+    isolated=$(occurrences "-netdev[\"', ]+user,[^[:space:]\"']*restrict=(on|yes)" "$file")
+    backends=$(occurrences "(^|$sep)-(netdev|net)($sep|\$)" "$file")
+    cards=$(occurrences "-device[\"', ]+(e1000|rtl81|virtio-net|ne2k)" "$file")
+    other=$((backends - isolated))
+    [ "$cards" -le "$isolated" ] || other=$((other + cards - isolated))
+    if [ "$((quiet + isolated))" -ne "$starts" ] || [ "$other" -ne 0 ]; then
+        fail "$file: $starts emulator start(s), $quiet with -nic none, $isolated isolated, $other other network option(s)"
     fi
     printf '%s\n' "$file" >> "$work/emulator"
 done < "$work/files"
@@ -204,7 +211,7 @@ for required in hadeed/tests/boot.sh hadeed/desktop/check.cpp; do
 done
 
 # Compare the findings with the reviewed list.
-awk -F '\t' 'NF != 4 || $2 !~ /^(net|host|ident)$/ || length($3) != 16 || length($4) < 20 {
+awk -F '\t' 'NF != 4 || $2 !~ /^(net|nic|host|ident)$/ || length($3) != 16 || length($4) < 20 {
     print "    " $0
     bad = 1
 } END { exit bad }' "$work/allow" > "$work/bad" ||
@@ -226,7 +233,8 @@ while IFS="$tab" read -r key category digest; do
 done < "$work/stale"
 
 # No list entry can permit network code or an identifier in an image input.
-awk -F '\t' '$1 != "host" { print $2 "\t" $1 }' "$work/found" | sort -u > "$work/strict"
+# Card drivers (nic) and addresses (host) need a reviewed entry instead.
+awk -F '\t' '$1 == "net" || $1 == "ident" { print $2 "\t" $1 }' "$work/found" | sort -u > "$work/strict"
 while IFS="$tab" read -r file category; do
     case "$file" in
         hadeed/*)
