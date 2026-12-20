@@ -228,6 +228,6 @@ clean:
 check-storage: $(IMAGE) $(BUILD)/fat32-d.img
 	cp build/desktop/fat32-d.img /tmp/hadeed-ahci-d.img
 	cp build/desktop/fat32-d.img /tmp/hadeed-nvme-d.img
-	timeout 12 qemu-system-x86_64 -machine pc,accel=tcg -m 64M -vga std -nic none -snapshot -drive file=build/desktop/hadeed-desktop.img,format=raw,if=ide,index=0,media=disk -drive file=/tmp/hadeed-ahci-d.img,format=raw,if=none,id=ahcidisk -device ich9-ahci,id=ahci -device ide-hd,drive=ahcidisk,bus=ahci.0 -drive file=/tmp/hadeed-nvme-d.img,format=raw,if=none,id=nvmedisk -device nvme,drive=nvmedisk,serial=nvme0 -boot c -display none -serial none -monitor none -debugcon stdio -global isa-debugcon.iobase=0xe9 -no-reboot > /tmp/hadeed-storage.log 2>&1; \
+	timeout -k 2 12 qemu-system-x86_64 -machine pc,accel=tcg -m 64M -vga std -nic none -snapshot -drive file=build/desktop/hadeed-desktop.img,format=raw,if=ide,index=0,media=disk -drive file=/tmp/hadeed-ahci-d.img,format=raw,if=none,id=ahcidisk -device ich9-ahci,id=ahci -device ide-hd,drive=ahcidisk,bus=ahci.0 -drive file=/tmp/hadeed-nvme-d.img,format=raw,if=none,id=nvmedisk -device nvme,drive=nvmedisk,serial=nvme0 -boot c -display none -serial none -monitor none -debugcon stdio -global isa-debugcon.iobase=0xe9 -no-reboot > /tmp/hadeed-storage.log 2>&1; \
 	grep -E 'AHCI_TEST|NVME_TEST|READY' /tmp/hadeed-storage.log; \
 	grep -q 'AHCI_TEST=PASS' /tmp/hadeed-storage.log && grep -q 'NVME_TEST=PASS' /tmp/hadeed-storage.log && grep -q 'HADEED_DESKTOP_READY' /tmp/hadeed-storage.log && echo STORAGE_CHECK=PASS
