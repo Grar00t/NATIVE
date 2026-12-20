@@ -74,7 +74,6 @@ hadeed/kernel/ahci.c	host	6093b988e88c8f64	Inline assembly constraint separator 
 hadeed/kernel/nvme.c	host	295d728581299a8a	Inline assembly constraint separator in outb; not an address, nothing contacted.
 hadeed/kernel/pci_cfg.c	host	05d6c46efcf5e998	Inline assembly constraint separators in outb and outl; not addresses, nothing contacted.
 hadeed/kernel/xhci.c	host	43288d65c1c72072	Inline assembly constraint separators in outb and mfence; not addresses, nothing contacted.
-tests/check_usb.py	net	50dc1464fb11ca73	Host test harness. AF_UNIX socket to the local QEMU QMP monitor; no network socket is opened.
 hadeed/desktop/Makefile	nic	8c1158b3fe7eeca9	Builds the e1000 and VirtIO network drivers into the desktop kernel, and net-boot starts QEMU with those cards on a restrict=on user network.
 hadeed/kernel/e1000.c	nic	142e34b9aabedd7d	Polled Intel 82540EM driver for the desktop kernel: rings and MAC setup only. It sends what the stack in net_stack.c gives it.
 hadeed/kernel/e1000.h	nic	e2f4713676609704	Interface of the e1000 driver.

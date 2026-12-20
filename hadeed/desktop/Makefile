@@ -249,9 +249,15 @@ check-storage: $(IMAGE) $(BUILD)/fat32-d.img
 	grep -E 'AHCI_TEST|NVME_TEST|READY' /tmp/hadeed-storage.log; \
 	grep -q 'AHCI_TEST=PASS' /tmp/hadeed-storage.log && grep -q 'NVME_TEST=PASS' /tmp/hadeed-storage.log && grep -q 'HADEED_DESKTOP_READY' /tmp/hadeed-storage.log && grep -q '^BLKDEV_FAT32 ahci0=PASS' /tmp/hadeed-storage.log && grep -q '^BLKDEV_FAT32 nvme0=PASS' /tmp/hadeed-storage.log && grep -q '^DISK_FALLBACK ahci0$$' /tmp/hadeed-storage.log && echo STORAGE_CHECK=PASS
 
+# Boots with PS/2 off and a USB keyboard and mouse on xHCI, sends input over
+# QMP on the emulator's stdio, and requires a HID report from each device.
+$(BUILD)/check-usb: tests/check_usb.c $(BUILD)/qmp-json.o
+	mkdir -p $(dir $@)
+	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -I../third_party/yyjson $^ -o $@
+
 .PHONY: check-usb
-check-usb: $(IMAGE) $(BUILD)/fat32-d.img
-	python3 ../tests/check_usb.py
+check-usb: $(IMAGE) $(BUILD)/fat32-d.img $(BUILD)/check-usb
+	QEMU="$(QEMU)" $(BUILD)/check-usb $(IMAGE) $(BUILD)/fat32-d.img
 
 # Boots the desktop image headless and requires every exclusive harness
 # check to print [HARNESS PASS] on the 0xe9 debug console.
