@@ -1431,6 +1431,7 @@ static void check_framebuffer(void)
 }
 
 extern int compat_self_test(void (*log_fn)(const char *));
+extern unsigned int run_baremetal_exclusive_harness(void);
 
 static int ata_fat32_read(void *ctx, uint64_t lba, uint8_t *buf512)
 {
@@ -1557,6 +1558,7 @@ void kmain(void)
     (void)nvme_probe_debug();
     (void)xhci_probe_debug();
     if (compat_self_test(debug_text) != 0) fail("compat_pe_test");
+    if (run_baremetal_exclusive_harness() != 0U) fail("exclusive_harness");
     check_storage_fat32();
     for (int id = 0; id < WIN_COUNT; ++id)
         windows[id].r = box_mirror_rtl(windows[id].r, ui.rtl);

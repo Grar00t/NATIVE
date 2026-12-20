@@ -22,7 +22,8 @@ CFLAGS := -std=c11 -Oz -ffunction-sections -fdata-sections -Wall -Wextra -Wpedan
 
 C_SOURCES := kernel/idt.c kernel/pic.c kernel/pit.c kernel/memory.c \
              kernel/heap.c kernel/ata.c kernel/fat32.c kernel/pci.c kernel/pci_cfg.c kernel/disk.c kernel/ahci.c kernel/nvme.c kernel/xhci.c \
-             desktop/document.c desktop/media.c desktop/main.c desktop/input.c desktop/third_party_wiring.c desktop/native_app.c desktop/plutovg_stubs.c
+             desktop/document.c desktop/media.c desktop/main.c desktop/input.c desktop/third_party_wiring.c desktop/native_app.c desktop/plutovg_stubs.c \
+             kernel/native_object.c tests/exclusive_harness.c
 ASM_SOURCES := kernel/entry.asm kernel/isr.asm desktop/ps2_irq.asm
 COMPAT_C_SOURCES := compat/mem_pool.c compat/pe_loader.c compat/test_pe_loader.c \
                     compat/win32_dispatch.c compat/kernel32_stubs.c compat/user32_gdi_bridge.c compat/msvcrt_stubs.c
@@ -66,6 +67,7 @@ $(BUILD)/c11_tokens.h: desktop/identity/tokens/c11.tokens.json $(BUILD)/generate
 	$(BUILD)/generate-tokens $< $@
 
 $(BUILD)/compat/%.o: CFLAGS += -DPE_FREESTANDING -Icompat
+$(BUILD)/tests/exclusive_harness.o: CFLAGS += -DHADEED_HARNESS_COMPAT -Icompat
 $(BUILD)/compat/scrub_avx512.o: compat/scrub_avx512.asm
 	mkdir -p $(dir $@)
 	$(NASM) -f elf64 -Werror $< -o $@
@@ -235,3 +237,24 @@ check-storage: $(IMAGE) $(BUILD)/fat32-d.img
 .PHONY: check-usb
 check-usb: $(IMAGE) $(BUILD)/fat32-d.img
 	python3 desktop/check_usb.py
+
+# Boots the desktop image headless and requires every exclusive harness
+# check to print [HARNESS PASS] on the 0xe9 debug console.
+HARNESS_EXPECTED := 25
+HARNESS_TIMEOUT := 120
+.PHONY: harness-boot
+harness-boot: $(IMAGE)
+	@set -eu; log=$(BUILD)/harness-boot.log; rm -f $$log; : > $$log; \
+	$(QEMU) -machine pc,accel=tcg -m 64M -vga std -nic none -snapshot \
+	    -drive file=$(IMAGE),format=raw -display none -serial none -monitor none \
+	    -debugcon file:$$log -global isa-debugcon.iobase=0xe9 -no-reboot & qpid=$$!; \
+	n=0; while [ $$n -lt $(HARNESS_TIMEOUT) ] && kill -0 $$qpid 2>/dev/null && \
+	    ! grep -Eq 'HADEED EXCLUSIVE HARNESS (OK|FAILED)|DESKTOP_FAIL' $$log; do sleep 1; n=$$((n + 1)); done; \
+	kill $$qpid 2>/dev/null || true; wait $$qpid 2>/dev/null || true; \
+	grep -E '^\[HARNESS (PASS|FAIL)\]|^HADEED EXCLUSIVE HARNESS|^DESKTOP_FAIL' $$log || true; \
+	pass=$$(grep -c '^\[HARNESS PASS\]' $$log || true); \
+	fail=$$(grep -c '^\[HARNESS FAIL\]' $$log || true); \
+	if [ "$$pass" -ne $(HARNESS_EXPECTED) ] || [ "$$fail" -ne 0 ] || \
+	    ! grep -q '^HADEED EXCLUSIVE HARNESS OK$$' $$log; then \
+	    echo "harness-boot: $$pass/$(HARNESS_EXPECTED) passed, $$fail failed" >&2; exit 1; fi; \
+	echo "harness-boot: $$pass/$(HARNESS_EXPECTED) passed"
