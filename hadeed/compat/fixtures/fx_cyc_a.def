@@ -1,0 +1,4 @@
+LIBRARY fx_cyc_a.dll
+EXPORTS
+    a_seven
+    a_val

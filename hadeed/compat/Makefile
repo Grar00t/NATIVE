@@ -10,6 +10,9 @@ SPECTEST ?= spectest-interp
 FT_CFLAGS ?= -I/usr/include/freetype2
 FT_LIBS   ?= -lfreetype
 BUILD   ?= ../build/compat
+CLANG    ?= clang
+LLD_LINK ?= lld-link
+DLLTOOL  ?= llvm-dlltool
 
 HOST_CFLAGS := -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror
 SAN_CFLAGS  := -std=c11 -O2 -g -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer
@@ -41,7 +44,20 @@ WIN32_SRCS := win32_dispatch.c kernel32_stubs.c kernel32_extra.c user32_gdi_brid
 WIN32_HDRS := win32_abi.h win32_dispatch.h win32_internal.h kernel32_extra.h
 WIN32_WRAP_LDFLAGS := -Wl,--wrap=win32_kernel32_exports -Wl,--wrap=win32_kernel32_reset
 
-.PHONY: all test test-host test-p1 test-p2 test-elf test-wat test-win32-host test-win32-extra test-win32-san test-win32-elf test-win32-wat sanitize freestanding-check check-freestanding-objdump check-win32-objdump clean
+# Module set and unwinder. Their test runs real PE files built by clang and lld-link.
+MOD_SRCS := mem_pool.c pe_loader.c pe_modules.c pe_unwind.c test_pe_modules.c
+MOD_HDRS := err.h mem_pool.h pe_loader.h pe_modules.h pe_unwind.h
+
+FX_DIR    := fixtures
+FX_BUILD  := $(BUILD)/fixtures
+FX_CFLAGS := -target x86_64-pc-windows-msvc -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror \
+             -ffreestanding -fno-builtin -fno-stack-protector -mno-stack-arg-probe -funwind-tables
+FX_LINK   := $(LLD_LINK) /nologo /nodefaultlib /machine:x64 /Brepro
+FX_DLL    := $(FX_LINK) /dll /entry:DllMain
+FX_FILES  := $(addprefix $(FX_BUILD)/,fx_base.dll fx_mid.dll fx_cyc_a.dll fx_cyc_b.dll fx_fail.dll \
+             fx_unwind.dll fx_app.exe)
+
+.PHONY: all test test-host test-modules test-modules-san test-p1 test-p2 test-elf test-wat test-win32-host test-win32-extra test-win32-san test-win32-elf test-win32-wat sanitize freestanding-check check-freestanding-objdump check-win32-objdump clean
 all: $(BUILD)/test_pe_loader $(BUILD)/win32_e2e_test $(BUILD)/kernel32_extra_test $(BUILD)/test_cli.exe $(BUILD)/test_gui.exe $(BUILD)/test_unresolved.exe
 
 $(BUILD):
@@ -68,8 +84,17 @@ $(BUILD)/free_test_pe_loader.o: test_pe_loader.c err.h mem_pool.h pe_loader.h Ma
 $(BUILD)/entry.o: entry.asm | $(BUILD)
 	$(NASM) -f elf64 -Werror $< -o $@
 
+$(BUILD)/free_pe_modules.o: pe_modules.c err.h mem_pool.h pe_loader.h pe_modules.h Makefile | $(BUILD)
+	$(CC) $(FREE_CFLAGS) -c $< -o $@
+
+$(BUILD)/free_pe_unwind.o: pe_unwind.c err.h mem_pool.h pe_loader.h pe_unwind.h Makefile | $(BUILD)
+	$(CC) $(FREE_CFLAGS) -c $< -o $@
+
+# The module set and unwinder are linked in, unreferenced, so a libc call in them fails
+# the link like one in the loader.
 FREE_OBJS := $(BUILD)/free_mem_pool.o $(BUILD)/free_pe_loader.o \
-             $(BUILD)/free_test_pe_loader.o $(BUILD)/scrub_avx512.o
+             $(BUILD)/free_test_pe_loader.o $(BUILD)/scrub_avx512.o \
+             $(BUILD)/free_pe_modules.o $(BUILD)/free_pe_unwind.o
 
 # No undefined symbol is allowed, so a hidden libc dependency fails the link.
 $(BUILD)/test_pe_loader.elf: $(BUILD)/entry.o $(FREE_OBJS) linker.ld Makefile
@@ -254,7 +279,55 @@ sanitize: $(BUILD)/test_pe_loader_san test-win32-san
 test-host: $(BUILD)/test_pe_loader
 	$(BUILD)/test_pe_loader
 
-test-p1: test-host $(BUILD)/test_pe_loader_san check-freestanding-objdump test-elf test-wat
+$(FX_BUILD)/%.obj: $(FX_DIR)/%.c Makefile
+	mkdir -p $(FX_BUILD)
+	$(CLANG) $(FX_CFLAGS) -c $< -o $@
+
+# Import libraries straight from a .def, for the cycle and the built-in host.dll.
+$(FX_BUILD)/%.def.lib: $(FX_DIR)/%.def
+	mkdir -p $(FX_BUILD)
+	$(DLLTOOL) -m i386:x86-64 -d $< -l $@
+
+$(FX_BUILD)/fx_base.dll: $(FX_BUILD)/fx_base.obj $(FX_DIR)/fx_base.def
+	$(FX_DLL) /include:_tls_used /def:$(FX_DIR)/fx_base.def /implib:$(FX_BUILD)/fx_base.lib /out:$@ $<
+
+$(FX_BUILD)/fx_mid.dll: $(FX_BUILD)/fx_mid.obj $(FX_DIR)/fx_mid.def $(FX_BUILD)/fx_base.dll
+	$(FX_DLL) /def:$(FX_DIR)/fx_mid.def /implib:$(FX_BUILD)/fx_mid.lib /out:$@ $< $(FX_BUILD)/fx_base.lib
+
+$(FX_BUILD)/fx_cyc_a.dll: $(FX_BUILD)/fx_cyc_a.obj $(FX_DIR)/fx_cyc_a.def $(FX_BUILD)/fx_cyc_b.def.lib
+	$(FX_DLL) /def:$(FX_DIR)/fx_cyc_a.def /noimplib /out:$@ $< $(FX_BUILD)/fx_cyc_b.def.lib
+
+$(FX_BUILD)/fx_cyc_b.dll: $(FX_BUILD)/fx_cyc_b.obj $(FX_DIR)/fx_cyc_b.def $(FX_BUILD)/fx_cyc_a.def.lib
+	$(FX_DLL) /def:$(FX_DIR)/fx_cyc_b.def /noimplib /out:$@ $< $(FX_BUILD)/fx_cyc_a.def.lib
+
+$(FX_BUILD)/fx_fail.dll: $(FX_BUILD)/fx_fail.obj $(FX_DIR)/fx_fail.def
+	$(FX_DLL) /def:$(FX_DIR)/fx_fail.def /noimplib /out:$@ $<
+
+$(FX_BUILD)/fx_unwind.dll: $(FX_BUILD)/fx_unwind.obj $(FX_DIR)/fx_unwind.def
+	$(FX_DLL) /def:$(FX_DIR)/fx_unwind.def /noimplib /out:$@ $<
+
+$(FX_BUILD)/fx_app.exe: $(FX_BUILD)/fx_app.obj $(FX_BUILD)/fx_mid.dll $(FX_BUILD)/fx_base.dll \
+                        $(FX_BUILD)/fx_cyc_a.def.lib $(FX_BUILD)/host.def.lib
+	$(FX_LINK) /entry:app_main /subsystem:console /out:$@ $< $(FX_BUILD)/fx_mid.lib \
+	    $(FX_BUILD)/fx_base.lib $(FX_BUILD)/fx_cyc_a.def.lib $(FX_BUILD)/host.def.lib
+
+$(BUILD)/unwind_probe.o: unwind_probe.asm | $(BUILD)
+	$(NASM) -f elf64 -Werror $< -o $@
+
+$(BUILD)/test_pe_modules: $(MOD_SRCS) $(MOD_HDRS) $(BUILD)/scrub_avx512.o $(BUILD)/unwind_probe.o Makefile | $(BUILD)
+	$(CC) $(HOST_CFLAGS) $(MOD_SRCS) $(BUILD)/scrub_avx512.o $(BUILD)/unwind_probe.o -o $@
+
+$(BUILD)/test_pe_modules_san: $(MOD_SRCS) $(MOD_HDRS) $(BUILD)/scrub_avx512.o $(BUILD)/unwind_probe.o Makefile | $(BUILD)
+	$(CC) $(SAN_CFLAGS) $(MOD_SRCS) $(BUILD)/scrub_avx512.o $(BUILD)/unwind_probe.o -o $@
+
+test-modules: $(BUILD)/test_pe_modules $(FX_FILES)
+	$(BUILD)/test_pe_modules $(FX_BUILD)
+
+test-modules-san: $(BUILD)/test_pe_modules_san $(FX_FILES)
+	ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+	    $(BUILD)/test_pe_modules_san $(FX_BUILD)
+
+test-p1: test-host test-modules test-modules-san $(BUILD)/test_pe_loader_san check-freestanding-objdump test-elf test-wat
 	ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 $(BUILD)/test_pe_loader_san
 
 test-p2: test-win32-host test-win32-san test-win32-extra check-win32-objdump test-win32-elf test-win32-wat

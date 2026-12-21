@@ -1,0 +1,9 @@
+LIBRARY fx_base.dll
+EXPORTS
+    base_add          @1
+    base_value        @2 DATA
+    base_tls_get      @3
+    base_tls_bump     @4
+    base_attach_count @5 DATA
+    base_tls_cb_count @6 DATA
+    base_cb_reason    @7 DATA

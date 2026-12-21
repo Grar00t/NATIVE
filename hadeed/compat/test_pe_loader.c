@@ -544,14 +544,23 @@ static int test_rva_and_loader(void) {
     CHECK_OK(pe_load_image(bad, FIX_FILE_SIZE, &pool, test_resolver, NULL, &loaded) == ERR_OK, 100);
     CHECK_OK(mem_pool_rollback(&pool, entry_mark) == ERR_OK, 101);
 
-    /* At the preferred base nothing moves, so a missing relocation directory is fine;
-     * anywhere else it is an error. */
+    /* Relocations stripped: fine at the preferred base, where nothing moves, an error
+     * anywhere else. */
     memcpy(bad, test_pe_buf, FIX_FILE_SIZE);
     wr_u32(bad + hl_opt + 112U + (5U * 8U), 0U);
+    bad[FIX_LFANEW + 22U] = (uint8_t)(bad[FIX_LFANEW + 22U] | IMAGE_FILE_RELOCS_STRIPPED);
     EXPECT_FAIL(pe_load_image(bad, FIX_FILE_SIZE, &pool, test_resolver, NULL, &loaded), ERR_MISSING_DIRECTORY, 99);
     wr_u64(bad + hl_opt + 24U, target_base);
     CHECK_OK(pe_load_image(bad, FIX_FILE_SIZE, &pool, test_resolver, NULL, &loaded) == ERR_OK, 102);
     CHECK_OK(mem_pool_rollback(&pool, entry_mark) == ERR_OK, 103);
+
+    /* No relocation table but not stripped: the image has nothing to fix up and moves. The
+     * relocation target keeps its preferred-base value. */
+    memcpy(bad, test_pe_buf, FIX_FILE_SIZE);
+    wr_u32(bad + hl_opt + 112U + (5U * 8U), 0U);
+    CHECK_OK(pe_load_image(bad, FIX_FILE_SIZE, &pool, test_resolver, NULL, &loaded) == ERR_OK, 112);
+    CHECK_OK(rd_u64(loaded.image_base + FIX_DATA_RVA + FIX_RELOC_TARGET_OFF) == FIX_RELOC_TARGET_VAL, 113);
+    CHECK_OK(mem_pool_rollback(&pool, entry_mark) == ERR_OK, 114);
 
     /* Pool exhaustion rollback */
     mem_pool_t tiny_pool;

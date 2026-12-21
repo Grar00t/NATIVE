@@ -1,0 +1,4 @@
+LIBRARY fx_unwind.dll
+EXPORTS
+    unw_fp
+    unw_big

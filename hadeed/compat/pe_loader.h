@@ -14,8 +14,13 @@
 #define PE_DATA_DIR_COUNT              16U
 #define PE_SECTION_NAME_LEN            8U
 
+#define IMAGE_DIRECTORY_ENTRY_EXPORT     0U
 #define IMAGE_DIRECTORY_ENTRY_IMPORT     1U
+#define IMAGE_DIRECTORY_ENTRY_EXCEPTION  3U
 #define IMAGE_DIRECTORY_ENTRY_BASERELOC  5U
+#define IMAGE_DIRECTORY_ENTRY_TLS        9U
+#define IMAGE_FILE_RELOCS_STRIPPED    ((uint16_t)0x0001U)
+#define IMAGE_FILE_DLL                 ((uint16_t)0x2000U)
 
 #define IMAGE_REL_BASED_ABSOLUTE       ((uint16_t)0x0U)
 #define IMAGE_REL_BASED_HIGHLOW        ((uint16_t)0x3U)
@@ -185,6 +190,48 @@ int pe_rva_to_offset(
     uint16_t                      section_count,
     size_t                        file_size,
     size_t                       *out_offset
+);
+
+/*
+ * Parse, map and relocate a PE32+ image into the caller's pool, leaving its imports
+ * unbound. On failure the pool offset is restored, *out_image is all zero, and the result
+ * is a pe_err_t.
+ */
+int pe_map_image(
+    const uint8_t     *pe_image,
+    size_t             file_size,
+    mem_pool_t        *pool,
+    pe_loaded_image_t *out_image
+);
+
+/*
+ * Bind the import address table of a mapped image through resolver. Stops at the first
+ * failure; the IAT may then be partly written.
+ */
+int pe_bind_imports(
+    const pe_loaded_image_t *image,
+    pe_import_resolver_fn    resolver,
+    void                    *resolver_ctx
+);
+
+/* The data directory entry index of a mapped image, or an empty entry when the optional
+ * header does not have it. */
+image_data_directory_t pe_data_directory(const pe_loaded_image_t *image, uint32_t index);
+
+/*
+ * Look up an export of a mapped image by name (ordinal ignored) or, when name is NULL, by
+ * ordinal. hint, when not 0xFFFF, is tried first as an index into the name table. On
+ * success exactly one of *out_address and *out_forwarder is set: a forwarder is a
+ * "DLL.Name" or "DLL.#Ordinal" string inside the image. ERR_EXPORT_NOT_FOUND when the
+ * image has no such export, ERR_BAD_RVA when its export directory is malformed.
+ */
+int pe_find_export(
+    const pe_loaded_image_t *image,
+    const char              *name,
+    uint16_t                 hint,
+    uint32_t                 ordinal,
+    void                   **out_address,
+    const char             **out_forwarder
 );
 
 /*

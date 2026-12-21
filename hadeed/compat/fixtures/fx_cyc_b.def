@@ -1,0 +1,4 @@
+LIBRARY fx_cyc_b.dll
+EXPORTS
+    b_peek
+    b_call_a

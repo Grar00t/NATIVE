@@ -211,20 +211,25 @@ static int pe_apply_relocations(
     size_t                           image_size,
     const image_optional_header64_t *opt,
     uint32_t                         effective_dirs,
-    uint64_t                         actual_base
+    uint64_t                         actual_base,
+    uint16_t                         file_characteristics
 ) {
     const uint64_t delta = actual_base - opt->image_base;
     if (delta == 0ULL) {
         return ERR_OK;
     }
-
-    if (effective_dirs <= IMAGE_DIRECTORY_ENTRY_BASERELOC) {
+    /* As Windows does: an image whose relocations were stripped cannot move; one with no
+     * relocation table otherwise simply has nothing to fix up. */
+    if ((file_characteristics & IMAGE_FILE_RELOCS_STRIPPED) != 0U) {
         return ERR_MISSING_DIRECTORY;
+    }
+    if (effective_dirs <= IMAGE_DIRECTORY_ENTRY_BASERELOC) {
+        return ERR_OK;
     }
 
     const image_data_directory_t reloc_dir = opt->data_directory[IMAGE_DIRECTORY_ENTRY_BASERELOC];
     if (reloc_dir.virtual_address == 0U || reloc_dir.size == 0U) {
-        return ERR_MISSING_DIRECTORY;
+        return ERR_OK;
     }
 
     const size_t dir_rva = (size_t)reloc_dir.virtual_address;
@@ -430,13 +435,11 @@ static int pe_resolve_imports(
     }
 }
 
-int pe_load_image(
-    const uint8_t         *pe_image,
-    size_t                 file_size,
-    mem_pool_t            *pool,
-    pe_import_resolver_fn  resolver,
-    void                  *resolver_ctx,
-    pe_loaded_image_t     *out_image
+int pe_map_image(
+    const uint8_t     *pe_image,
+    size_t             file_size,
+    mem_pool_t        *pool,
+    pe_loaded_image_t *out_image
 ) {
     if (out_image != NULL) {
         memset(out_image, 0, sizeof(*out_image));
@@ -628,15 +631,8 @@ int pe_load_image(
 
     /* 7. Apply Base Relocations (Directory Index 5). */
     const uint64_t actual_base = (uint64_t)(uintptr_t)mapped_base;
-    rc = pe_apply_relocations(mapped_base, image_size, &opt, effective_dirs, actual_base);
-    if (rc != ERR_OK) {
-        mem_pool_rollback(pool, rollback_mark);
-        return rc;
-    }
-
-    /* 8. Resolve Import Address Table (Directory Index 1). */
-    rc = pe_resolve_imports(mapped_base, image_size, &opt, effective_dirs,
-                            resolver, resolver_ctx);
+    rc = pe_apply_relocations(mapped_base, image_size, &opt, effective_dirs, actual_base,
+                              coff.characteristics);
     if (rc != ERR_OK) {
         mem_pool_rollback(pool, rollback_mark);
         return rc;
@@ -651,5 +647,190 @@ int pe_load_image(
     out_image->opt = opt;
     out_image->sections = sections;
     out_image->section_count = coff.number_of_sections;
+    return ERR_OK;
+}
+
+int pe_bind_imports(
+    const pe_loaded_image_t *image,
+    pe_import_resolver_fn    resolver,
+    void                    *resolver_ctx
+) {
+    if (image == NULL || image->image_base == NULL) {
+        return ERR_INVALID_ARG;
+    }
+    /* decode_optional_header64 leaves directories past the effective count zero. */
+    return pe_resolve_imports(image->image_base, image->image_size, &image->opt,
+                              PE_DATA_DIR_COUNT, resolver, resolver_ctx);
+}
+
+int pe_load_image(
+    const uint8_t         *pe_image,
+    size_t                 file_size,
+    mem_pool_t            *pool,
+    pe_import_resolver_fn  resolver,
+    void                  *resolver_ctx,
+    pe_loaded_image_t     *out_image
+) {
+    if (out_image != NULL) {
+        memset(out_image, 0, sizeof(*out_image));
+    }
+    if (pe_image == NULL || pool == NULL || out_image == NULL) {
+        return ERR_INVALID_ARG;
+    }
+    const size_t mark = mem_pool_mark(pool);
+    int rc = pe_map_image(pe_image, file_size, pool, out_image);
+    if (rc != ERR_OK) {
+        return rc;
+    }
+    /* 8. Resolve Import Address Table (Directory Index 1). */
+    rc = pe_bind_imports(out_image, resolver, resolver_ctx);
+    if (rc != ERR_OK) {
+        mem_pool_rollback(pool, mark);
+        memset(out_image, 0, sizeof(*out_image));
+    }
+    return rc;
+}
+
+image_data_directory_t pe_data_directory(const pe_loaded_image_t *image, uint32_t index) {
+    image_data_directory_t none = { 0U, 0U };
+    if (image == NULL || index >= PE_DATA_DIR_COUNT) {
+        return none;
+    }
+    return image->opt.data_directory[index];
+}
+
+/* ---------------------------------------------------------------- exports */
+
+#define PE_EXPORT_DIR_SIZE 40U
+
+/* Byte comparison of a NUL-terminated name in the image with name; the image string is
+ * known to be terminated inside the image. */
+static int export_name_cmp(const char *image_str, const char *name) {
+    size_t i = 0U;
+    while (image_str[i] != '\0' && image_str[i] == name[i]) {
+        ++i;
+    }
+    return (int)(uint8_t)image_str[i] - (int)(uint8_t)name[i];
+}
+
+static int export_name_at(
+    const pe_loaded_image_t *image,
+    uint32_t                 names_rva,
+    uint32_t                 index,
+    const char             **out
+) {
+    const size_t at = (size_t)names_rva + (size_t)index * sizeof(uint32_t);
+    if (!bounds_check(at, sizeof(uint32_t), image->image_size)) {
+        return ERR_BAD_RVA;
+    }
+    const uint32_t rva = read_u32_le(image->image_base + at);
+    if (rva < image->opt.size_of_headers) {
+        return ERR_BAD_RVA;
+    }
+    return pe_validate_cstr(image->image_base, image->image_size, (size_t)rva, out);
+}
+
+int pe_find_export(
+    const pe_loaded_image_t *image,
+    const char              *name,
+    uint16_t                 hint,
+    uint32_t                 ordinal,
+    void                   **out_address,
+    const char             **out_forwarder
+) {
+    if (out_address != NULL) {
+        *out_address = NULL;
+    }
+    if (out_forwarder != NULL) {
+        *out_forwarder = NULL;
+    }
+    if (image == NULL || image->image_base == NULL || out_address == NULL || out_forwarder == NULL) {
+        return ERR_INVALID_ARG;
+    }
+    const image_data_directory_t dir = image->opt.data_directory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+    if (dir.virtual_address == 0U || dir.size == 0U) {
+        return ERR_EXPORT_NOT_FOUND;
+    }
+    const size_t dir_rva = (size_t)dir.virtual_address;
+    if (dir_rva < (size_t)image->opt.size_of_headers ||
+        !bounds_check(dir_rva, (size_t)dir.size, image->image_size) || dir.size < PE_EXPORT_DIR_SIZE) {
+        return ERR_BAD_RVA;
+    }
+    const uint8_t *d = image->image_base + dir_rva;
+    const uint32_t base       = read_u32_le(d + 16U);
+    const uint32_t func_count = read_u32_le(d + 20U);
+    const uint32_t name_count = read_u32_le(d + 24U);
+    const uint32_t funcs_rva  = read_u32_le(d + 28U);
+    const uint32_t names_rva  = read_u32_le(d + 32U);
+    const uint32_t ords_rva   = read_u32_le(d + 36U);
+    if (!bounds_check((size_t)funcs_rva, (size_t)func_count * sizeof(uint32_t), image->image_size) ||
+        (name_count > 0U &&
+         (!bounds_check((size_t)names_rva, (size_t)name_count * sizeof(uint32_t), image->image_size) ||
+          !bounds_check((size_t)ords_rva, (size_t)name_count * sizeof(uint16_t), image->image_size)))) {
+        return ERR_BAD_RVA;
+    }
+
+    uint32_t index = 0U;   /* into the function table */
+    if (name != NULL) {
+        int found = 0;
+        uint32_t name_index = 0U;
+        const char *candidate = NULL;
+        if (hint < name_count) {
+            int rc = export_name_at(image, names_rva, hint, &candidate);
+            if (rc != ERR_OK) {
+                return rc;
+            }
+            if (export_name_cmp(candidate, name) == 0) {
+                found = 1;
+                name_index = hint;
+            }
+        }
+        /* The name table is sorted by byte value. */
+        uint32_t lo = 0U;
+        uint32_t hi = name_count;
+        while (!found && lo < hi) {
+            const uint32_t mid = lo + (hi - lo) / 2U;
+            int rc = export_name_at(image, names_rva, mid, &candidate);
+            if (rc != ERR_OK) {
+                return rc;
+            }
+            const int cmp = export_name_cmp(candidate, name);
+            if (cmp == 0) {
+                found = 1;
+                name_index = mid;
+            } else if (cmp < 0) {
+                lo = mid + 1U;
+            } else {
+                hi = mid;
+            }
+        }
+        if (!found) {
+            return ERR_EXPORT_NOT_FOUND;
+        }
+        index = read_u16_le(image->image_base + ords_rva + (size_t)name_index * sizeof(uint16_t));
+    } else {
+        if (ordinal < base) {
+            return ERR_EXPORT_NOT_FOUND;
+        }
+        index = ordinal - base;
+    }
+    if (index >= func_count) {
+        return name != NULL ? ERR_BAD_RVA : ERR_EXPORT_NOT_FOUND;
+    }
+    const uint32_t rva = read_u32_le(image->image_base + funcs_rva + (size_t)index * sizeof(uint32_t));
+    if (rva == 0U) {
+        return ERR_EXPORT_NOT_FOUND;   /* a gap in the ordinal range */
+    }
+    if (rva >= image->image_size) {
+        return ERR_BAD_RVA;
+    }
+    /* An address inside the export directory is a forwarder string. */
+    if ((size_t)rva >= dir_rva && (size_t)rva < dir_rva + (size_t)dir.size) {
+        return pe_validate_cstr(image->image_base, image->image_size, (size_t)rva, out_forwarder);
+    }
+    if (rva < image->opt.size_of_headers) {
+        return ERR_BAD_RVA;
+    }
+    *out_address = image->image_base + rva;
     return ERR_OK;
 }

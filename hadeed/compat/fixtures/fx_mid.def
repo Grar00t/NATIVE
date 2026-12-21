@@ -1,0 +1,7 @@
+LIBRARY fx_mid.dll
+EXPORTS
+    mid_calc
+    mid_fwd     = fx_base.base_add
+    mid_fwd_ord = fx_base.#1
+    mid_loop_a  = fx_mid.mid_loop_b
+    mid_loop_b  = fx_mid.mid_loop_a
