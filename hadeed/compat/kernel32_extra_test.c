@@ -94,6 +94,13 @@ static win32_platform_hooks_t g_test_hooks = {
     .file_read = test_file_read
 };
 
+static int __attribute__((ms_abi)) test_cmp_int(const void *a, const void *b)
+{
+    const int x = *(const int *)a;
+    const int y = *(const int *)b;
+    return (x > y) - (x < y);
+}
+
 int main(void)
 {
     static const char *const required[] = {
@@ -717,6 +724,120 @@ int main(void)
         win32_msvcrt_reset(&rt);
         CHECK(*cp_ptr == 1252U && *mb_ptr == 1 && *errno_ptr == 0, 188);
         CHECK(lconv[0] != NULL && strcmp(lconv[0], ".") == 0, 189);
+    }
+
+    {
+        size_t mcount = 0U;
+        const win32_export_entry_t *mtbl = win32_msvcrt_exports(&mcount);
+        const win32_api_fn_t fn_strcmp = find_api(mtbl, mcount, "strcmp");
+        const win32_api_fn_t fn_memcmp = find_api(mtbl, mcount, "memcmp");
+        const win32_api_fn_t fn_malloc = find_api(mtbl, mcount, "malloc");
+        const win32_api_fn_t fn_realloc = find_api(mtbl, mcount, "realloc");
+        const win32_api_fn_t fn_qsort = find_api(mtbl, mcount, "qsort");
+        const win32_api_fn_t fn_atoi = find_api(mtbl, mcount, "atoi");
+        const win32_api_fn_t fn_atof = find_api(mtbl, mcount, "atof");
+        const win32_api_fn_t fn_getenv = find_api(mtbl, mcount, "getenv");
+        const win32_api_fn_t fn_clock = find_api(mtbl, mcount, "clock");
+        const win32_api_fn_t fn_time64 = find_api(mtbl, mcount, "_time64");
+        const win32_api_fn_t fn_fopen = find_api(mtbl, mcount, "fopen");
+        const win32_api_fn_t fn_fclose = find_api(mtbl, mcount, "fclose");
+        const win32_api_fn_t fn_fread = find_api(mtbl, mcount, "fread");
+        const win32_api_fn_t fn_fwrite = find_api(mtbl, mcount, "fwrite");
+        const win32_api_fn_t fn_errno = find_api(mtbl, mcount, "_errno");
+        CHECK(fn_strcmp != NULL && fn_memcmp != NULL && fn_realloc != NULL &&
+              fn_qsort != NULL && fn_atoi != NULL && fn_atof != NULL &&
+              fn_getenv != NULL && fn_clock != NULL && fn_time64 != NULL &&
+              fn_fopen != NULL && fn_fclose != NULL && fn_fread != NULL &&
+              fn_fwrite != NULL && fn_malloc != NULL && fn_errno != NULL, 190);
+        int32_t *errno_ptr = (int32_t *)(uintptr_t)fn_errno(NULL);
+
+        uint64_t sc_args[2] = { (uint64_t)(uintptr_t)"abc", (uint64_t)(uintptr_t)"abd" };
+        CHECK((int64_t)fn_strcmp(sc_args) < 0, 191);
+        sc_args[1] = sc_args[0];
+        CHECK(fn_strcmp(sc_args) == 0ULL, 192);
+        uint64_t mc_args[3] = { (uint64_t)(uintptr_t)"abc", (uint64_t)(uintptr_t)"abd", 2ULL };
+        CHECK(fn_memcmp(mc_args) == 0ULL, 193);
+        mc_args[2] = 3ULL;
+        CHECK((int64_t)fn_memcmp(mc_args) < 0, 194);
+
+        uint64_t ma_args[1] = { 16ULL };
+        char *blk = (char *)(uintptr_t)fn_malloc(ma_args);
+        CHECK(blk != NULL, 195);
+        memcpy(blk, "abcdef", 7U);
+        uint64_t re_args[2] = { (uint64_t)(uintptr_t)blk, 64ULL };
+        blk = (char *)(uintptr_t)fn_realloc(re_args);
+        CHECK(blk != NULL && strcmp(blk, "abcdef") == 0, 196);
+        re_args[0] = 0ULL;
+        re_args[1] = 8ULL;
+        CHECK(fn_realloc(re_args) != 0ULL, 197);
+        re_args[0] = (uint64_t)(uintptr_t)blk;
+        re_args[1] = 0ULL;
+        CHECK(fn_realloc(re_args) == 0ULL, 198);
+
+        int v[5] = { 5, 1, 4, 2, 3 };
+        union { int (__attribute__((ms_abi)) *fn)(const void *, const void *); uint64_t u; } cv = { test_cmp_int };
+        uint64_t qs_args[4] = { (uint64_t)(uintptr_t)v, 5ULL, sizeof(int), cv.u };
+        fn_qsort(qs_args);
+        CHECK(v[0] == 1 && v[1] == 2 && v[2] == 3 && v[3] == 4 && v[4] == 5, 199);
+
+        uint64_t at_args[1] = { (uint64_t)(uintptr_t)"  -123x" };
+        CHECK((int64_t)fn_atoi(at_args) == -123, 200);
+        double dv = 0.0;
+        uint64_t bits = 0ULL;
+        at_args[0] = (uint64_t)(uintptr_t)"2.5";
+        bits = fn_atof(at_args);
+        memcpy(&dv, &bits, sizeof(dv));
+        CHECK(dv == 2.5, 201);
+        at_args[0] = (uint64_t)(uintptr_t)"-1.25e2";
+        bits = fn_atof(at_args);
+        memcpy(&dv, &bits, sizeof(dv));
+        CHECK(dv == -125.0, 202);
+
+        uint64_t ge_args[1] = { (uint64_t)(uintptr_t)"path" };
+        const char *path_v = (const char *)(uintptr_t)fn_getenv(ge_args);
+        CHECK(path_v != NULL && strstr(path_v, "Windows") != NULL, 203);
+        ge_args[0] = (uint64_t)(uintptr_t)"NOPE_XYZ";
+        CHECK(fn_getenv(ge_args) == 0ULL, 204);
+
+        const uint64_t c1 = fn_clock(NULL);
+        const uint64_t c2 = fn_clock(NULL);
+        CHECK(c2 > c1, 205);
+        int64_t tsec = -1;
+        uint64_t tm_args[1] = { (uint64_t)(uintptr_t)&tsec };
+        CHECK(fn_time64(tm_args) == (uint64_t)tsec && tsec >= 0, 206);
+
+        uint64_t fo_args[2] = { (uint64_t)(uintptr_t)"t.txt", (uint64_t)(uintptr_t)"w" };
+        const uint64_t fp = fn_fopen(fo_args);
+        CHECK(fp != 0ULL, 207);
+        uint64_t fw_args[4] = { (uint64_t)(uintptr_t)"data123", 1ULL, 7ULL, fp };
+        CHECK(fn_fwrite(fw_args) == 7ULL, 208);
+        uint64_t fc_args[1] = { fp };
+        CHECK(fn_fclose(fc_args) == 0ULL, 209);
+        fo_args[1] = (uint64_t)(uintptr_t)"r";
+        const uint64_t fp2 = fn_fopen(fo_args);
+        CHECK(fp2 != 0ULL, 210);
+        char rb[16] = { 0 };
+        uint64_t fr_args[4] = { (uint64_t)(uintptr_t)rb, 1ULL, 7ULL, fp2 };
+        CHECK(fn_fread(fr_args) == 7ULL && strcmp(rb, "data123") == 0, 211);
+        fw_args[3] = fp2;
+        CHECK(fn_fwrite(fw_args) == 0ULL && *errno_ptr == 9, 212);
+        fc_args[0] = fp2;
+        CHECK(fn_fclose(fc_args) == 0ULL, 213);
+        fo_args[0] = (uint64_t)(uintptr_t)"fixture.bin";
+        const uint64_t fp3 = fn_fopen(fo_args);
+        CHECK(fp3 != 0ULL, 214);
+        memset(rb, 0, sizeof(rb));
+        fr_args[2] = 4ULL;
+        fr_args[3] = fp3;
+        CHECK(fn_fread(fr_args) == 4ULL && memcmp(rb, "PE64", 4U) == 0, 215);
+        fc_args[0] = fp3;
+        fn_fclose(fc_args);
+        fo_args[0] = (uint64_t)(uintptr_t)"missing_xyz.txt";
+        CHECK(fn_fopen(fo_args) == 0ULL && *errno_ptr == 2, 216);
+
+        win32_msvcrt_reset(&rt);
+        fo_args[0] = (uint64_t)(uintptr_t)"t.txt";
+        CHECK(fn_fopen(fo_args) == 0ULL && *errno_ptr == 2, 217);
     }
 
     printf("KERNEL32_EXTRA_TEST=PASS apis=%zu\n", count);

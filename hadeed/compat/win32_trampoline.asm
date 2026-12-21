@@ -132,6 +132,12 @@ win32_thunk_common:
     mov     edi, eax                ; SysV arg0: slot
     mov     rsi, rsp                ; SysV arg1: args
     call    win32_dispatch_invoke
+    cmp     dword [rel win32_trampoline_sse], 0
+    je      .skip_xmm0_mirror
+    movq    xmm0, rax               ; double-returning shims (atof) return bits in rax;
+                                    ; mirror to xmm0 per MS x64, integer callers ignore it.
+                                    ; Skipped when SSE disabled: movq would #UD.
+.skip_xmm0_mirror:
 
     cmp     dword [rel win32_trampoline_sse], 0
     je      .skip_xmm_rest
