@@ -41,6 +41,20 @@ struct efi_text_output {
     efi_status (*output_string)(efi_text_output *self, const char16 *text);
 };
 
+/* ---- Simple Text Input Protocol */
+typedef struct {
+    uint16_t scan_code;
+    char16 unicode_char;
+} efi_input_key;
+
+typedef struct efi_text_input efi_text_input;
+struct efi_text_input {
+    efi_status (*reset)(efi_text_input *self, uint8_t extended);
+    efi_status (*read_key_stroke)(efi_text_input *self, efi_input_key *key);
+};
+
+#define EFI_SCAN_ESC 0x17U
+
 /* ---- Boot Services */
 enum efi_allocate_type { EFI_ALLOCATE_ANY_PAGES = 0, EFI_ALLOCATE_MAX_ADDRESS = 1, EFI_ALLOCATE_ADDRESS = 2 };
 
@@ -88,7 +102,8 @@ typedef struct {
     efi_unused_fn register_protocol_notify, locate_handle, locate_device_path, install_configuration_table;
     efi_unused_fn load_image, start_image, exit, unload_image;
     efi_status (*exit_boot_services)(efi_handle image, uint64_t map_key);
-    efi_unused_fn get_next_monotonic_count, stall;
+    efi_unused_fn get_next_monotonic_count;
+    efi_status (*stall)(uint64_t microseconds);
     efi_status (*set_watchdog_timer)(uint64_t timeout, uint64_t code, uint64_t data_size, const char16 *data);
     efi_unused_fn connect_controller, disconnect_controller, open_protocol, close_protocol;
     efi_unused_fn open_protocol_information, protocols_per_handle, locate_handle_buffer;
@@ -101,8 +116,20 @@ _Static_assert(offsetof(efi_boot_services, allocate_pool) == 0x40, "AllocatePool
 _Static_assert(offsetof(efi_boot_services, free_pool) == 0x48, "FreePool");
 _Static_assert(offsetof(efi_boot_services, handle_protocol) == 0x98, "HandleProtocol");
 _Static_assert(offsetof(efi_boot_services, exit_boot_services) == 0xE8, "ExitBootServices");
+_Static_assert(offsetof(efi_boot_services, stall) == 0xF8, "Stall");
 _Static_assert(offsetof(efi_boot_services, set_watchdog_timer) == 0x100, "SetWatchdogTimer");
 _Static_assert(offsetof(efi_boot_services, locate_protocol) == 0x140, "LocateProtocol");
+
+/* ---- Configuration table entry (ACPI RSDP is found here) */
+typedef struct {
+    efi_guid vendor_guid;
+    void *vendor_table;
+} efi_config_table;
+
+#define EFI_ACPI_20_TABLE_GUID \
+    {0x8868e871, 0xe4f1, 0x11d3, {0xbc, 0x22, 0x00, 0x80, 0xc7, 0x3c, 0x59, 0x81}}
+#define EFI_ACPI_TABLE_GUID \
+    {0xeb9d2d30, 0x2d88, 0x11d3, {0x9a, 0x16, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d}}
 
 /* ---- System Table */
 typedef struct {
@@ -110,17 +137,21 @@ typedef struct {
     const char16 *firmware_vendor;
     uint32_t firmware_revision;
     efi_handle console_in_handle;
-    void *con_in;
+    efi_text_input *con_in;
     efi_handle console_out_handle;
     efi_text_output *con_out;
     efi_handle standard_error_handle;
     efi_text_output *std_err;
     void *runtime_services;
     efi_boot_services *boot_services;
+    uint64_t number_of_table_entries;
+    const efi_config_table *configuration_table;
 } efi_system_table;
 
+_Static_assert(offsetof(efi_system_table, con_in) == 0x30, "ConIn");
 _Static_assert(offsetof(efi_system_table, con_out) == 0x40, "ConOut");
 _Static_assert(offsetof(efi_system_table, boot_services) == 0x60, "BootServices");
+_Static_assert(offsetof(efi_system_table, configuration_table) == 0x70, "ConfigurationTable");
 
 /* ---- Loaded Image Protocol */
 typedef struct {

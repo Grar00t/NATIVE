@@ -456,6 +456,183 @@ static efi_status build_loader_tables(void)
     return EFI_SUCCESS;
 }
 
+/* ------------------------------------------------- boot menu, diagnostics */
+
+#ifndef MENU_TIMEOUT_MS
+#define MENU_TIMEOUT_MS 2000U   /* how long the menu waits for a key */
+#endif
+#define MENU_POLL_MS 50U
+#define DIAG_MODE_LINES 16U
+#define KEY_OTHER 1U
+#define KEY_ESC 0x1BU
+#define MAYBE_UNUSED __attribute__((unused))
+
+static size_t put_str(char *d, size_t n, const char *s)
+{
+    while (*s) d[n++] = *s++;
+    return n;
+}
+
+static size_t put_dec(char *d, size_t n, uint64_t v)
+{
+    char t[20];
+    size_t k = 0;
+    do { t[k++] = (char)('0' + v % 10U); v /= 10U; } while (v);
+    while (k) d[n++] = t[--k];
+    return n;
+}
+
+/* "label0x<16 hex digits>\n"; label at most 80 characters. */
+static void say_kv(const char *label, uint64_t v)
+{
+    char text[112];
+    size_t n = 0;
+    while (*label && n < 80) text[n++] = *label++;
+    text[n++] = '0';
+    text[n++] = 'x';
+    for (int shift = 60; shift >= 0; shift -= 4) text[n++] = "0123456789abcdef"[(v >> shift) & 15U];
+    text[n++] = '\n';
+    text[n] = '\0';
+    say(text);
+}
+
+static uint64_t fnv1a64(const uint8_t *p, uint64_t n)
+{
+    uint64_t h = 0xcbf29ce484222325ULL;
+    for (uint64_t i = 0; i < n; ++i) { h ^= p[i]; h *= 0x100000001b3ULL; }
+    return h;
+}
+
+static int guid_equal(const efi_guid *a, const efi_guid *b)
+{
+    const uint8_t *x = (const uint8_t *)a, *y = (const uint8_t *)b;
+    for (size_t i = 0; i < sizeof *a; ++i)
+        if (x[i] != y[i]) return 0;
+    return 1;
+}
+
+/* 0 when no key is waiting, KEY_OTHER for a key with no character, KEY_ESC,
+ * '\r', or the upper-case letter of a letter key. */
+static unsigned MAYBE_UNUSED read_key(void)
+{
+    efi_input_key k;
+    if (!st->con_in || st->con_in->read_key_stroke(st->con_in, &k) != EFI_SUCCESS) return 0;
+    if (k.scan_code == EFI_SCAN_ESC) return KEY_ESC;
+    if (k.unicode_char >= 'a' && k.unicode_char <= 'z') return (unsigned)k.unicode_char - 32U;
+    return k.unicode_char ? (unsigned)k.unicode_char : KEY_OTHER;
+}
+
+/* Prints what the loader can see: firmware, memory map totals, graphics
+ * modes (marked * when the kernel can use them), the ACPI root pointer and
+ * the embedded kernel's size and hash. Boot services must be live. Every
+ * line starts HADEED_UEFI_DIAG, on the debug console and the screen. */
+static void show_diagnostics(void)
+{
+    static const efi_guid gop_guid = EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID;
+    static const efi_guid acpi20 = EFI_ACPI_20_TABLE_GUID;
+    static const efi_guid acpi10 = EFI_ACPI_TABLE_GUID;
+    uint64_t size = 0, key = 0, stride = 0;
+    efi_gop *gop = NULL;
+
+    say("HADEED_UEFI_DIAG begin\n");
+    say_kv("HADEED_UEFI_DIAG firmware revision ", st->firmware_revision);
+    if (read_memory_map(&size, &key, &stride) == EFI_SUCCESS) {
+        uint64_t count = 0, free_bytes = 0;
+        for (uint64_t at = 0; at + stride <= size; at += stride) {
+            const uint8_t *d = memory_map + at;
+            ++count;
+            if (rd32(d + EFI_MD_TYPE) == EFI_CONVENTIONAL_MEMORY)
+                free_bytes += rd64(d + EFI_MD_NUMBER_OF_PAGES) * EFI_PAGE_BYTES;
+        }
+        say_kv("HADEED_UEFI_DIAG memory descriptors ", count);
+        say_kv("HADEED_UEFI_DIAG memory free bytes ", free_bytes);
+    } else {
+        say("HADEED_UEFI_DIAG memory unreadable\n");
+    }
+    if (bs->locate_protocol(&gop_guid, NULL, (void **)&gop) == EFI_SUCCESS && gop) {
+        say_kv("HADEED_UEFI_DIAG gop modes ", gop->mode->max_mode);
+        say_kv("HADEED_UEFI_DIAG gop current ", gop->mode->mode);
+        for (uint32_t i = 0; i < gop->mode->max_mode && i < DIAG_MODE_LINES; ++i) {
+            efi_gop_mode_info *info = NULL;
+            uint64_t isize = 0;
+            char line[96];
+            size_t n = 0;
+            if (gop->query_mode(gop, i, &isize, &info) != EFI_SUCCESS || !info) continue;
+            n = put_str(line, n, "HADEED_UEFI_DIAG gop mode ");
+            n = put_dec(line, n, i);
+            n = put_str(line, n, bgrx_mode(info) ? " * " : "   ");
+            n = put_dec(line, n, info->horizontal_resolution);
+            n = put_str(line, n, "x");
+            n = put_dec(line, n, info->vertical_resolution);
+            n = put_str(line, n, " format ");
+            n = put_dec(line, n, info->pixel_format);
+            line[n++] = '\n';
+            line[n] = '\0';
+            say(line);
+            bs->free_pool(info);
+        }
+    } else {
+        say("HADEED_UEFI_DIAG gop none\n");
+    }
+    {
+        uint64_t rsdp = 0;
+        for (uint64_t i = 0; i < st->number_of_table_entries; ++i) {
+            const efi_config_table *t = &st->configuration_table[i];
+            if (guid_equal(&t->vendor_guid, &acpi20)) { rsdp = (uint64_t)(uintptr_t)t->vendor_table; break; }
+            if (guid_equal(&t->vendor_guid, &acpi10) && !rsdp) rsdp = (uint64_t)(uintptr_t)t->vendor_table;
+        }
+        if (rsdp) say_kv("HADEED_UEFI_DIAG acpi rsdp ", rsdp);
+        else say("HADEED_UEFI_DIAG acpi none\n");
+    }
+    {
+        const uint64_t kernel_bytes = (uint64_t)(hadeed_kernel_end - hadeed_kernel);
+        say_kv("HADEED_UEFI_DIAG kernel bytes ", kernel_bytes);
+        say_kv("HADEED_UEFI_DIAG kernel fnv1a64 ", fnv1a64(hadeed_kernel, kernel_bytes));
+    }
+    say("HADEED_UEFI_DIAG end\n");
+}
+
+/* Waits briefly for a key. Enter or any other key boots now, D shows the
+ * diagnostics and then waits for a key, Esc returns to the firmware. No key
+ * boots after MENU_TIMEOUT_MS. 1 to boot, 0 to return to the firmware. The
+ * HADEED_TEST_DIAG build scripts a D key and does not wait afterwards. */
+static int boot_menu(void)
+{
+    unsigned key = 0;
+    if (!st->con_in) {
+        say("HADEED_UEFI_MENU skipped; no console input\n");
+        return 1;
+    }
+    say("Hadeed boot menu: Enter = boot, D = diagnostics, Esc = firmware\n");
+#ifdef HADEED_TEST_DIAG
+    key = 'D';
+#else
+    for (uint32_t waited = 0; waited < MENU_TIMEOUT_MS && !key; waited += MENU_POLL_MS) {
+        key = read_key();
+        if (!key) bs->stall(MENU_POLL_MS * 1000ULL);
+    }
+#endif
+    if (!key) {
+        say("HADEED_UEFI_MENU timeout; booting\n");
+        return 1;
+    }
+    if (key == KEY_ESC) {
+        say("HADEED_UEFI_MENU exit to firmware\n");
+        return 0;
+    }
+    if (key == 'D') {
+        say("HADEED_UEFI_MENU diagnostics\n");
+        show_diagnostics();
+#ifndef HADEED_TEST_DIAG
+        say("Press any key to boot\n");
+        while (!read_key()) bs->stall(MENU_POLL_MS * 1000ULL);
+#endif
+        return 1;
+    }
+    say("HADEED_UEFI_MENU key; booting\n");
+    return 1;
+}
+
 efi_status efi_main(efi_handle image, efi_system_table *system_table)
 {
     static const efi_guid loaded_image_guid = EFI_LOADED_IMAGE_PROTOCOL_GUID;
@@ -487,6 +664,7 @@ efi_status efi_main(efi_handle image, efi_system_table *system_table)
         return EFI_LOAD_ERROR;
     }
     if (select_framebuffer() != EFI_SUCCESS) return EFI_UNSUPPORTED;
+    if (!boot_menu()) return EFI_SUCCESS;
 
     const uint64_t stack = allocate_outside(STACK_PAGES);
     if (!stack) {

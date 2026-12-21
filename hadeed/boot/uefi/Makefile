@@ -33,7 +33,7 @@ PART_FIRST   := 2048
 PART_SECTORS := 131072
 DISK_SECTORS := 135168
 
-.PHONY: all uefi-boot uefi-test uefi-test-stale-key uefi-test-small-map FORCE
+.PHONY: all uefi-boot uefi-test uefi-test-stale-key uefi-test-small-map uefi-test-diag FORCE
 all: $(EFI)
 
 $(KERNEL): FORCE
@@ -94,7 +94,12 @@ uefi-boot: $(DISK)
 #     path; the red squares on screen are not checked.
 #   small-map: the static memory-map buffer is 64 bytes, smaller than any
 #     OVMF map, so the desktop starts only if the AllocatePool growth works.
-VARIANTS := stale-key small-map
+#   diag: the boot menu is bypassed with a scripted "D" key and the
+#     diagnostics screen runs without waiting for a key, so the log proves the
+#     diagnostics code and that the boot still completes after it. A real
+#     key press is not exercised by this test.
+VARIANTS := stale-key small-map diag
+$(BUILD)/loader-diag.obj: VARIANT_DEFS := -DHADEED_TEST_DIAG
 $(BUILD)/loader-stale-key.obj: VARIANT_DEFS := -DHADEED_TEST_STALE_KEY
 $(BUILD)/loader-small-map.obj: VARIANT_DEFS := -DMAP_BYTES=64U
 
@@ -144,10 +149,24 @@ uefi-test-small-map: $(BUILD)/uefi-disk-small-map.img
 	    { echo "uefi-test-small-map: failed; log $$log" >&2; exit 1; }; \
 	echo "uefi-test-small-map: passed"
 
-# One after the other, even under make -j: both build the same kernel and
+uefi-test-diag: $(BUILD)/uefi-disk-diag.img
+	@set -eu; $(call ovmf_run,diag,HADEED_DESKTOP_READY|^DESKTOP_FAIL|^EXC$$|^HADEED_UEFI_FAIL); \
+	grep -aq '^HADEED_UEFI_DIAG memory descriptors 0x' $$log && \
+	    ! grep -aq '^HADEED_UEFI_DIAG memory descriptors 0x0000000000000000$$' $$log && \
+	    grep -aq '^HADEED_UEFI_DIAG gop modes 0x' $$log && \
+	    grep -aq '^HADEED_UEFI_DIAG acpi ' $$log && \
+	    grep -aq '^HADEED_UEFI_DIAG kernel bytes 0x' $$log && \
+	    ! grep -aq '^HADEED_UEFI_DIAG kernel bytes 0x0000000000000000$$' $$log && \
+	    grep -aqx 'HADEED_UEFI_HANDOFF' $$log && grep -aq 'HADEED_DESKTOP_READY' $$log && \
+	    ! grep -aq '^HADEED_UEFI_FAIL' $$log && ! grep -aq '^DESKTOP_FAIL' $$log || \
+	    { echo "uefi-test-diag: failed; log $$log" >&2; exit 1; }; \
+	echo "uefi-test-diag: passed"
+
+# One after the other, even under make -j: all build the same kernel and
 # each boots a QEMU.
 uefi-test:
 	$(MAKE) -f boot/uefi/Makefile uefi-test-stale-key
 	$(MAKE) -f boot/uefi/Makefile uefi-test-small-map
+	$(MAKE) -f boot/uefi/Makefile uefi-test-diag
 
 FORCE:
