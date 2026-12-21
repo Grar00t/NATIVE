@@ -79,7 +79,7 @@ typedef struct {
     efi_unused_fn free_pages;
     efi_status (*get_memory_map)(uint64_t *map_size, void *map, uint64_t *map_key,
                                  uint64_t *descriptor_size, uint32_t *descriptor_version);
-    efi_unused_fn allocate_pool;
+    efi_status (*allocate_pool)(uint32_t pool_type, uint64_t size, void **buffer);
     efi_status (*free_pool)(void *buffer);
     efi_unused_fn create_event, set_timer, wait_for_event, signal_event, close_event, check_event;
     efi_unused_fn install_protocol_interface, reinstall_protocol_interface, uninstall_protocol_interface;
@@ -97,6 +97,7 @@ typedef struct {
 
 _Static_assert(offsetof(efi_boot_services, allocate_pages) == 0x28, "AllocatePages");
 _Static_assert(offsetof(efi_boot_services, get_memory_map) == 0x38, "GetMemoryMap");
+_Static_assert(offsetof(efi_boot_services, allocate_pool) == 0x40, "AllocatePool");
 _Static_assert(offsetof(efi_boot_services, free_pool) == 0x48, "FreePool");
 _Static_assert(offsetof(efi_boot_services, handle_protocol) == 0x98, "HandleProtocol");
 _Static_assert(offsetof(efi_boot_services, exit_boot_services) == 0xE8, "ExitBootServices");

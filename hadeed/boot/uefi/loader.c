@@ -54,7 +54,10 @@
 #define ALLOC_TRIES 8U
 #define ONE_GIB 0x40000000ULL
 #define MAP_GIB_MAX 512U    /* one PDPT: 512 GiB */
-#define MAP_BYTES 65536U
+#ifndef MAP_BYTES
+#define MAP_BYTES 65536U   /* -DMAP_BYTES=... exercises the AllocatePool path */
+#endif
+#define MAP_TRIES 4U
 #define EXIT_TRIES 3U
 #define GDT_WORDS 5U
 
@@ -79,7 +82,16 @@ __attribute__((noreturn)) void hadeed_switch_stack(uint64_t stack_top, void (*fi
 
 static efi_system_table *st;
 static efi_boot_services *bs;
-static uint8_t memory_map[MAP_BYTES] __attribute__((aligned(8)));
+static uint8_t map_static[MAP_BYTES] __attribute__((aligned(8)));
+/* The memory map buffer: map_static, or pool memory when the map outgrows
+ * it. Only read before ExitBootServices, so pool memory inside the kernel
+ * ranges is harmless: finish() never reads it. */
+static uint8_t *memory_map = map_static;
+static uint64_t map_capacity = MAP_BYTES;
+/* Cleared at the first ExitBootServices call. After it, even a failed one,
+ * the firmware may have shut boot services down in part: only GetMemoryMap,
+ * the memory allocation services and ExitBootServices may be called. */
+static int boot_services_live = 1;
 static uint8_t e820[E820_MAX * E820_ENTRY_SIZE] __attribute__((aligned(8)));
 static uint32_t e820_count;
 static uint64_t loader_pml4;
@@ -99,12 +111,14 @@ static void debugcon(const char *s)
     while (*s) __asm__ volatile ("outb %0, $0xe9" : : "a"(*s++));
 }
 
-/* Prints ASCII text on the firmware console and the QEMU debug console. */
+/* Prints ASCII text on the QEMU debug console and, while boot services are
+ * live, on the firmware console. */
 static void say(const char *s)
 {
     char16 buf[128];
     size_t n = 0;
     debugcon(s);
+    if (!boot_services_live) return;
     for (; *s; ++s) {
         if (*s == '\n' && n < 126) buf[n++] = '\r';
         if (n < 127) buf[n++] = (char16)(unsigned char)*s;
@@ -217,7 +231,44 @@ static efi_status select_framebuffer(void)
     return EFI_SUCCESS;
 }
 
+/* Marks a failure where no console may be used: code red squares, 32 by
+ * 32 pixels with 16 between, along the top left of the screen. Plain
+ * stores to the framebuffer chosen above; no firmware call. */
+static void fail_mark(unsigned code)
+{
+    if (!fb_base || !fb_pitch) return;
+    for (unsigned c = 0; c < code; ++c)
+        for (unsigned y = 16; y < 48; ++y) {
+            volatile uint32_t *row = (volatile uint32_t *)(uintptr_t)(fb_base + (uint64_t)y * fb_pitch);
+            for (unsigned x = 16 + c * 48U; x < 48 + c * 48U; ++x) row[x] = 0x00FF0000U;
+        }
+}
+
 /* ------------------------------------------------------------ memory map */
+
+/* Reads the firmware memory map into memory_map, growing it from pool memory
+ * when the firmware says it is too small. AllocatePool may add descriptors,
+ * so the new buffer has room for a few more. Allowed after a failed
+ * ExitBootServices. */
+static efi_status read_memory_map(uint64_t *size, uint64_t *key, uint64_t *stride)
+{
+    efi_status status = EFI_BUFFER_TOO_SMALL;
+    for (unsigned t = 0; t < MAP_TRIES && status == EFI_BUFFER_TOO_SMALL; ++t) {
+        uint32_t version = 0;
+        *size = map_capacity;
+        status = bs->get_memory_map(size, memory_map, key, stride, &version);
+        if (status != EFI_BUFFER_TOO_SMALL) break;
+        const uint64_t want = *size + 8U * (*stride ? *stride : EFI_MD_MIN_SIZE);
+        void *grown = NULL;
+        if (bs->allocate_pool(EFI_LOADER_DATA, want, &grown) != EFI_SUCCESS || !grown)
+            return EFI_OUT_OF_RESOURCES;
+        if (memory_map != map_static) bs->free_pool(memory_map);
+        memory_map = grown;
+        map_capacity = want;
+    }
+    if (status == EFI_SUCCESS && *stride < EFI_MD_MIN_SIZE) return EFI_LOAD_ERROR;
+    return status;
+}
 
 static uint32_t e820_type(uint32_t efi_type)
 {
@@ -342,9 +393,8 @@ static uint64_t allocate_outside(uint64_t pages)
  * covers this image, its stack and the framebuffer. */
 static efi_status build_loader_tables(void)
 {
-    uint64_t size = sizeof memory_map, key = 0, stride = 0, top = FOUR_GIB;
-    uint32_t version = 0;
-    if (bs->get_memory_map(&size, memory_map, &key, &stride, &version) != EFI_SUCCESS || stride < EFI_MD_MIN_SIZE) {
+    uint64_t size = 0, key = 0, stride = 0, top = FOUR_GIB;
+    if (read_memory_map(&size, &key, &stride) != EFI_SUCCESS) {
         say("HADEED_UEFI_FAIL cannot read the memory map\n");
         return EFI_LOAD_ERROR;
     }
@@ -422,26 +472,37 @@ efi_status efi_main(efi_handle image, efi_system_table *system_table)
     bs->set_watchdog_timer(0, 0, 0, NULL);
 
     /* No output between GetMemoryMap and ExitBootServices: it could change
-     * the map. A stale key makes ExitBootServices fail; then read it again. */
+     * the map. A stale key makes ExitBootServices fail; then read it again.
+     * map_result: 1 too many regions, 2 kernel range not usable, 3 map
+     * unreadable, 4 ExitBootServices refused, 5 no memory for the map. */
     efi_status status = EFI_INVALID_PARAMETER;
-    int map_result = 0;
+    unsigned map_result = 0;
     for (unsigned t = 0; t < EXIT_TRIES && status != EFI_SUCCESS; ++t) {
-        uint64_t size = sizeof memory_map, key = 0, stride = 0;
-        uint32_t version = 0;
-        if (bs->get_memory_map(&size, memory_map, &key, &stride, &version) != EFI_SUCCESS ||
-            stride < EFI_MD_MIN_SIZE) {
-            map_result = 3;
+        uint64_t size = 0, key = 0, stride = 0;
+        const efi_status read = read_memory_map(&size, &key, &stride);
+        if (read != EFI_SUCCESS) {
+            map_result = read == EFI_OUT_OF_RESOURCES ? 5U : 3U;
             break;
         }
-        map_result = build_e820(size, stride);
+        map_result = (unsigned)build_e820(size, stride);
         if (map_result != 0) break;
+        boot_services_live = 0;
+#ifdef HADEED_TEST_STALE_KEY
+        ++key;   /* test build only: makes the firmware refuse every try */
+#endif
         status = bs->exit_boot_services(image, key);
+        if (status != EFI_SUCCESS) map_result = 4;
     }
     if (status != EFI_SUCCESS) {
+        /* say() keeps off the firmware console once ExitBootServices has
+         * been called; the squares show the code on screen either way. */
+        fail_mark(map_result);
         if (map_result == 1) say("HADEED_UEFI_FAIL the memory map has more than 128 regions\n");
         else if (map_result == 2) say("HADEED_UEFI_FAIL low memory the kernel needs is not free\n");
         else if (map_result == 3) say("HADEED_UEFI_FAIL cannot read the memory map\n");
+        else if (map_result == 5) say("HADEED_UEFI_FAIL no memory for the memory map\n");
         else say("HADEED_UEFI_FAIL ExitBootServices refused\n");
+        if (!boot_services_live) for (;;) __asm__ volatile ("hlt");
         return EFI_LOAD_ERROR;
     }
     hadeed_switch_stack(stack + STACK_PAGES * EFI_PAGE_BYTES, finish);
