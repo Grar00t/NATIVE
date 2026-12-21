@@ -119,7 +119,7 @@ static void decode_optional_header64(
     }
 }
 
-static void decode_section_header(const uint8_t *src, image_section_header_t *out) {
+void pe_decode_section_header(const uint8_t *src, image_section_header_t *out) {
     for (size_t i = 0U; i < PE_SECTION_NAME_LEN; ++i) {
         out->name[i] = src[i];
     }
@@ -551,7 +551,7 @@ int pe_load_image(
         }
         sections = (image_section_header_t *)block;
         for (uint16_t i = 0U; i < coff.number_of_sections; ++i) {
-            decode_section_header(
+            pe_decode_section_header(
                 pe_image + sec_table_off + ((size_t)i * sizeof(image_section_header_t)),
                 &sections[i]
             );

@@ -59,9 +59,7 @@ int pe_info_read(const uint8_t *bytes, size_t size, struct pe_info *out)
         !inside(table, (size_t)count * SECTION_HEADER_SIZE, size))
         return PE_INFO_BAD_SECTIONS;
     for (unsigned i = 0; i < count; ++i) {
-        uint8_t *to = (uint8_t *)&sections[i];
-        const uint8_t *from = bytes + table + (size_t)i * SECTION_HEADER_SIZE;
-        for (unsigned b = 0; b < SECTION_HEADER_SIZE; ++b) to[b] = from[b];
+        pe_decode_section_header(bytes + table + (size_t)i * SECTION_HEADER_SIZE, &sections[i]);
     }
     out->machine = le16(coff + COFF_MACHINE);
     out->section_count = (uint16_t)count;

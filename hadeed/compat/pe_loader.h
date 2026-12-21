@@ -169,6 +169,9 @@ typedef void *(*pe_import_resolver_fn)(
     int        *error
 );
 
+/* Decodes one 40-byte section header from src with byte reads. */
+void pe_decode_section_header(const uint8_t *src, image_section_header_t *out);
+
 /*
  * Translate the range [rva, rva + length) to a raw file offset. The whole range must lie in
  * the headers or in the raw data of one section, and inside file_size; otherwise the result
