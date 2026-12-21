@@ -1061,6 +1061,149 @@ int main(void)
         CHECK(fn_remove(rm_args) == 0ULL, 276);
     }
 
+    {
+        size_t mcount = 0U;
+        const win32_export_entry_t *mtbl = win32_msvcrt_exports(&mcount);
+        const win32_api_fn_t fn_clearerr = find_api(mtbl, mcount, "clearerr");
+        const win32_api_fn_t fn_ferror = find_api(mtbl, mcount, "ferror");
+        const win32_api_fn_t fn_getc = find_api(mtbl, mcount, "getc");
+        const win32_api_fn_t fn_isalnum = find_api(mtbl, mcount, "isalnum");
+        const win32_api_fn_t fn_isdigit = find_api(mtbl, mcount, "isdigit");
+        const win32_api_fn_t fn_islower = find_api(mtbl, mcount, "islower");
+        const win32_api_fn_t fn_isspace = find_api(mtbl, mcount, "isspace");
+        const win32_api_fn_t fn_isupper = find_api(mtbl, mcount, "isupper");
+        const win32_api_fn_t fn_isxdigit = find_api(mtbl, mcount, "isxdigit");
+        const win32_api_fn_t fn_rewind = find_api(mtbl, mcount, "rewind");
+        const win32_api_fn_t fn_strcpy = find_api(mtbl, mcount, "strcpy");
+        const win32_api_fn_t fn_strncat = find_api(mtbl, mcount, "strncat");
+        const win32_api_fn_t fn_strtoul = find_api(mtbl, mcount, "strtoul");
+        const win32_api_fn_t fn_ungetc = find_api(mtbl, mcount, "ungetc");
+        const win32_api_fn_t fn_strtoi64 = find_api(mtbl, mcount, "_strtoi64");
+        const win32_api_fn_t fn_strtoui64 = find_api(mtbl, mcount, "_strtoui64");
+        const win32_api_fn_t fn_strtol = find_api(mtbl, mcount, "strtol");
+        const win32_api_fn_t fn_fopen = find_api(mtbl, mcount, "fopen");
+        const win32_api_fn_t fn_fclose = find_api(mtbl, mcount, "fclose");
+        const win32_api_fn_t fn_fputs = find_api(mtbl, mcount, "fputs");
+        const win32_api_fn_t fn_fread = find_api(mtbl, mcount, "fread");
+        const win32_api_fn_t fn_fgets = find_api(mtbl, mcount, "fgets");
+        const win32_api_fn_t fn_fgetc = find_api(mtbl, mcount, "fgetc");
+        const win32_api_fn_t fn_feof = find_api(mtbl, mcount, "feof");
+        const win32_api_fn_t fn_ftell = find_api(mtbl, mcount, "ftell");
+        const win32_api_fn_t fn_remove = find_api(mtbl, mcount, "remove");
+        const win32_api_fn_t fn_errno = find_api(mtbl, mcount, "_errno");
+        CHECK(fn_clearerr != NULL && fn_ferror != NULL && fn_getc != NULL &&
+              fn_isalnum != NULL && fn_isdigit != NULL && fn_islower != NULL &&
+              fn_isspace != NULL && fn_isupper != NULL && fn_isxdigit != NULL &&
+              fn_rewind != NULL && fn_strcpy != NULL && fn_strncat != NULL &&
+              fn_strtoul != NULL && fn_ungetc != NULL && fn_strtoi64 != NULL &&
+              fn_strtoui64 != NULL && fn_strtol != NULL && fn_fopen != NULL &&
+              fn_fclose != NULL && fn_fputs != NULL && fn_fread != NULL &&
+              fn_fgets != NULL && fn_fgetc != NULL && fn_feof != NULL &&
+              fn_ftell != NULL && fn_remove != NULL && fn_errno != NULL, 277);
+        int32_t *errno_ptr = (int32_t *)(uintptr_t)fn_errno(NULL);
+
+        char cb[16] = { 0 };
+        uint64_t cp_args[2] = { (uint64_t)(uintptr_t)cb,
+                                (uint64_t)(uintptr_t)"hello" };
+        CHECK(fn_strcpy(cp_args) == (uint64_t)(uintptr_t)cb &&
+              strcmp(cb, "hello") == 0, 278);
+        uint64_t nc_args[3] = { (uint64_t)(uintptr_t)cb,
+                                (uint64_t)(uintptr_t)"XYZ", 2ULL };
+        CHECK(fn_strncat(nc_args) == (uint64_t)(uintptr_t)cb &&
+              strcmp(cb, "helloXY") == 0, 279);
+
+        char *endp = NULL;
+        uint64_t st_args[3] = { (uint64_t)(uintptr_t)"0xFF",
+                                (uint64_t)(uintptr_t)&endp, 0ULL };
+        CHECK(fn_strtoul(st_args) == 255ULL && endp != NULL &&
+              *endp == '\0', 280);
+        st_args[0] = (uint64_t)(uintptr_t)"-1";
+        st_args[2] = 10ULL;
+        CHECK(fn_strtoul(st_args) == 4294967295ULL, 281);
+        *errno_ptr = 0;
+        st_args[0] = (uint64_t)(uintptr_t)"99999999999";
+        CHECK(fn_strtoul(st_args) == 4294967295ULL && *errno_ptr == 34, 282);
+
+        st_args[0] = (uint64_t)(uintptr_t)"9223372036854775807";
+        CHECK(fn_strtoi64(st_args) == 9223372036854775807ULL, 283);
+        st_args[0] = (uint64_t)(uintptr_t)"-9223372036854775808";
+        CHECK(fn_strtoi64(st_args) == 9223372036854775808ULL, 284);
+        *errno_ptr = 0;
+        st_args[0] = (uint64_t)(uintptr_t)"99999999999999999999";
+        CHECK(fn_strtoi64(st_args) == 9223372036854775807ULL &&
+              *errno_ptr == 34, 285);
+
+        st_args[0] = (uint64_t)(uintptr_t)"18446744073709551615";
+        CHECK(fn_strtoui64(st_args) == 18446744073709551615ULL, 286);
+        st_args[0] = (uint64_t)(uintptr_t)"-1";
+        CHECK(fn_strtoui64(st_args) == 18446744073709551615ULL, 287);
+        st_args[0] = (uint64_t)(uintptr_t)"-2147483648";
+        CHECK((int64_t)fn_strtol(st_args) == -2147483648LL, 288);
+
+        uint64_t ct_args[1] = { (uint64_t)'7' };
+        CHECK(fn_isalnum(ct_args) != 0ULL && fn_isdigit(ct_args) != 0ULL, 289);
+        ct_args[0] = (uint64_t)' ';
+        CHECK(fn_isalnum(ct_args) == 0ULL && fn_isspace(ct_args) != 0ULL, 290);
+        ct_args[0] = (uint64_t)'A';
+        CHECK(fn_isupper(ct_args) != 0ULL && fn_islower(ct_args) == 0ULL, 291);
+        ct_args[0] = (uint64_t)'a';
+        CHECK(fn_islower(ct_args) != 0ULL && fn_isupper(ct_args) == 0ULL, 292);
+        ct_args[0] = (uint64_t)'f';
+        CHECK(fn_isxdigit(ct_args) != 0ULL, 293);
+        ct_args[0] = (uint64_t)'g';
+        CHECK(fn_isxdigit(ct_args) == 0ULL && fn_isdigit(ct_args) == 0ULL, 294);
+
+        uint64_t fo_args[2] = { (uint64_t)(uintptr_t)"t6.txt",
+                                (uint64_t)(uintptr_t)"w" };
+        const uint64_t fp = fn_fopen(fo_args);
+        CHECK(fp != 0ULL, 295);
+        uint64_t fp_args[2] = { (uint64_t)(uintptr_t)"xyz", fp };
+        fn_fputs(fp_args);
+        uint64_t fc_args[1] = { fp };
+        CHECK(fn_fclose(fc_args) == 0ULL, 296);
+        fo_args[1] = (uint64_t)(uintptr_t)"r";
+        const uint64_t fp2 = fn_fopen(fo_args);
+        CHECK(fp2 != 0ULL, 297);
+        uint64_t one_args[1] = { fp2 };
+        CHECK(fn_getc(one_args) == (uint64_t)'x', 298);
+        uint64_t ug_args[2] = { (uint64_t)'Q', fp2 };
+        CHECK(fn_ungetc(ug_args) == (uint64_t)'Q', 299);
+        CHECK((int64_t)fn_ftell(one_args) == 0, 300);
+        ug_args[0] = (uint64_t)'R';
+        CHECK((int64_t)fn_ungetc(ug_args) == -1, 301);
+        CHECK(fn_fgetc(one_args) == (uint64_t)'Q', 302);
+        CHECK((int64_t)fn_ftell(one_args) == 1, 303);
+        char rb[8] = { 0 };
+        uint64_t fr_args[4] = { (uint64_t)(uintptr_t)rb, 1ULL, 1ULL, fp2 };
+        CHECK(fn_fread(fr_args) == 1ULL && rb[0] == 'y', 304);
+        ug_args[0] = (uint64_t)'y';
+        CHECK(fn_ungetc(ug_args) == (uint64_t)'y', 305);
+        uint64_t fg_args[3] = { (uint64_t)(uintptr_t)rb, 8ULL, fp2 };
+        CHECK(fn_fgets(fg_args) == (uint64_t)(uintptr_t)rb &&
+              strcmp(rb, "yz") == 0 && fn_feof(one_args) != 0ULL, 306);
+        fn_clearerr(one_args);
+        CHECK(fn_feof(one_args) == 0ULL && fn_ferror(one_args) == 0ULL, 307);
+        fn_rewind(one_args);
+        CHECK(fn_getc(one_args) == (uint64_t)'x', 308);
+        ug_args[0] = (uint64_t)(int64_t)-1;
+        CHECK((int64_t)fn_ungetc(ug_args) == -1, 309);
+        fc_args[0] = fp2;
+        CHECK(fn_fclose(fc_args) == 0ULL, 310);
+
+        fo_args[1] = (uint64_t)(uintptr_t)"w";
+        const uint64_t fp3 = fn_fopen(fo_args);
+        CHECK(fp3 != 0ULL, 311);
+        one_args[0] = fp3;
+        CHECK((int64_t)fn_fgetc(one_args) == -1 &&
+              fn_ferror(one_args) != 0ULL, 312);
+        fn_clearerr(one_args);
+        CHECK(fn_ferror(one_args) == 0ULL, 313);
+        fc_args[0] = fp3;
+        CHECK(fn_fclose(fc_args) == 0ULL, 314);
+        uint64_t rm_args[1] = { (uint64_t)(uintptr_t)"t6.txt" };
+        CHECK(fn_remove(rm_args) == 0ULL, 315);
+    }
+
     printf("KERNEL32_EXTRA_TEST=PASS apis=%zu\n", count);
     return 0;
 }
