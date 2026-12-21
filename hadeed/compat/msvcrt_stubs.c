@@ -113,6 +113,7 @@ static msv_vfile_t g_vfiles[MSV_VFS_FILES];
 static msv_open_t  g_open_files[MSV_MAX_OPEN];
 static uint64_t    g_clock_ms;
 static char       *g_strtok_next;
+static uint32_t    g_rand_seed = 1U;
 static char        g_env_path_value[64];
 static char        g_env_root_value[64];
 
@@ -124,6 +125,7 @@ static void msv_reset_files_env(void)
     memset(g_open_files, 0, sizeof(g_open_files));
     g_clock_ms = 0ULL;
     g_strtok_next = NULL;
+    g_rand_seed = 1U;
     w32_strlcpy(g_env_path_value, "C:\\Windows\\System32", sizeof(g_env_path_value));
     w32_strlcpy(g_env_root_value, "C:\\Windows", sizeof(g_env_root_value));
 }
@@ -926,6 +928,68 @@ static uint64_t msv_strtok(const uint64_t *args)
     return (uint64_t)(uintptr_t)tok;
 }
 
+static uint64_t msv_strrchr(const uint64_t *args)
+{
+    const char *s = (const char *)(uintptr_t)args[0];
+    const unsigned char c = (unsigned char)(args[1] & 0xFFULL);
+    if (s == NULL) {
+        return 0ULL;
+    }
+    const char *last = NULL;
+    for (size_t i = 0U;; ++i) {
+        if ((unsigned char)s[i] == c) {
+            last = s + i;
+        }
+        if (s[i] == '\0') {
+            break;
+        }
+    }
+    return (uint64_t)(uintptr_t)last;
+}
+
+static uint64_t msv_strspn(const uint64_t *args)
+{
+    const char *s = (const char *)(uintptr_t)args[0];
+    const char *accept = (const char *)(uintptr_t)args[1];
+    if (s == NULL || accept == NULL) {
+        return 0ULL;
+    }
+    size_t i = 0U;
+    while (s[i] != '\0' && msv_in_delim(s[i], accept)) {
+        ++i;
+    }
+    return (uint64_t)i;
+}
+
+static uint64_t msv_strcspn(const uint64_t *args)
+{
+    const char *s = (const char *)(uintptr_t)args[0];
+    const char *reject = (const char *)(uintptr_t)args[1];
+    if (s == NULL || reject == NULL) {
+        return 0ULL;
+    }
+    size_t i = 0U;
+    while (s[i] != '\0' && !msv_in_delim(s[i], reject)) {
+        ++i;
+    }
+    return (uint64_t)i;
+}
+
+static uint64_t msv_strpbrk(const uint64_t *args)
+{
+    const char *s = (const char *)(uintptr_t)args[0];
+    const char *accept = (const char *)(uintptr_t)args[1];
+    if (s == NULL || accept == NULL) {
+        return 0ULL;
+    }
+    for (size_t i = 0U; s[i] != '\0'; ++i) {
+        if (msv_in_delim(s[i], accept)) {
+            return (uint64_t)(uintptr_t)(s + i);
+        }
+    }
+    return 0ULL;
+}
+
 static uint64_t msv_realloc(const uint64_t *args)
 {
     uint8_t *p = (uint8_t *)(uintptr_t)args[0];
@@ -1010,6 +1074,36 @@ static uint64_t msv_qsort(const uint64_t *args)
         return 0ULL;
     }
     msv_qsort_rec(base, 0U, nmemb - 1U, size, args[3]);
+    return 0ULL;
+}
+
+static uint64_t msv_bsearch(const uint64_t *args)
+{
+    const uint8_t *key = (const uint8_t *)(uintptr_t)args[0];
+    uint8_t *base = (uint8_t *)(uintptr_t)args[1];
+    const size_t nmemb = (size_t)args[2];
+    const size_t size = (size_t)args[3];
+    if (key == NULL || base == NULL || args[4] == 0ULL || size == 0U ||
+        nmemb == 0U || nmemb > ((size_t)-1) / size) {
+        return 0ULL;
+    }
+    size_t lo = 0U;
+    size_t hi = nmemb;
+    while (lo < hi) {
+        const size_t mid = lo + (hi - lo) / 2U;
+        const int32_t c = (int32_t)win32_call_guest(
+            (const void *)(uintptr_t)args[4],
+            (uint64_t)(uintptr_t)key,
+            (uint64_t)(uintptr_t)(base + mid * size), 0ULL, 0ULL);
+        if (c == 0) {
+            return (uint64_t)(uintptr_t)(base + mid * size);
+        }
+        if (c < 0) {
+            hi = mid;
+        } else {
+            lo = mid + 1U;
+        }
+    }
     return 0ULL;
 }
 
@@ -1310,6 +1404,45 @@ static uint64_t msv_time64(const uint64_t *args)
         *out = sec;
     }
     return (uint64_t)sec;
+}
+
+/* MSVC rand LCG, RAND_MAX 32767. Seed reset to 1 per run. */
+static uint64_t msv_srand(const uint64_t *args)
+{
+    g_rand_seed = (uint32_t)(args[0] & 0xFFFFFFFFULL);
+    return 0ULL;
+}
+
+static uint64_t msv_rand(const uint64_t *args)
+{
+    (void)args;
+    g_rand_seed = g_rand_seed * 214013U + 2531011U;
+    return (uint64_t)((g_rand_seed >> 16) & 0x7FFFU);
+}
+
+/* C locale ASCII ctype only. */
+static uint64_t msv_isalpha(const uint64_t *args)
+{
+    const int32_t c = (int32_t)(args[0] & 0xFFFFFFFFULL);
+    return ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) ? 1ULL : 0ULL;
+}
+
+static uint64_t msv_tolower(const uint64_t *args)
+{
+    int32_t c = (int32_t)(args[0] & 0xFFFFFFFFULL);
+    if (c >= 'A' && c <= 'Z') {
+        c += 'a' - 'A';
+    }
+    return (uint64_t)(int64_t)c;
+}
+
+static uint64_t msv_toupper(const uint64_t *args)
+{
+    int32_t c = (int32_t)(args[0] & 0xFFFFFFFFULL);
+    if (c >= 'a' && c <= 'z') {
+        c -= 'a' - 'A';
+    }
+    return (uint64_t)(int64_t)c;
 }
 
 static msv_vfile_t *msv_vfile_find(const char *name)
@@ -1668,6 +1801,35 @@ static uint64_t msv_remove(const uint64_t *args)
     return 0ULL;
 }
 
+static uint64_t msv_fgetc(const uint64_t *args)
+{
+    msv_open_t *o = msv_open_from_ptr(args[0]);
+    if (o == NULL || !o->readable) {
+        g_errno_value = 9;
+        return (uint64_t)(int64_t)-1;
+    }
+    msv_vfile_t *vf = &g_vfiles[o->vfile];
+    if (o->pos >= vf->size) {
+        o->eof = 1;
+        return (uint64_t)(int64_t)-1;
+    }
+    return (uint64_t)vf->data[o->pos++];
+}
+
+/* VFS writes are unbuffered, so flush is a no-op for open files. */
+static uint64_t msv_fflush(const uint64_t *args)
+{
+    if (args[0] == 0ULL || msv_open_from_ptr(args[0]) != NULL) {
+        return 0ULL;
+    }
+    const int32_t fd = msv_stream_fd(args[0]);
+    if (fd == 1 || fd == 2) {
+        return 0ULL;
+    }
+    g_errno_value = 9;
+    return (uint64_t)(int64_t)-1;
+}
+
 static const win32_export_entry_t g_msvcrt_exports[] = {
     { "msvcrt.dll", "__C_specific_handler", 0U, 4U, msv_C_specific_handler },
     { "msvcrt.dll", "___lc_codepage_func",  0U, 0U, msv_lc_codepage_func },
@@ -1687,11 +1849,14 @@ static const win32_export_entry_t g_msvcrt_exports[] = {
     { "msvcrt.dll", "atof",                 0U, 1U, msv_atof },
     { "msvcrt.dll", "atoi",                 0U, 1U, msv_atoi },
     { "msvcrt.dll", "atexit",               0U, 1U, msv_atexit },
+    { "msvcrt.dll", "bsearch",              0U, 5U, msv_bsearch },
     { "msvcrt.dll", "calloc",               0U, 2U, msv_calloc },
     { "msvcrt.dll", "clock",                0U, 0U, msv_clock },
     { "msvcrt.dll", "exit",                 0U, 1U, msv_exit },
     { "msvcrt.dll", "fclose",               0U, 1U, msv_fclose },
     { "msvcrt.dll", "feof",                 0U, 1U, msv_feof },
+    { "msvcrt.dll", "fflush",               0U, 1U, msv_fflush },
+    { "msvcrt.dll", "fgetc",                0U, 1U, msv_fgetc },
     { "msvcrt.dll", "fgets",                0U, 3U, msv_fgets },
     { "msvcrt.dll", "fopen",                0U, 2U, msv_fopen },
     { "msvcrt.dll", "fprintf",              0U, 12U, msv_fprintf },
@@ -1703,6 +1868,7 @@ static const win32_export_entry_t g_msvcrt_exports[] = {
     { "msvcrt.dll", "ftell",                0U, 1U, msv_ftell },
     { "msvcrt.dll", "fwrite",               0U, 4U, msv_fwrite },
     { "msvcrt.dll", "getenv",               0U, 1U, msv_getenv },
+    { "msvcrt.dll", "isalpha",              0U, 1U, msv_isalpha },
     { "msvcrt.dll", "localeconv",           0U, 0U, msv_localeconv },
     { "msvcrt.dll", "malloc",               0U, 1U, msv_malloc },
     { "msvcrt.dll", "memcmp",               0U, 3U, msv_memcmp },
@@ -1710,17 +1876,25 @@ static const win32_export_entry_t g_msvcrt_exports[] = {
     { "msvcrt.dll", "memset",               0U, 3U, msv_memset },
     { "msvcrt.dll", "puts",                 0U, 1U, msv_puts },
     { "msvcrt.dll", "qsort",                0U, 4U, msv_qsort },
+    { "msvcrt.dll", "rand",                 0U, 0U, msv_rand },
     { "msvcrt.dll", "realloc",              0U, 2U, msv_realloc },
     { "msvcrt.dll", "remove",               0U, 1U, msv_remove },
     { "msvcrt.dll", "signal",               0U, 2U, msv_signal },
+    { "msvcrt.dll", "srand",                0U, 1U, msv_srand },
     { "msvcrt.dll", "strcmp",               0U, 2U, msv_strcmp },
     { "msvcrt.dll", "strchr",               0U, 2U, msv_strchr },
+    { "msvcrt.dll", "strcspn",              0U, 2U, msv_strcspn },
     { "msvcrt.dll", "strerror",             0U, 1U, msv_strerror },
     { "msvcrt.dll", "strlen",               0U, 1U, msv_strlen },
     { "msvcrt.dll", "strncmp",              0U, 3U, msv_strncmp },
+    { "msvcrt.dll", "strpbrk",              0U, 2U, msv_strpbrk },
+    { "msvcrt.dll", "strrchr",              0U, 2U, msv_strrchr },
+    { "msvcrt.dll", "strspn",               0U, 2U, msv_strspn },
     { "msvcrt.dll", "strstr",               0U, 2U, msv_strstr },
     { "msvcrt.dll", "strtok",               0U, 2U, msv_strtok },
     { "msvcrt.dll", "strtol",               0U, 3U, msv_strtol },
+    { "msvcrt.dll", "tolower",              0U, 1U, msv_tolower },
+    { "msvcrt.dll", "toupper",              0U, 1U, msv_toupper },
     { "msvcrt.dll", "vfprintf",             0U, 3U, msv_vfprintf },
     { "msvcrt.dll", "wcslen",               0U, 1U, msv_wcslen },
 };

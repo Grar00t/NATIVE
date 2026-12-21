@@ -953,6 +953,114 @@ int main(void)
         CHECK(fn_strtok(tk_args) == 0ULL, 247);
     }
 
+    {
+        size_t mcount = 0U;
+        const win32_export_entry_t *mtbl = win32_msvcrt_exports(&mcount);
+        const win32_api_fn_t fn_bsearch = find_api(mtbl, mcount, "bsearch");
+        const win32_api_fn_t fn_fflush = find_api(mtbl, mcount, "fflush");
+        const win32_api_fn_t fn_fgetc = find_api(mtbl, mcount, "fgetc");
+        const win32_api_fn_t fn_isalpha = find_api(mtbl, mcount, "isalpha");
+        const win32_api_fn_t fn_rand = find_api(mtbl, mcount, "rand");
+        const win32_api_fn_t fn_srand = find_api(mtbl, mcount, "srand");
+        const win32_api_fn_t fn_strcspn = find_api(mtbl, mcount, "strcspn");
+        const win32_api_fn_t fn_strpbrk = find_api(mtbl, mcount, "strpbrk");
+        const win32_api_fn_t fn_strrchr = find_api(mtbl, mcount, "strrchr");
+        const win32_api_fn_t fn_strspn = find_api(mtbl, mcount, "strspn");
+        const win32_api_fn_t fn_tolower = find_api(mtbl, mcount, "tolower");
+        const win32_api_fn_t fn_toupper = find_api(mtbl, mcount, "toupper");
+        const win32_api_fn_t fn_fopen = find_api(mtbl, mcount, "fopen");
+        const win32_api_fn_t fn_fclose = find_api(mtbl, mcount, "fclose");
+        const win32_api_fn_t fn_fputs = find_api(mtbl, mcount, "fputs");
+        const win32_api_fn_t fn_remove = find_api(mtbl, mcount, "remove");
+        const win32_api_fn_t fn_errno = find_api(mtbl, mcount, "_errno");
+        CHECK(fn_bsearch != NULL && fn_fflush != NULL && fn_fgetc != NULL &&
+              fn_isalpha != NULL && fn_rand != NULL && fn_srand != NULL &&
+              fn_strcspn != NULL && fn_strpbrk != NULL && fn_strrchr != NULL &&
+              fn_strspn != NULL && fn_tolower != NULL && fn_toupper != NULL &&
+              fn_fopen != NULL && fn_fclose != NULL && fn_fputs != NULL &&
+              fn_remove != NULL && fn_errno != NULL, 248);
+        int32_t *errno_ptr = (int32_t *)(uintptr_t)fn_errno(NULL);
+
+        char path[] = "a/b/c";
+        uint64_t sr_args[2] = { (uint64_t)(uintptr_t)path, (uint64_t)'/' };
+        CHECK(fn_strrchr(sr_args) == (uint64_t)(uintptr_t)(path + 3), 249);
+        sr_args[1] = 0ULL;
+        CHECK(fn_strrchr(sr_args) == (uint64_t)(uintptr_t)(path + 5), 250);
+        sr_args[1] = (uint64_t)'z';
+        CHECK(fn_strrchr(sr_args) == 0ULL, 251);
+
+        uint64_t sp_args[2] = { (uint64_t)(uintptr_t)"123abc",
+                                (uint64_t)(uintptr_t)"0123456789" };
+        CHECK(fn_strspn(sp_args) == 3ULL, 252);
+        sp_args[0] = (uint64_t)(uintptr_t)"abc123";
+        CHECK(fn_strcspn(sp_args) == 3ULL, 253);
+        char hello[] = "hello";
+        uint64_t pb_args[2] = { (uint64_t)(uintptr_t)hello,
+                                (uint64_t)(uintptr_t)"ol" };
+        CHECK(fn_strpbrk(pb_args) == (uint64_t)(uintptr_t)(hello + 2), 254);
+        pb_args[1] = (uint64_t)(uintptr_t)"xyz";
+        CHECK(fn_strpbrk(pb_args) == 0ULL, 255);
+
+        int v[5] = { 1, 2, 3, 4, 5 };
+        int key = 4;
+        uint64_t bs_args[5] = { (uint64_t)(uintptr_t)&key,
+                                (uint64_t)(uintptr_t)v, 5ULL,
+                                (uint64_t)sizeof(int),
+                                (uint64_t)(uintptr_t)test_cmp_int };
+        CHECK(fn_bsearch(bs_args) == (uint64_t)(uintptr_t)(v + 3), 256);
+        key = 9;
+        CHECK(fn_bsearch(bs_args) == 0ULL, 257);
+
+        uint64_t sd_args[1] = { 42ULL };
+        fn_srand(sd_args);
+        CHECK(fn_rand(NULL) == 175ULL && fn_rand(NULL) == 400ULL, 258);
+        fn_srand(sd_args);
+        CHECK(fn_rand(NULL) == 175ULL, 259);
+        win32_msvcrt_reset(&rt);
+        CHECK(fn_rand(NULL) == 41ULL, 260);
+
+        uint64_t ct_args[1] = { (uint64_t)'A' };
+        CHECK(fn_isalpha(ct_args) != 0ULL, 261);
+        ct_args[0] = (uint64_t)'7';
+        CHECK(fn_isalpha(ct_args) == 0ULL, 262);
+        ct_args[0] = (uint64_t)(int64_t)-1;
+        CHECK(fn_isalpha(ct_args) == 0ULL &&
+              (int64_t)fn_tolower(ct_args) == -1, 263);
+        ct_args[0] = (uint64_t)'A';
+        CHECK(fn_tolower(ct_args) == (uint64_t)'a', 264);
+        ct_args[0] = (uint64_t)'a';
+        CHECK(fn_toupper(ct_args) == (uint64_t)'A', 265);
+        ct_args[0] = (uint64_t)'7';
+        CHECK(fn_tolower(ct_args) == (uint64_t)'7' &&
+              fn_toupper(ct_args) == (uint64_t)'7', 266);
+
+        uint64_t fo_args[2] = { (uint64_t)(uintptr_t)"t5.txt",
+                                (uint64_t)(uintptr_t)"w" };
+        const uint64_t fp = fn_fopen(fo_args);
+        CHECK(fp != 0ULL, 267);
+        uint64_t fp_args[2] = { (uint64_t)(uintptr_t)"hi", fp };
+        fn_fputs(fp_args);
+        uint64_t fl_args[1] = { fp };
+        CHECK(fn_fflush(fl_args) == 0ULL, 268);
+        fl_args[0] = 0ULL;
+        CHECK(fn_fflush(fl_args) == 0ULL, 269);
+        uint64_t fg_args[1] = { fp };
+        CHECK((int64_t)fn_fgetc(fg_args) == -1 && *errno_ptr == 9, 270);
+        uint64_t fc_args[1] = { fp };
+        CHECK(fn_fclose(fc_args) == 0ULL, 271);
+        fo_args[1] = (uint64_t)(uintptr_t)"r";
+        const uint64_t fp2 = fn_fopen(fo_args);
+        CHECK(fp2 != 0ULL, 272);
+        fg_args[0] = fp2;
+        CHECK(fn_fgetc(fg_args) == (uint64_t)'h' &&
+              fn_fgetc(fg_args) == (uint64_t)'i', 273);
+        CHECK((int64_t)fn_fgetc(fg_args) == -1, 274);
+        fc_args[0] = fp2;
+        CHECK(fn_fclose(fc_args) == 0ULL, 275);
+        uint64_t rm_args[1] = { (uint64_t)(uintptr_t)"t5.txt" };
+        CHECK(fn_remove(rm_args) == 0ULL, 276);
+    }
+
     printf("KERNEL32_EXTRA_TEST=PASS apis=%zu\n", count);
     return 0;
 }
