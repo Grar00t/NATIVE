@@ -36,6 +36,87 @@ static char           g_cmdline_buf[MSV_CMDLINE_CAP];
 static char          *g_argv[MSV_MAX_ARGV];
 static msv_sig_slot_t g_sigs[MSV_MAX_SIGS];
 
+typedef struct {
+    char *decimal_point;
+    char *thousands_sep;
+    char *grouping;
+    char *int_curr_symbol;
+    char *currency_symbol;
+    char *mon_decimal_point;
+    char *mon_thousands_sep;
+    char *mon_grouping;
+    char *positive_sign;
+    char *negative_sign;
+    char int_frac_digits;
+    char frac_digits;
+    char p_cs_precedes;
+    char p_sep_by_space;
+    char n_cs_precedes;
+    char n_sep_by_space;
+    char p_sign_posn;
+    char n_sign_posn;
+    uint16_t *w_decimal_point;
+    uint16_t *w_thousands_sep;
+    uint16_t *w_int_curr_symbol;
+    uint16_t *w_currency_symbol;
+    uint16_t *w_mon_decimal_point;
+    uint16_t *w_mon_thousands_sep;
+    uint16_t *w_positive_sign;
+    uint16_t *w_negative_sign;
+} msv_lconv_t;
+
+static char g_lconv_decimal_point[] = ".";
+static char g_lconv_empty[] = "";
+static uint16_t g_lconv_w_decimal_point[] = { (uint16_t)'.', 0U };
+static uint16_t g_lconv_w_empty[] = { 0U };
+static msv_lconv_t g_lconv = {
+    g_lconv_decimal_point,
+    g_lconv_empty, g_lconv_empty, g_lconv_empty, g_lconv_empty, g_lconv_empty,
+    g_lconv_empty, g_lconv_empty, g_lconv_empty, g_lconv_empty,
+    127, 127, 127, 127, 127, 127, 127, 127,
+    g_lconv_w_decimal_point,
+    g_lconv_w_empty, g_lconv_w_empty, g_lconv_w_empty, g_lconv_w_empty,
+    g_lconv_w_empty, g_lconv_w_empty, g_lconv_w_empty
+};
+static uint32_t g_lc_codepage = 1252U;
+static int32_t g_mb_cur_max = 1;
+static int32_t g_errno_value = 0;
+static char g_strerror_buf[64];
+
+static void msv_reset_locale_state(void)
+{
+    g_errno_value = 0;
+    g_lc_codepage = 1252U;
+    g_mb_cur_max = 1;
+    memset(g_strerror_buf, 0, sizeof(g_strerror_buf));
+    g_lconv.decimal_point = g_lconv_decimal_point;
+    g_lconv.thousands_sep = g_lconv_empty;
+    g_lconv.grouping = g_lconv_empty;
+    g_lconv.int_curr_symbol = g_lconv_empty;
+    g_lconv.currency_symbol = g_lconv_empty;
+    g_lconv.mon_decimal_point = g_lconv_empty;
+    g_lconv.mon_thousands_sep = g_lconv_empty;
+    g_lconv.mon_grouping = g_lconv_empty;
+    g_lconv.positive_sign = g_lconv_empty;
+    g_lconv.negative_sign = g_lconv_empty;
+    g_lconv.int_frac_digits = 127;
+    g_lconv.frac_digits = 127;
+    g_lconv.p_cs_precedes = 127;
+    g_lconv.p_sep_by_space = 127;
+    g_lconv.n_cs_precedes = 127;
+    g_lconv.n_sep_by_space = 127;
+    g_lconv.p_sign_posn = 127;
+    g_lconv.n_sign_posn = 127;
+    g_lconv.w_decimal_point = g_lconv_w_decimal_point;
+    g_lconv.w_thousands_sep = g_lconv_w_empty;
+    g_lconv.w_int_curr_symbol = g_lconv_w_empty;
+    g_lconv.w_currency_symbol = g_lconv_w_empty;
+    g_lconv.w_mon_decimal_point = g_lconv_w_empty;
+    g_lconv.w_mon_thousands_sep = g_lconv_w_empty;
+    g_lconv.w_positive_sign = g_lconv_w_empty;
+    g_lconv.w_negative_sign = g_lconv_w_empty;
+}
+
 static uint64_t msv_rd_u64(const uint8_t *p)
 {
     uint64_t v = 0ULL;
@@ -66,6 +147,7 @@ static int32_t msv_rd_i32(const uint8_t *p)
 void win32_msvcrt_reset(win32_runtime_t *rt)
 {
     (void)rt;
+    msv_reset_locale_state();
     g_initenv = g_empty_env;
     g_commode = 0;
     g_fmode = 0;
@@ -553,28 +635,118 @@ static uint64_t msv_strncmp(const uint64_t *args)
     return 0ULL;
 }
 
+static uint64_t msv_lc_codepage_func(const uint64_t *args)
+{
+    (void)args;
+    return (uint64_t)(uintptr_t)&g_lc_codepage;
+}
+
+static uint64_t msv_mb_cur_max_func(const uint64_t *args)
+{
+    (void)args;
+    return (uint64_t)(uintptr_t)&g_mb_cur_max;
+}
+
+static uint64_t msv_errno(const uint64_t *args)
+{
+    (void)args;
+    return (uint64_t)(uintptr_t)&g_errno_value;
+}
+
+static uint64_t msv_lock(const uint64_t *args)
+{
+    /* Single-threaded guest execution only. This must become real
+     * per-id locking when guest threads exist; no thread safety is claimed. */
+    (void)args;
+    return 0ULL;
+}
+
+static uint64_t msv_unlock(const uint64_t *args)
+{
+    /* Pair of msv_lock: single-threaded only, not thread-safe. */
+    (void)args;
+    return 0ULL;
+}
+
+static uint64_t msv_fputc(const uint64_t *args)
+{
+    win32_runtime_t *rt = win32_runtime_active();
+    const int32_t fd = msv_stream_fd(args[1]);
+    const unsigned char ch = (unsigned char)(args[0] & 0xFFULL);
+    if (fd != 1 && fd != 2) {
+        g_errno_value = 9;
+        return (uint64_t)(int64_t)-1;
+    }
+    msv_console_write(rt, fd == 2, (const char *)&ch, 1U);
+    return (uint64_t)ch;
+}
+
+static uint64_t msv_localeconv(const uint64_t *args)
+{
+    (void)args;
+    return (uint64_t)(uintptr_t)&g_lconv;
+}
+
+static uint64_t msv_strerror(const uint64_t *args)
+{
+    const char *msg;
+    switch ((int32_t)args[0]) {
+    case 0:  msg = "No error"; break;
+    case 1:  msg = "Operation not permitted"; break;
+    case 2:  msg = "No such file or directory"; break;
+    case 9:  msg = "Bad file descriptor"; break;
+    case 12: msg = "Cannot allocate memory"; break;
+    case 22: msg = "Invalid argument"; break;
+    default: msg = "Unknown error"; break;
+    }
+    w32_strlcpy(g_strerror_buf, msg, sizeof(g_strerror_buf));
+    return (uint64_t)(uintptr_t)g_strerror_buf;
+}
+
+static uint64_t msv_wcslen(const uint64_t *args)
+{
+    const uint16_t *s = (const uint16_t *)(uintptr_t)args[0];
+    size_t n = 0U;
+    if (s == NULL) {
+        return 0ULL;
+    }
+    while (s[n] != 0U) {
+        ++n;
+    }
+    return (uint64_t)n;
+}
+
 static const win32_export_entry_t g_msvcrt_exports[] = {
     { "msvcrt.dll", "__C_specific_handler", 0U, 4U, msv_C_specific_handler },
+    { "msvcrt.dll", "___lc_codepage_func",  0U, 0U, msv_lc_codepage_func },
+    { "msvcrt.dll", "___mb_cur_max_func",   0U, 0U, msv_mb_cur_max_func },
     { "msvcrt.dll", "__getmainargs",        0U, 5U, msv_getmainargs },
     { "msvcrt.dll", "__iob_func",           0U, 0U, msv_iob_func },
     { "msvcrt.dll", "__set_app_type",       0U, 1U, msv_set_app_type },
     { "msvcrt.dll", "__setusermatherr",     0U, 1U, msv_setusermatherr },
     { "msvcrt.dll", "_amsg_exit",           0U, 1U, msv_amsg_exit },
     { "msvcrt.dll", "_cexit",               0U, 0U, msv_cexit },
+    { "msvcrt.dll", "_errno",               0U, 0U, msv_errno },
     { "msvcrt.dll", "_initterm",            0U, 2U, msv_initterm },
+    { "msvcrt.dll", "_lock",                0U, 1U, msv_lock },
+    { "msvcrt.dll", "_unlock",              0U, 1U, msv_unlock },
     { "msvcrt.dll", "abort",                0U, 0U, msv_abort },
     { "msvcrt.dll", "atexit",               0U, 1U, msv_atexit },
     { "msvcrt.dll", "calloc",               0U, 2U, msv_calloc },
     { "msvcrt.dll", "exit",                 0U, 1U, msv_exit },
     { "msvcrt.dll", "fprintf",              0U, 12U, msv_fprintf },
+    { "msvcrt.dll", "fputc",                0U, 2U, msv_fputc },
     { "msvcrt.dll", "free",                 0U, 1U, msv_free },
+    { "msvcrt.dll", "localeconv",           0U, 0U, msv_localeconv },
     { "msvcrt.dll", "malloc",               0U, 1U, msv_malloc },
     { "msvcrt.dll", "memcpy",               0U, 3U, msv_memcpy },
     { "msvcrt.dll", "puts",                 0U, 1U, msv_puts },
     { "msvcrt.dll", "signal",               0U, 2U, msv_signal },
+    { "msvcrt.dll", "strerror",             0U, 1U, msv_strerror },
     { "msvcrt.dll", "strlen",               0U, 1U, msv_strlen },
     { "msvcrt.dll", "strncmp",              0U, 3U, msv_strncmp },
     { "msvcrt.dll", "vfprintf",             0U, 3U, msv_vfprintf },
+    { "msvcrt.dll", "wcslen",               0U, 1U, msv_wcslen },
 };
 
 const win32_export_entry_t *win32_msvcrt_exports(size_t *out_count)

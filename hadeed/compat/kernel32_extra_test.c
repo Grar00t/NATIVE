@@ -112,7 +112,8 @@ int main(void)
         "LoadLibraryA", "LoadLibraryW", "FreeLibrary", "GetProcAddress",
         "GetEnvironmentStringsW", "FreeEnvironmentStringsW", "GetEnvironmentVariableA",
         "GetEnvironmentVariableW", "GetModuleHandleW", "GetFileType", "GetConsoleMode",
-        "SetConsoleMode", "WriteConsoleA", "WriteConsoleW"
+        "SetConsoleMode", "WriteConsoleA", "WriteConsoleW", "VirtualProtect",
+        "VirtualQuery"
     };
     mem_pool_t pool;
     win32_runtime_t rt;
@@ -628,6 +629,94 @@ int main(void)
         w_args[3] = 1ULL;
         w_args[5] = 16ULL;
         CHECK(fn_w2mb(w_args) == 1ULL && back[0] == '?', 166);
+    }
+
+    {
+        const win32_api_fn_t fn_vprotect = find_api(tbl, count, "VirtualProtect");
+        const win32_api_fn_t fn_vquery = find_api(tbl, count, "VirtualQuery");
+        CHECK(fn_vprotect != NULL && fn_vquery != NULL, 167);
+
+        rt.image.image_base = g_pool_mem;
+        rt.image.image_size = 0x10000U;
+        uint32_t old_protect = 0U;
+        uint64_t vp_args[4] = { (uint64_t)(uintptr_t)(g_pool_mem + 0x123U), 0x100ULL,
+                                0x20ULL, (uint64_t)(uintptr_t)&old_protect };
+        CHECK(fn_vprotect(vp_args) == WIN32_TRUE && old_protect == 0x40U, 168);
+        vp_args[0] = 0ULL;
+        CHECK(fn_vprotect(vp_args) == WIN32_FALSE && win32_get_last_error(&rt) == 87U, 169);
+        vp_args[0] = 0x1000ULL;
+        CHECK(fn_vprotect(vp_args) == WIN32_FALSE && win32_get_last_error(&rt) == 87U, 170);
+
+        uint8_t mbi[48];
+        uint32_t mbi_state = 0U;
+        uint32_t mbi_protect = 0U;
+        uint32_t mbi_type = 0U;
+        uint64_t vq_args[3] = { (uint64_t)(uintptr_t)(g_pool_mem + 0x1234U),
+                                (uint64_t)(uintptr_t)mbi, 48ULL };
+        CHECK(fn_vquery(vq_args) == 48ULL, 171);
+        memcpy(&mbi_state, mbi + 32, sizeof(mbi_state));
+        memcpy(&mbi_protect, mbi + 36, sizeof(mbi_protect));
+        memcpy(&mbi_type, mbi + 40, sizeof(mbi_type));
+        CHECK(mbi_type == 0x01000000U && mbi_state == 0x1000U && mbi_protect == 0x40U, 172);
+        vq_args[0] = 0x1000ULL;
+        CHECK(fn_vquery(vq_args) == 48ULL, 173);
+        memcpy(&mbi_state, mbi + 32, sizeof(mbi_state));
+        CHECK(mbi_state == 0x10000U, 174);
+        vq_args[2] = 47ULL;
+        CHECK(fn_vquery(vq_args) == 0ULL && win32_get_last_error(&rt) == 87U, 175);
+
+        size_t mcount = 0U;
+        const win32_export_entry_t *mtbl = win32_msvcrt_exports(&mcount);
+        CHECK(mtbl != NULL && mcount > 0U, 176);
+        const win32_api_fn_t fn_errno = find_api(mtbl, mcount, "_errno");
+        const win32_api_fn_t fn_localeconv = find_api(mtbl, mcount, "localeconv");
+        const win32_api_fn_t fn_strerror = find_api(mtbl, mcount, "strerror");
+        const win32_api_fn_t fn_wcslen = find_api(mtbl, mcount, "wcslen");
+        const win32_api_fn_t fn_fputc = find_api(mtbl, mcount, "fputc");
+        const win32_api_fn_t fn_iob = find_api(mtbl, mcount, "__iob_func");
+        const win32_api_fn_t fn_cp = find_api(mtbl, mcount, "___lc_codepage_func");
+        const win32_api_fn_t fn_mb = find_api(mtbl, mcount, "___mb_cur_max_func");
+        CHECK(fn_errno != NULL && fn_localeconv != NULL && fn_strerror != NULL &&
+              fn_wcslen != NULL && fn_fputc != NULL && fn_iob != NULL &&
+              fn_cp != NULL && fn_mb != NULL, 177);
+
+        int32_t *errno_ptr = (int32_t *)(uintptr_t)fn_errno(NULL);
+        CHECK(errno_ptr != NULL, 178);
+        *errno_ptr = 42;
+        CHECK(*errno_ptr == 42, 179);
+
+        char **lconv = (char **)(uintptr_t)fn_localeconv(NULL);
+        CHECK(lconv != NULL && strcmp(lconv[0], ".") == 0, 180);
+
+        uint64_t se_args[1] = { 2ULL };
+        const char *se = (const char *)(uintptr_t)fn_strerror(se_args);
+        CHECK(se != NULL && se[0] != '\0', 181);
+
+        static const uint16_t ws[] = { (uint16_t)'h', (uint16_t)'i', 0U };
+        uint64_t wl_args[1] = { (uint64_t)(uintptr_t)ws };
+        CHECK(fn_wcslen(wl_args) == 2ULL, 182);
+
+        const uint64_t iob = fn_iob(NULL);
+        CHECK(iob != 0ULL, 183);
+        g_console_capture_len = 0U;
+        g_console_capture[0] = '\0';
+        g_console_capture_stderr = -1;
+        uint64_t fp_args[2] = { (uint64_t)'X', iob + 48ULL };
+        CHECK(fn_fputc(fp_args) == (uint64_t)'X', 184);
+        CHECK(g_console_capture_len == 1U && g_console_capture[0] == 'X' &&
+              g_console_capture_stderr == 0, 185);
+        fp_args[1] = iob;
+        CHECK(fn_fputc(fp_args) == (uint64_t)(int64_t)-1 && *errno_ptr == 9, 186);
+
+        uint32_t *cp_ptr = (uint32_t *)(uintptr_t)fn_cp(NULL);
+        int32_t *mb_ptr = (int32_t *)(uintptr_t)fn_mb(NULL);
+        CHECK(cp_ptr != NULL && mb_ptr != NULL, 187);
+        *cp_ptr = 999U;
+        *mb_ptr = 5;
+        lconv[0] = NULL;
+        win32_msvcrt_reset(&rt);
+        CHECK(*cp_ptr == 1252U && *mb_ptr == 1 && *errno_ptr == 0, 188);
+        CHECK(lconv[0] != NULL && strcmp(lconv[0], ".") == 0, 189);
     }
 
     printf("KERNEL32_EXTRA_TEST=PASS apis=%zu\n", count);

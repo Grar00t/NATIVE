@@ -1388,6 +1388,130 @@ static uint64_t k32x_WriteConsoleW(const uint64_t *args)
     return WIN32_TRUE;
 }
 
+/* Win32 x64 MEMORY_BASIC_INFORMATION, including PartitionId and padding. */
+#define K32X_PAGE_NOACCESS 0x01U
+#define K32X_PAGE_EXECUTE_READWRITE 0x40U
+#define K32X_MEM_COMMIT 0x1000U
+#define K32X_MEM_FREE 0x10000U
+#define K32X_MEM_PRIVATE 0x20000U
+#define K32X_MEM_IMAGE 0x01000000U
+
+typedef struct {
+    uint64_t base_address;
+    uint64_t allocation_base;
+    uint32_t allocation_protect;
+    uint16_t partition_id;
+    uint16_t padding1;
+    uint64_t region_size;
+    uint32_t state;
+    uint32_t protect;
+    uint32_t type;
+    uint32_t padding2;
+} k32x_memory_basic_information_t;
+
+_Static_assert(sizeof(k32x_memory_basic_information_t) == 48U,
+               "MEMORY_BASIC_INFORMATION x64 layout");
+
+static int k32x_range_inside(uint64_t addr, uint64_t size,
+                             uint64_t base, uint64_t length)
+{
+    if (!base || !length || addr < base || !size) return 0;
+    const uint64_t offset = addr - base;
+    return offset < length && size <= length - offset;
+}
+
+static int k32x_valid_protect(uint32_t protect)
+{
+    const uint32_t modifiers = 0x100U | 0x200U | 0x400U;
+    if (protect & ~(0xFFU | modifiers)) return 0;
+    if ((protect & 0x200U) && (protect & 0x400U)) return 0;
+    switch (protect & 0xFFU) {
+    case 0x01U: case 0x02U: case 0x04U: case 0x08U:
+    case 0x10U: case 0x20U: case 0x40U: case 0x80U:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+static uint64_t k32x_VirtualProtect(const uint64_t *args)
+{
+    win32_runtime_t *rt = win32_runtime_active();
+    if (!rt || !args) return WIN32_FALSE;
+    const uint64_t addr = args[0];
+    const uint64_t size = args[1];
+    const uint32_t protect = (uint32_t)args[2];
+    uint32_t *old_protect = (uint32_t *)(uintptr_t)args[3];
+    int inside = 0;
+
+    if (rt->image.image_base)
+        inside = k32x_range_inside(addr, size,
+                 (uint64_t)(uintptr_t)rt->image.image_base,
+                 (uint64_t)rt->image.image_size);
+    if (!inside && rt->pool && rt->pool->base)
+        inside = k32x_range_inside(addr, size,
+                 (uint64_t)(uintptr_t)rt->pool->base,
+                 (uint64_t)rt->pool->capacity);
+
+    if (!addr || !size || !old_protect || size > UINT64_MAX - addr ||
+        args[2] > UINT32_MAX || !k32x_valid_protect(protect) || !inside) {
+        win32_set_last_error(rt, 87U);
+        return WIN32_FALSE;
+    }
+    /* Current pool mapping is RWX: protection is reported, not enforced.
+     * Page-table enforcement is later work. */
+    *old_protect = K32X_PAGE_EXECUTE_READWRITE;
+    win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+    return WIN32_TRUE;
+}
+
+static uint64_t k32x_VirtualQuery(const uint64_t *args)
+{
+    win32_runtime_t *rt = win32_runtime_active();
+    if (!rt || !args) return 0ULL;
+    const uint64_t addr = args[0];
+    k32x_memory_basic_information_t *mbi =
+        (k32x_memory_basic_information_t *)(uintptr_t)args[1];
+    if (!mbi || args[2] < sizeof(*mbi)) {
+        win32_set_last_error(rt, 87U);
+        return 0ULL;
+    }
+    memset(mbi, 0, sizeof(*mbi));
+    mbi->base_address = addr & ~0xFFFULL;
+
+    if (rt->image.image_base &&
+        k32x_range_inside(addr, 1ULL,
+            (uint64_t)(uintptr_t)rt->image.image_base,
+            (uint64_t)rt->image.image_size)) {
+        const uint64_t base = (uint64_t)(uintptr_t)rt->image.image_base;
+        const uint64_t length = (uint64_t)rt->image.image_size;
+        mbi->allocation_base = base;
+        mbi->allocation_protect = K32X_PAGE_EXECUTE_READWRITE;
+        mbi->region_size = length - (mbi->base_address - base);
+        mbi->state = K32X_MEM_COMMIT;
+        mbi->protect = K32X_PAGE_EXECUTE_READWRITE;
+        mbi->type = K32X_MEM_IMAGE;
+    } else if (rt->pool && rt->pool->base &&
+        k32x_range_inside(addr, 1ULL,
+            (uint64_t)(uintptr_t)rt->pool->base,
+            (uint64_t)rt->pool->capacity)) {
+        const uint64_t base = (uint64_t)(uintptr_t)rt->pool->base;
+        const uint64_t length = (uint64_t)rt->pool->capacity;
+        mbi->allocation_base = base;
+        mbi->allocation_protect = K32X_PAGE_EXECUTE_READWRITE;
+        mbi->region_size = length - (mbi->base_address - base);
+        mbi->state = K32X_MEM_COMMIT;
+        mbi->protect = K32X_PAGE_EXECUTE_READWRITE;
+        mbi->type = K32X_MEM_PRIVATE;
+    } else {
+        mbi->region_size = 0x1000ULL;
+        mbi->state = K32X_MEM_FREE;
+        mbi->protect = K32X_PAGE_NOACCESS;
+    }
+    win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+    return sizeof(*mbi);
+}
+
 static const win32_export_entry_t g_kernel32_extra_exports[] = {
     { "kernel32.dll", "GetCurrentProcessId", 0U, 0U, k32x_GetCurrentProcessId },
     { "kernel32.dll", "GetCurrentThreadId", 0U, 0U, k32x_GetCurrentThreadId },
@@ -1455,7 +1579,9 @@ static const win32_export_entry_t g_kernel32_extra_exports[] = {
     { "kernel32.dll", "GetConsoleMode", 0U, 2U, k32x_GetConsoleMode },
     { "kernel32.dll", "SetConsoleMode", 0U, 2U, k32x_SetConsoleMode },
     { "kernel32.dll", "WriteConsoleA", 0U, 5U, k32x_WriteConsoleA },
-    { "kernel32.dll", "WriteConsoleW", 0U, 5U, k32x_WriteConsoleW }
+    { "kernel32.dll", "WriteConsoleW", 0U, 5U, k32x_WriteConsoleW },
+    { "kernel32.dll", "VirtualProtect", 0U, 4U, k32x_VirtualProtect },
+    { "kernel32.dll", "VirtualQuery", 0U, 3U, k32x_VirtualQuery }
 };
 
 const win32_export_entry_t *win32_kernel32_extra_exports(size_t *out_count)
