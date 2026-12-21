@@ -314,17 +314,71 @@ static void free_process_pages(user_process_t *p)
     p->pml4 = p->pdpt = p->pd = p->pt = 0;
 }
 
+
+static int user_protect_page(user_process_t *p,
+                             uint64_t va, int write, int execute)
+{
+    if (!p || !p->pt || !features.nx)
+        return -1;
+
+    if (write && execute)
+        return -1;
+
+    if (va < USER_BASE ||
+        va >= USER_BASE + USER_SPAN ||
+        ((va - USER_BASE) & (PAGE_BYTES - 1U)))
+        return -1;
+
+    uint64_t *pt = (uint64_t *)(uintptr_t)p->pt;
+    const uint64_t index = (va - USER_BASE) >> PAGE_SHIFT;
+    const uint64_t old = pt[index];
+
+    if ((old & (PTE_PRESENT | PTE_USER)) !=
+        (PTE_PRESENT | PTE_USER))
+        return -1;
+
+    uint64_t next = old & ~(PTE_WRITE | PTE_NX);
+
+    if (write)
+        next |= PTE_WRITE;
+
+    if (!execute)
+        next |= PTE_NX;
+
+    pt[index] = next;
+
+    /*
+     * No remote shootdown is needed for an inactive process.
+     * Reject changes to the currently running address space.
+     */
+    if (current == p)
+        __asm__ volatile ("invlpg (%0)" : : "r" (va) : "memory");
+
+    return 0;
+}
+
 static int map_user(user_process_t *p, uint64_t va, uint64_t flags, uint64_t *phys_out)
 {
+    if (!p || !p->pt || !features.nx) return -1;
+    if (va < USER_BASE || va >= USER_BASE + USER_SPAN ||
+        ((va - USER_BASE) & (PAGE_BYTES - 1U))) return -1;
+    if ((flags & PTE_WRITE) && !(flags & PTE_NX)) return -1;
     if (p->page_count >= sizeof p->pages / sizeof p->pages[0]) return -1;
+    uint64_t *pt = (uint64_t *)(uintptr_t)p->pt;
+    if (pt[(va - USER_BASE) >> PAGE_SHIFT] & PTE_PRESENT) return -1;
     const uint64_t phys = zeroed_page();
     if (!phys) return -1;
     p->pages[p->page_count++] = phys;
-    uint64_t *pt = (uint64_t *)(uintptr_t)p->pt;
-    pt[(va - USER_BASE) >> PAGE_SHIFT] = phys | flags | PTE_PRESENT | PTE_USER;
+    pt[(va - USER_BASE) >> PAGE_SHIFT] =
+        phys | flags | PTE_PRESENT | PTE_USER;
     if (phys_out) *phys_out = phys;
     return 0;
 }
+
+static bool user_range_ok(const user_process_t *p,
+                          uint64_t addr, uint64_t len);
+static bool user_range_writable(const user_process_t *p,
+                                uint64_t addr, uint64_t len);
 
 int user_spawn(user_process_t *p, const uint8_t *image, uint32_t len, uint32_t pid)
 {
@@ -358,6 +412,37 @@ int user_spawn(user_process_t *p, const uint8_t *image, uint32_t len, uint32_t p
             free_process_pages(p);
             return -1;
         }
+
+    if (!user_range_writable(p, USER_DATA, PAGE_BYTES) ||
+        !user_range_ok(p, USER_CODE, len) ||
+        user_protect_page(p, USER_CODE, 0, 1) != 0) {
+        free_process_pages(p);
+        return -1;
+    }
+
+
+    /*
+     * Validate page permissions before entering Ring 3.
+     * Code must be RX, data and stack RW/NX.
+     */
+    if (!user_range_ok(p, USER_CODE, len) ||
+        user_range_writable(p, USER_CODE, len) ||
+        !user_range_writable(p, USER_DATA, PAGE_BYTES) ||
+        !user_range_writable(p, USER_STACK_TOP - PAGE_BYTES,
+                             PAGE_BYTES) ||
+        user_range_ok(p, USER_STACK_TOP -
+                      (USER_STACK_PAGES + 1U) * PAGE_BYTES,
+                      PAGE_BYTES)) {
+        free_process_pages(p);
+        return -1;
+    }
+
+    /* Reject RWX and unmapped page protection requests. */
+    if (user_protect_page(p, USER_CODE, 1, 1) == 0 ||
+        user_protect_page(p, USER_BASE, 0, 1) == 0) {
+        free_process_pages(p);
+        return -1;
+    }
 
     put16(p->fx + FX_FCW, FCW_DEFAULT);
     put32(p->fx + FX_MXCSR, MXCSR_DEFAULT);
@@ -465,14 +550,60 @@ int user_run(user_process_t *procs, uint32_t count, uint32_t budget_ms)
 
 /* True when [addr, addr + len) lies in the user slot and every page of it
  * is mapped for user access. */
-static bool user_range_ok(const user_process_t *p, uint64_t addr, uint64_t len)
+
+static bool user_range_ok(const user_process_t *p,
+                          uint64_t addr, uint64_t len)
 {
-    if (addr < USER_BASE || addr >= USER_BASE + USER_SPAN || len > USER_BASE + USER_SPAN - addr)
+    if (!p || !p->pt)
         return false;
-    if (len == 0) return true;
-    const uint64_t *pt = (const uint64_t *)(uintptr_t)p->pt;
-    for (uint64_t page = (addr - USER_BASE) >> PAGE_SHIFT; page <= (addr + len - 1U - USER_BASE) >> PAGE_SHIFT; ++page)
-        if ((pt[page] & (PTE_PRESENT | PTE_USER)) != (PTE_PRESENT | PTE_USER)) return false;
+
+    if (len == 0)
+        return true;
+
+    if (addr < USER_BASE || addr >= USER_BASE + USER_SPAN)
+        return false;
+
+    if (len > USER_BASE + USER_SPAN - addr)
+        return false;
+
+    const uint64_t first = (addr - USER_BASE) >> PAGE_SHIFT;
+    const uint64_t last =
+        (addr - USER_BASE + len - 1U) >> PAGE_SHIFT;
+
+    const uint64_t *pt =
+        (const uint64_t *)(uintptr_t)p->pt;
+
+    for (uint64_t page = first; page <= last; ++page) {
+        const uint64_t entry = pt[page];
+
+        if ((entry & (PTE_PRESENT | PTE_USER)) !=
+            (PTE_PRESENT | PTE_USER))
+            return false;
+    }
+
+    return true;
+}
+
+static bool user_range_writable(const user_process_t *p,
+                                uint64_t addr, uint64_t len)
+{
+    if (!user_range_ok(p, addr, len))
+        return false;
+
+    if (!len)
+        return true;
+
+    const uint64_t first = (addr - USER_BASE) >> PAGE_SHIFT;
+    const uint64_t last =
+        (addr - USER_BASE + len - 1U) >> PAGE_SHIFT;
+
+    const uint64_t *pt =
+        (const uint64_t *)(uintptr_t)p->pt;
+
+    for (uint64_t page = first; page <= last; ++page)
+        if (!(pt[page] & PTE_WRITE))
+            return false;
+
     return true;
 }
 
