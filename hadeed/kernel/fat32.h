@@ -16,13 +16,19 @@ enum fat32_err {
     FAT32_ERR_NOT_DIR,
     FAT32_ERR_IS_DIR,
     FAT32_ERR_CORRUPT_FAT,
-    FAT32_ERR_TOO_LARGE
+    FAT32_ERR_TOO_LARGE,
+    FAT32_ERR_READ_ONLY,
+    FAT32_ERR_EXISTS,
+    FAT32_ERR_NO_SPACE,
+    FAT32_ERR_BAD_NAME
 };
 
 typedef int (*fat32_read_sector_fn)(void *ctx, uint64_t lba, uint8_t *buf512);
+typedef int (*fat32_write_sector_fn)(void *ctx, uint64_t lba, const uint8_t *buf512);
 
 struct fat32_fs {
-    fat32_read_sector_fn read_sector;
+    fat32_read_sector_fn  read_sector;
+    fat32_write_sector_fn write_sector;
     void                *ctx;
     uint64_t             part_lba;
     uint64_t             total_sectors;
@@ -31,6 +37,7 @@ struct fat32_fs {
     uint32_t             num_fats;
     uint32_t             fat_size_sectors;
     uint32_t             root_cluster;
+    uint32_t             fsinfo_sector;
     uint32_t             total_clusters;
     uint64_t             fat_start_lba;
     uint64_t             data_start_lba;
@@ -60,6 +67,14 @@ int fat32_mount(
     uint64_t              device_sectors
 );
 
+int fat32_mount_rw(
+    struct fat32_fs       *fs,
+    fat32_read_sector_fn   read_sector,
+    fat32_write_sector_fn  write_sector,
+    void                  *ctx,
+    uint64_t               device_sectors
+);
+
 int fat32_list_dir(const struct fat32_fs *fs, const char *path, fat32_dir_cb cb, void *user);
 int fat32_stat(const struct fat32_fs *fs, const char *path, struct fat32_dirent *out_entry);
 int fat32_read_file(
@@ -68,6 +83,15 @@ int fat32_read_file(
     uint8_t               *out_buf,
     size_t                 buf_cap,
     size_t                *out_size
+);
+
+/* Create-only 8.3 file creation. Parent directory must exist and is
+ * not extended in this slice. Requires a fat32_mount_rw mount. */
+int fat32_create_file(
+    const struct fat32_fs *fs,
+    const char            *path,
+    const uint8_t         *data,
+    size_t                 size
 );
 
 #endif /* HADEED_FAT32_H */
