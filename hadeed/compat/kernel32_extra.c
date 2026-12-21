@@ -25,14 +25,22 @@ static win32_api_fn_t g_heap_free_fn;
 
 typedef struct {
     const char *dll_name;
+    const char *path;
     uint64_t    handle;
-    uint32_t    load_count;
+    uint32_t    load_count; /* explicit LoadLibrary references */
+    uint8_t     import_ref; /* bound through the PE import table */
+    uint8_t     pinned;     /* always loaded, cannot unload */
 } k32x_module_t;
 
 static k32x_module_t g_modules[] = {
-    { "kernel32.dll", K32X_MODULE_HANDLE_BASE + 0ULL, 0U },
-    { "user32.dll",   K32X_MODULE_HANDLE_BASE + 1ULL, 0U },
-    { "gdi32.dll",    K32X_MODULE_HANDLE_BASE + 2ULL, 0U }
+    { "kernel32.dll", "C:\\Windows\\System32\\kernel32.dll",
+      K32X_MODULE_HANDLE_BASE + 0ULL, 0U, 0U, 1U },
+    { "user32.dll",   "C:\\Windows\\System32\\user32.dll",
+      K32X_MODULE_HANDLE_BASE + 1ULL, 0U, 0U, 0U },
+    { "gdi32.dll",    "C:\\Windows\\System32\\gdi32.dll",
+      K32X_MODULE_HANDLE_BASE + 2ULL, 0U, 0U, 0U },
+    { "msvcrt.dll",   "C:\\Windows\\System32\\msvcrt.dll",
+      K32X_MODULE_HANDLE_BASE + 3ULL, 0U, 0U, 0U }
 };
 #define K32X_MODULE_COUNT (sizeof(g_modules) / sizeof(g_modules[0]))
 
@@ -77,12 +85,25 @@ static void k32x_resolve_heap_exports(void)
     }
 }
 
-static int k32x_valid_module(const win32_runtime_t *rt, uint64_t module)
+static int k32x_module_index_by_handle(uint64_t handle);
+static int k32x_module_loaded(int idx);
+
+/* File name for a module handle, or NULL when the handle is not a loaded
+ * module. NULL/exe handle gives the executable name the runtime knows. */
+static const char *k32x_module_file_name(const win32_runtime_t *rt,
+                                         uint64_t module)
 {
     if (rt == NULL || rt->peb == NULL) {
-        return 0;
+        return NULL;
     }
-    return module == 0ULL || module == rt->peb->ImageBaseAddress;
+    if (module == 0ULL || module == rt->peb->ImageBaseAddress) {
+        return rt->module_name;
+    }
+    const int idx = k32x_module_index_by_handle(module);
+    if (idx < 0 || !k32x_module_loaded(idx)) {
+        return NULL;
+    }
+    return g_modules[idx].path;
 }
 
 static uint64_t k32x_copy_ansi(win32_runtime_t *rt, const char *src, char *dst, uint32_t cap)
@@ -170,13 +191,49 @@ static int k32x_dll_name_matches(const char *input, const char *dll_name)
     return 0;
 }
 
+static int k32x_dir_is_system32(const char *input, size_t dir_len)
+{
+    static const char system32[] = "C:\\Windows\\System32";
+
+    if (dir_len != sizeof(system32) - 1U) {
+        return 0;
+    }
+    for (size_t i = 0U; i < dir_len; ++i) {
+        const char c = (input[i] == '/') ? '\\' : w32_tolower(input[i]);
+        if (c != w32_tolower(system32[i])) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* Registered modules are the system copies: a bare name matches, and so
+ * does the System32 path, but C:\evil\kernel32.dll is a different file
+ * this layer cannot load, not the registered module. */
+static int k32x_module_name_matches(const char *input,
+                                    const k32x_module_t *module)
+{
+    const char *base = input;
+
+    for (const char *p = input; *p != '\0'; ++p) {
+        if (*p == '/' || *p == '\\') {
+            base = p + 1;
+        }
+    }
+    if (base != input &&
+        !k32x_dir_is_system32(input, (size_t)(base - input - 1))) {
+        return 0;
+    }
+    return k32x_dll_name_matches(base, module->dll_name);
+}
+
 static int k32x_module_index_by_name(const char *name)
 {
     if (name == NULL || name[0] == '\0') {
         return -1;
     }
     for (size_t i = 0U; i < K32X_MODULE_COUNT; ++i) {
-        if (k32x_dll_name_matches(name, g_modules[i].dll_name)) {
+        if (k32x_module_name_matches(name, &g_modules[i])) {
             return (int)i;
         }
     }
@@ -191,6 +248,32 @@ static int k32x_module_index_by_handle(uint64_t handle)
         }
     }
     return -1;
+}
+
+static int k32x_module_loaded(int idx)
+{
+    return g_modules[idx].pinned != 0U ||
+           g_modules[idx].load_count > 0U ||
+           g_modules[idx].import_ref != 0U;
+}
+
+uint64_t win32_module_loaded_handle(const char *name)
+{
+    const int idx = k32x_module_index_by_name(name);
+
+    if (idx < 0 || !k32x_module_loaded(idx)) {
+        return 0ULL;
+    }
+    return g_modules[idx].handle;
+}
+
+void win32_module_note_import(const char *dll_name)
+{
+    const int idx = k32x_module_index_by_name(dll_name);
+
+    if (idx >= 0) {
+        g_modules[idx].import_ref = 1U;
+    }
 }
 
 static void k32x_env_put_char(size_t *pos, uint16_t wc)
@@ -423,11 +506,12 @@ static uint64_t k32x_GetModuleFileNameA(const uint64_t *args)
         win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
         return 0ULL;
     }
-    if (!k32x_valid_module(rt, module)) {
-        win32_set_last_error(rt, WIN32_ERROR_MOD_NOT_FOUND);
+    const char *file_name = k32x_module_file_name(rt, module);
+    if (file_name == NULL) {
+        win32_set_last_error(rt, WIN32_ERROR_INVALID_HANDLE);
         return 0ULL;
     }
-    return k32x_copy_ansi(rt, rt->module_name, dst, cap);
+    return k32x_copy_ansi(rt, file_name, dst, cap);
 }
 
 static uint64_t k32x_GetModuleFileNameW(const uint64_t *args)
@@ -441,11 +525,12 @@ static uint64_t k32x_GetModuleFileNameW(const uint64_t *args)
         win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
         return 0ULL;
     }
-    if (!k32x_valid_module(rt, module)) {
-        win32_set_last_error(rt, WIN32_ERROR_MOD_NOT_FOUND);
+    const char *file_name = k32x_module_file_name(rt, module);
+    if (file_name == NULL) {
+        win32_set_last_error(rt, WIN32_ERROR_INVALID_HANDLE);
         return 0ULL;
     }
-    return k32x_copy_wide_from_ansi(rt, rt->module_name, dst, cap);
+    return k32x_copy_wide_from_ansi(rt, file_name, dst, cap);
 }
 
 static uint64_t k32x_GetCommandLineW(const uint64_t *args)
@@ -1076,7 +1161,11 @@ static uint64_t k32x_LoadLibraryW(const uint64_t *args)
         win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
         return 0ULL;
     }
-    k32x_wide_to_ascii(name, ascii, sizeof(ascii));
+    const size_t name_len = k32x_wide_to_ascii(name, ascii, sizeof(ascii));
+    if (name[name_len] != 0U) {
+        win32_set_last_error(rt, WIN32_ERROR_MOD_NOT_FOUND);
+        return 0ULL;
+    }
     call_args[0] = (uint64_t)(uintptr_t)ascii;
     return k32x_LoadLibraryA(call_args);
 }
@@ -1092,17 +1181,20 @@ static uint64_t k32x_FreeLibrary(const uint64_t *args)
         return WIN32_FALSE;
     }
     if (rt != NULL && rt->peb != NULL && module == rt->peb->ImageBaseAddress) {
-        win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
-        return WIN32_TRUE;
+        /* The executable is not a DLL and cannot be freed. */
+        win32_set_last_error(rt, WIN32_ERROR_INVALID_HANDLE);
+        return WIN32_FALSE;
     }
     idx = k32x_module_index_by_handle(module);
-    if (idx < 0) {
+    if (idx < 0 || !k32x_module_loaded(idx)) {
         win32_set_last_error(rt, WIN32_ERROR_INVALID_HANDLE);
         return WIN32_FALSE;
     }
     if (g_modules[idx].load_count > 0U) {
         --g_modules[idx].load_count;
     }
+    /* Pinned/import-bound modules stay loaded: static compat code cannot
+     * be unmapped, so those references are never dropped. */
     win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
     return WIN32_TRUE;
 }
@@ -1132,10 +1224,14 @@ static uint64_t k32x_GetProcAddress(const uint64_t *args)
     }
 
     if (module == rt->peb->ImageBaseAddress) {
-        dll_name = NULL; /* Search all registered DLL export tables. */
-    } else {
+        /* No export table is modeled for the executable; do not
+         * substitute DLL exports for it. */
+        win32_set_last_error(rt, WIN32_ERROR_PROC_NOT_FOUND);
+        return 0ULL;
+    }
+    {
         const int idx = k32x_module_index_by_handle(module);
-        if (idx < 0) {
+        if (idx < 0 || !k32x_module_loaded(idx)) {
             win32_set_last_error(rt, WIN32_ERROR_INVALID_HANDLE);
             return 0ULL;
         }
@@ -1148,17 +1244,7 @@ static uint64_t k32x_GetProcAddress(const uint64_t *args)
         func_name = (const char *)(uintptr_t)proc_arg;
     }
 
-    if (dll_name != NULL) {
-        thunk = win32_resolve_import(rt, dll_name, func_name, ordinal, &resolve_error);
-    } else {
-        thunk = win32_resolve_import(rt, "kernel32.dll", func_name, ordinal, &resolve_error);
-        if (thunk == NULL) {
-            thunk = win32_resolve_import(rt, "user32.dll", func_name, ordinal, &resolve_error);
-        }
-        if (thunk == NULL) {
-            thunk = win32_resolve_import(rt, "gdi32.dll", func_name, ordinal, &resolve_error);
-        }
-    }
+    thunk = win32_resolve_import(rt, dll_name, func_name, ordinal, &resolve_error);
     if (thunk == NULL || resolve_error != 0) {
         win32_set_last_error(rt, WIN32_ERROR_PROC_NOT_FOUND);
         return 0ULL;
@@ -1284,7 +1370,11 @@ static uint64_t k32x_GetModuleHandleW(const uint64_t *args)
         return rt->peb->ImageBaseAddress;
     }
 
-    k32x_wide_to_ascii(name, ascii, sizeof(ascii));
+    const size_t name_len = k32x_wide_to_ascii(name, ascii, sizeof(ascii));
+    if (name[name_len] != 0U) {
+        win32_set_last_error(rt, WIN32_ERROR_MOD_NOT_FOUND);
+        return 0ULL;
+    }
     base = ascii;
     for (const char *p = ascii; *p != '\0'; ++p) {
         if (*p == '/' || *p == '\\') {
@@ -1296,7 +1386,7 @@ static uint64_t k32x_GetModuleHandleW(const uint64_t *args)
         return rt->peb->ImageBaseAddress;
     }
     idx = k32x_module_index_by_name(ascii);
-    if (idx >= 0) {
+    if (idx >= 0 && k32x_module_loaded(idx)) {
         win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
         return g_modules[idx].handle;
     }
@@ -1766,6 +1856,7 @@ void win32_kernel32_extra_reset(void)
     g_unhandled_filter = 0ULL;
     for (size_t i = 0U; i < K32X_MODULE_COUNT; ++i) {
         g_modules[i].load_count = 0U;
+        g_modules[i].import_ref = 0U;
     }
     k32x_build_environment();
 }

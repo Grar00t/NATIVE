@@ -129,9 +129,24 @@ static uint64_t k32_GetModuleHandleA(const uint64_t *args) {
     if (rt == NULL || rt->peb == NULL) {
         return 0ULL;
     }
-    if (name == NULL || w32_strieq(name, rt->module_name)) {
+    if (name == NULL) {
         win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
         return rt->peb->ImageBaseAddress;
+    }
+    const char *base = name;
+    for (const char *p = name; *p != '\0'; ++p) {
+        if (*p == '/' || *p == '\\') {
+            base = p + 1;
+        }
+    }
+    if (w32_strieq(base, rt->module_name)) {
+        win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+        return rt->peb->ImageBaseAddress;
+    }
+    const uint64_t module = win32_module_loaded_handle(name);
+    if (module != 0ULL) {
+        win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+        return module;
     }
     win32_set_last_error(rt, WIN32_ERROR_MOD_NOT_FOUND);
     return 0ULL;

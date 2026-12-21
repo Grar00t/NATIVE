@@ -371,7 +371,8 @@ int main(void)
     CHECK(fn_getproc(gp_api_args) != 0ULL, 83);
     gp_api_args[0] = 0x140000000ULL;
     gp_api_args[1] = (uint64_t)(uintptr_t)"TlsAlloc";
-    CHECK(fn_getproc(gp_api_args) != 0ULL, 84);
+    /* Exe exports are not DLL exports: no search-all substitution. */
+    CHECK(fn_getproc(gp_api_args) == 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_PROC_NOT_FOUND, 84);
     gp_api_args[0] = 0ULL;
     CHECK(fn_getproc(gp_api_args) == 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_INVALID_HANDLE, 85);
     gp_api_args[0] = 0xDEADBEEFULL;
@@ -385,11 +386,80 @@ int main(void)
     mod_args[0] = h_k32;
     CHECK(fn_free_lib(mod_args) == WIN32_TRUE, 89);
     mod_args[0] = 0x140000000ULL;
-    CHECK(fn_free_lib(mod_args) == WIN32_TRUE, 90);
+    CHECK(fn_free_lib(mod_args) == WIN32_FALSE && win32_get_last_error(&rt) == WIN32_ERROR_INVALID_HANDLE, 90);
     mod_args[0] = 0ULL;
     CHECK(fn_free_lib(mod_args) == WIN32_FALSE && win32_get_last_error(&rt) == WIN32_ERROR_INVALID_HANDLE, 91);
     mod_args[0] = 0xDEADBEEFULL;
     CHECK(fn_free_lib(mod_args) == WIN32_FALSE && win32_get_last_error(&rt) == WIN32_ERROR_INVALID_HANDLE, 92);
+
+    /* Module lifecycle: loaded state, paths, double-free. */
+    const win32_api_fn_t fn_gma = find_api(tbl, count, "GetModuleHandleA");
+    const win32_api_fn_t fn_gmw2 = find_api(tbl, count, "GetModuleHandleW");
+    const win32_api_fn_t fn_gmfa = find_api(tbl, count, "GetModuleFileNameA");
+    const win32_api_fn_t fn_gmfw = find_api(tbl, count, "GetModuleFileNameW");
+    CHECK(fn_gma != NULL && fn_gmw2 != NULL && fn_gmfa != NULL && fn_gmfw != NULL, 1300);
+    mod_args[0] = (uint64_t)(uintptr_t)"kernel32.dll";
+    CHECK(fn_gma(mod_args) == h_k32, 1301);
+    mod_args[0] = (uint64_t)(uintptr_t)"user32";
+    CHECK(fn_gma(mod_args) == h_user32, 1302);
+    mod_args[0] = (uint64_t)(uintptr_t)"gdi32.dll";
+    CHECK(fn_gma(mod_args) == 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_MOD_NOT_FOUND, 1303);
+    widen_ascii("gdi32.dll", w_name, 64U);
+    mod_args[0] = (uint64_t)(uintptr_t)w_name;
+    CHECK(fn_gmw2(mod_args) == 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_MOD_NOT_FOUND, 1304);
+    mod_args[0] = (uint64_t)(uintptr_t)"C:\\evil\\kernel32.dll";
+    CHECK(fn_gma(mod_args) == 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_MOD_NOT_FOUND, 1305);
+    mod_args[0] = (uint64_t)(uintptr_t)"extra.exe";
+    CHECK(fn_gma(mod_args) == 0x140000000ULL, 1306);
+    mod_args[0] = (uint64_t)(uintptr_t)"C:\\apps\\extra.exe";
+    CHECK(fn_gma(mod_args) == 0x140000000ULL, 1307);
+    mod_args[0] = 0ULL;
+    CHECK(fn_gma(mod_args) == 0x140000000ULL, 1308);
+    char mod_path[64];
+    uint64_t gmf_args[3] = { h_k32, (uint64_t)(uintptr_t)mod_path, (uint64_t)sizeof(mod_path) };
+    CHECK(fn_gmfa(gmf_args) == 32ULL, 1309);
+    CHECK(strcmp(mod_path, "C:\\Windows\\System32\\kernel32.dll") == 0, 1310);
+    uint16_t mod_path_w[64];
+    gmf_args[1] = (uint64_t)(uintptr_t)mod_path_w;
+    gmf_args[2] = 64ULL;
+    CHECK(fn_gmfw(gmf_args) == 32ULL &&
+          wide_equals_ascii(mod_path_w, "C:\\Windows\\System32\\kernel32.dll"), 1311);
+    gmf_args[0] = 0xDEADBEEFULL;
+    gmf_args[1] = (uint64_t)(uintptr_t)mod_path;
+    gmf_args[2] = (uint64_t)sizeof(mod_path);
+    CHECK(fn_gmfa(gmf_args) == 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_INVALID_HANDLE, 1312);
+    mod_args[0] = (uint64_t)(uintptr_t)"C:\\evil\\user32.dll";
+    CHECK(fn_load_a(mod_args) == 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_MOD_NOT_FOUND, 1313);
+    mod_args[0] = (uint64_t)(uintptr_t)"C:/Windows/System32/user32.dll";
+    CHECK(fn_load_a(mod_args) == h_user32, 1314);
+    mod_args[0] = (uint64_t)(uintptr_t)"msvcrt.dll";
+    const uint64_t h_msvcrt = fn_load_a(mod_args);
+    CHECK(h_msvcrt != 0ULL && h_msvcrt != h_k32 && h_msvcrt != h_user32, 1315);
+    gp_api_args[0] = h_msvcrt;
+    gp_api_args[1] = (uint64_t)(uintptr_t)"malloc";
+    CHECK(fn_getproc(gp_api_args) != 0ULL, 1316);
+    mod_args[0] = h_msvcrt;
+    CHECK(fn_free_lib(mod_args) == WIN32_TRUE, 1317);
+    CHECK(fn_free_lib(mod_args) == WIN32_FALSE &&
+          win32_get_last_error(&rt) == WIN32_ERROR_INVALID_HANDLE, 1318);
+    mod_args[0] = (uint64_t)(uintptr_t)"msvcrt.dll";
+    CHECK(fn_gma(mod_args) == 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_MOD_NOT_FOUND, 1319);
+    gp_api_args[0] = h_msvcrt;
+    gp_api_args[1] = (uint64_t)(uintptr_t)"malloc";
+    CHECK(fn_getproc(gp_api_args) == 0ULL &&
+          win32_get_last_error(&rt) == WIN32_ERROR_INVALID_HANDLE, 1320);
+    gmf_args[0] = h_msvcrt;
+    CHECK(fn_gmfa(gmf_args) == 0ULL &&
+          win32_get_last_error(&rt) == WIN32_ERROR_INVALID_HANDLE, 1321);
+    uint16_t long_name[160];
+    widen_ascii("kernel32.dll", long_name, 160U);
+    for (size_t i = 12U; i < 140U; ++i) {
+        long_name[i] = (uint16_t)'x';
+    }
+    long_name[140] = 0U;
+    mod_args[0] = (uint64_t)(uintptr_t)long_name;
+    CHECK(fn_load_w(mod_args) == 0ULL &&
+          win32_get_last_error(&rt) == WIN32_ERROR_MOD_NOT_FOUND, 1322);
 
     /* ---- Batch #1: environment & Unicode bootstrap ---- */
     const win32_api_fn_t fn_env_strings = find_api(tbl, count, "GetEnvironmentStringsW");

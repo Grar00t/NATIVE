@@ -430,13 +430,18 @@ void *win32_import_resolver(
             if (error != NULL) {
                 *error = 0;
             }
+            win32_module_note_import(dll_name);
             return data_ptr;
         }
     }
 
     const win32_export_entry_t *exp = win32_lookup_export(dll_name, func_name, ordinal);
     if (exp != NULL) {
-        return win32_bind_resolved_export(dll_name, func_name, ordinal, exp, error);
+        void *thunk = win32_bind_resolved_export(dll_name, func_name, ordinal, exp, error);
+        if (thunk != NULL) {
+            win32_module_note_import(dll_name);
+        }
+        return thunk;
     }
 
     if (rt->strict_imports) {
