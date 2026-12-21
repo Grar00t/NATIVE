@@ -6,6 +6,23 @@
 #include "third_party/olive.c"
 #include "theme.h"
 #include "layout.h"
+/* The screen size is the one the loader hands over (display_init), not the
+ * 1024x768 layout.h boots at. Every SCREEN_W, SCREEN_H and TASK_Y below, and
+ * in icon_grid.h, reads these variables. MIN is the smallest size the fixed
+ * window positions fit in; MAX bounds the framebuffer mapping. */
+#define MIN_SCREEN_W 1024U
+#define MIN_SCREEN_H 768U
+#define MAX_SCREEN_W 1920U
+#define MAX_SCREEN_H 1200U
+static int screen_w = 1024, screen_h = 768;
+#undef SCREEN_W
+#undef SCREEN_H
+#undef TASK_Y
+#undef TASK_ITEM_Y
+#define SCREEN_W screen_w
+#define SCREEN_H screen_h
+#define TASK_Y (SCREEN_H - TASKBAR_H)
+#define TASK_ITEM_Y (TASK_Y + TASK_ITEM_INSET)
 #include "icon_grid.h"
 #include "icons.h"
 #include "text.h"
@@ -169,10 +186,13 @@ static void display_init(void)
     const usize pages = (offset + bytes + HADEED_PAGE_SIZE - 1UL) / HADEED_PAGE_SIZE;
     u64 back_physical;
 
-    if (v->width != SCREEN_W || v->height != SCREEN_H ||
-        v->pitch < SCREEN_W * sizeof(u32) || (v->pitch & 3U) ||
+    if (v->width < MIN_SCREEN_W || v->width > MAX_SCREEN_W ||
+        v->height < MIN_SCREEN_H || v->height > MAX_SCREEN_H ||
+        v->pitch < v->width * sizeof(u32) || (v->pitch & 3U) ||
         !physical || (physical & 3UL) || bytes > 16UL * 1024UL * 1024UL ||
         physical + bytes > 0x100000000UL) fail("framebuffer_descriptor");
+    screen_w = (int)v->width;
+    screen_h = (int)v->height;
     if (map_span(physical - offset, FB_VIRTUAL, pages)) fail("framebuffer_map");
     framebuffer = (volatile u32 *)(usize)(FB_VIRTUAL + offset);
     framebuffer_stride = v->pitch / sizeof(u32);
@@ -1787,7 +1807,7 @@ static void text_centered(struct box b, int baseline, const char *utf8, u32 colo
 /* The wallpaper is a flat grid every GRID_PITCH pixels, so it has two kinds
  * of row: a grid line, and background crossed by the vertical lines. Both are
  * rasterized once per theme and copied into each frame. */
-static u32 wallpaper_line_row[SCREEN_W], wallpaper_plain_row[SCREEN_W];
+static u32 wallpaper_line_row[MAX_SCREEN_W], wallpaper_plain_row[MAX_SCREEN_W];
 static int wallpaper_theme = -1;
 
 static void draw_background(void)
@@ -2326,7 +2346,11 @@ void kmain(void)
     draw(&input);
     check_framebuffer();
     last_second = g_ticks / 50UL;
-    debug_text("HADEED_DESKTOP_READY 1024x768 olive.c\nUSABLE_PAGES ");
+    debug_text("HADEED_DESKTOP_READY ");
+    debug_number((u64)SCREEN_W);
+    debug_text("x");
+    debug_number((u64)SCREEN_H);
+    debug_text(" olive.c\nUSABLE_PAGES ");
     debug_number(usable_pages);
     debug_text("\nBACKBUFFER_BYTES "); debug_number(BACK_BYTES);
     debug_text("\n");

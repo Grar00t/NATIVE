@@ -4,7 +4,7 @@
  * the kernel the machine state desktop/stage1.asm gives it under a BIOS:
  *
  *   0x5000  E820 count and entry size; 24-byte entries from 0x5010
- *   0x6600  framebuffer: u32 physical, u16 pitch, width, height (1024x768x32)
+ *   0x6600  framebuffer: u32 physical, u16 pitch, width, height (width x height x 32; 1024x768 by default)
  *   0x6700  BOOT_INFO_UEFI (kernel/boot_info.h): the kernel then uses the
  *           machine's own disks instead of the QEMU test layout
  *   0x6800  a GDT with long mode code at 0x18 and data at 0x20
@@ -42,8 +42,15 @@
 #define PD_ADDRESS 0xB000ULL
 #define KERNEL_ADDRESS 0x100000ULL
 #define KERNEL_RESERVED_END 0x400000ULL
-#define SCREEN_W 1024U
-#define SCREEN_H 768U
+/* The size the desktop starts at: 1024x768 unless the boot menu picks
+ * another. The desktop (desktop/main.c MIN/MAX_SCREEN_*) accepts these
+ * bounds and no others; keep the two in step. */
+#define MODE_MIN_W 1024U
+#define MODE_MIN_H 768U
+#define MODE_MAX_W 1920U
+#define MODE_MAX_H 1200U
+static uint32_t mode_w = MODE_MIN_W;
+static uint32_t mode_h = MODE_MIN_H;
 #define FOUR_GIB 0x100000000ULL
 #define TWO_MIB 0x200000ULL
 #define PDE_LARGE_RW_PRESENT 0x83ULL
@@ -178,12 +185,25 @@ static void zero_bytes(uint8_t *dst, uint64_t n)
 
 /* --------------------------------------------------------- framebuffer */
 
-static int bgrx_mode(const efi_gop_mode_info *m)
+/* 32-bit BGRX pixels, the only layout the desktop draws. */
+static int bgrx_format(const efi_gop_mode_info *m)
 {
-    if (m->horizontal_resolution != SCREEN_W || m->vertical_resolution != SCREEN_H) return 0;
     if (m->pixel_format == EFI_PIXEL_BGRX_8BPC) return 1;
     return m->pixel_format == EFI_PIXEL_BIT_MASK && m->pixel_information.red_mask == 0x00FF0000U &&
            m->pixel_information.green_mask == 0x0000FF00U && m->pixel_information.blue_mask == 0x000000FFU;
+}
+
+/* A mode the desktop can run in: BGRX, within the size bounds. */
+static int usable_mode(const efi_gop_mode_info *m)
+{
+    return bgrx_format(m) && m->horizontal_resolution >= MODE_MIN_W && m->horizontal_resolution <= MODE_MAX_W &&
+           m->vertical_resolution >= MODE_MIN_H && m->vertical_resolution <= MODE_MAX_H;
+}
+
+/* The mode_w by mode_h mode. */
+static int bgrx_mode(const efi_gop_mode_info *m)
+{
+    return m->horizontal_resolution == mode_w && m->vertical_resolution == mode_h && bgrx_format(m);
 }
 
 static efi_status select_framebuffer(void)
@@ -203,7 +223,7 @@ static efi_status select_framebuffer(void)
         bs->free_pool(info);
     }
     if (chosen == gop->mode->max_mode) {
-        say("HADEED_UEFI_FAIL no 1024x768 32-bit BGRX graphics mode; modes offered:\n");
+        say("HADEED_UEFI_FAIL no 32-bit BGRX graphics mode of the chosen size; modes offered:\n");
         for (uint32_t i = 0; i < gop->mode->max_mode; ++i) {
             efi_gop_mode_info *info = NULL;
             uint64_t size = 0;
@@ -216,13 +236,13 @@ static efi_status select_framebuffer(void)
         return EFI_UNSUPPORTED;
     }
     if (gop->mode->mode != chosen && gop->set_mode(gop, chosen) != EFI_SUCCESS) {
-        say("HADEED_UEFI_FAIL cannot set the 1024x768 mode\n");
+        say("HADEED_UEFI_FAIL cannot set the chosen graphics mode\n");
         return EFI_UNSUPPORTED;
     }
     const uint64_t pitch = (uint64_t)gop->mode->info->pixels_per_scan_line * 4U;
     fb_base = gop->mode->frame_buffer_base;
-    if (!bgrx_mode(gop->mode->info) || pitch < SCREEN_W * 4U || pitch > 0xFFFFU || !fb_base ||
-        fb_base + pitch * SCREEN_H > FOUR_GIB) {
+    if (!bgrx_mode(gop->mode->info) || pitch < mode_w * 4U || pitch > 0xFFFFU || !fb_base ||
+        fb_base + pitch * mode_h > FOUR_GIB) {
         say("HADEED_UEFI_FAIL the framebuffer is not usable below 4 GiB\n");
         say_hex("  base ", fb_base);
         say_hex("  pitch ", pitch);
@@ -375,8 +395,8 @@ __attribute__((noreturn)) static void finish(void)
     uint8_t *video = (uint8_t *)(uintptr_t)VIDEO_HANDOFF;
     wr32(video, (uint32_t)fb_base);
     wr16(video + 4, (uint16_t)fb_pitch);
-    wr16(video + 6, SCREEN_W);
-    wr16(video + 8, SCREEN_H);
+    wr16(video + 6, mode_w);
+    wr16(video + 8, mode_h);
 
     wr64((uint8_t *)(uintptr_t)BOOT_INFO_ADDR, BOOT_INFO_UEFI);
 
@@ -582,7 +602,7 @@ static void show_diagnostics(void)
             if (gop->query_mode(gop, i, &isize, &info) != EFI_SUCCESS || !info) continue;
             n = put_str(line, n, "HADEED_UEFI_DIAG gop mode ");
             n = put_dec(line, n, i);
-            n = put_str(line, n, bgrx_mode(info) ? " * " : "   ");
+            n = put_str(line, n, usable_mode(info) ? " * " : "   ");
             n = put_dec(line, n, info->horizontal_resolution);
             n = put_str(line, n, "x");
             n = put_dec(line, n, info->vertical_resolution);
@@ -614,6 +634,75 @@ static void show_diagnostics(void)
     say("HADEED_UEFI_DIAG end\n");
 }
 
+/* Lists up to nine modes the desktop can run in, takes the number of one
+ * and switches to it. Any other key keeps the current mode. If the firmware
+ * refuses the new mode, 1024x768 is set again. The HADEED_TEST_MODE_W build
+ * picks the mode of that size without a key. Boot services must be live. */
+static void choose_resolution(void)
+{
+    static const efi_guid gop_guid = EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID;
+    efi_gop *gop = NULL;
+    uint32_t w[9], h[9];
+    unsigned count = 0, pick = 9;
+
+    if (bs->locate_protocol(&gop_guid, NULL, (void **)&gop) != EFI_SUCCESS || !gop) return;
+    for (uint32_t i = 0; i < gop->mode->max_mode && count < 9; ++i) {
+        efi_gop_mode_info *info = NULL;
+        uint64_t size = 0;
+        unsigned seen = 0;
+        if (gop->query_mode(gop, i, &size, &info) != EFI_SUCCESS || !info) continue;
+        if (usable_mode(info)) {
+            for (unsigned k = 0; k < count; ++k)
+                if (w[k] == info->horizontal_resolution && h[k] == info->vertical_resolution) seen = 1;
+            if (!seen) {
+                w[count] = info->horizontal_resolution;
+                h[count] = info->vertical_resolution;
+                ++count;
+            }
+        }
+        bs->free_pool(info);
+    }
+    if (!count) {
+        say("HADEED_UEFI_MENU no usable resolution\n");
+        return;
+    }
+    for (unsigned k = 0; k < count; ++k) {
+        char line[64];
+        size_t n = put_str(line, 0, "HADEED_UEFI_MENU resolution ");
+        n = put_dec(line, n, k + 1U);
+        n = put_str(line, n, " = ");
+        n = put_dec(line, n, w[k]);
+        n = put_str(line, n, "x");
+        n = put_dec(line, n, h[k]);
+        line[n++] = '\n';
+        line[n] = '\0';
+        say(line);
+    }
+#ifdef HADEED_TEST_MODE_W
+    for (unsigned k = 0; k < count; ++k)
+        if (w[k] == HADEED_TEST_MODE_W && h[k] == HADEED_TEST_MODE_H) pick = k;
+#else
+    say("Press 1-9 to choose a resolution, any other key keeps the current one\n");
+    {
+        unsigned key;
+        while (!(key = read_key())) bs->stall(MENU_POLL_MS * 1000ULL);
+        if (key >= '1' && key < '1' + count) pick = key - '1';
+    }
+#endif
+    if (pick >= count) {
+        say("HADEED_UEFI_MENU resolution unchanged\n");
+        return;
+    }
+    mode_w = w[pick];
+    mode_h = h[pick];
+    if (select_framebuffer() != EFI_SUCCESS) {
+        say("HADEED_UEFI_MENU resolution refused; back to 1024x768\n");
+        mode_w = MODE_MIN_W;
+        mode_h = MODE_MIN_H;
+        (void)select_framebuffer();
+    }
+}
+
 /* Waits briefly for a key. Enter or any other key boots now, D shows the
  * diagnostics and then waits for a key, Esc returns to the firmware. No key
  * boots after MENU_TIMEOUT_MS. 1 to boot, 0 to return to the firmware. The
@@ -625,9 +714,11 @@ static int boot_menu(void)
         say("HADEED_UEFI_MENU skipped; no console input\n");
         return 1;
     }
-    say("Hadeed boot menu: Enter = boot, D = diagnostics, Esc = firmware\n");
-#ifdef HADEED_TEST_DIAG
+    say("Hadeed boot menu: Enter = boot, D = diagnostics, R = resolution, Esc = firmware\n");
+#if defined(HADEED_TEST_DIAG)
     key = 'D';
+#elif defined(HADEED_TEST_MODE_W)
+    key = 'R';
 #else
     for (uint32_t waited = 0; waited < MENU_TIMEOUT_MS && !key; waited += MENU_POLL_MS) {
         key = read_key();
@@ -641,6 +732,11 @@ static int boot_menu(void)
     if (key == KEY_ESC) {
         say("HADEED_UEFI_MENU exit to firmware\n");
         return 0;
+    }
+    if (key == 'R') {
+        say("HADEED_UEFI_MENU resolution\n");
+        choose_resolution();
+        return 1;
     }
     if (key == 'D') {
         say("HADEED_UEFI_MENU diagnostics\n");
@@ -703,7 +799,16 @@ efi_status efi_main(efi_handle image, efi_system_table *system_table)
         return EFI_OUT_OF_RESOURCES;
     }
     if (build_loader_tables() != EFI_SUCCESS) return EFI_LOAD_ERROR;
-    say("HADEED_UEFI_READY 1024x768; leaving boot services\n");
+    {
+        char line[64];
+        size_t n = put_str(line, 0, "HADEED_UEFI_READY ");
+        n = put_dec(line, n, mode_w);
+        n = put_str(line, n, "x");
+        n = put_dec(line, n, mode_h);
+        n = put_str(line, n, "; leaving boot services\n");
+        line[n] = '\0';
+        say(line);
+    }
     stage_mark(0);
     bs->set_watchdog_timer(0, 0, 0, NULL);
 

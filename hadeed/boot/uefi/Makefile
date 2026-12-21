@@ -33,7 +33,7 @@ PART_FIRST   := 2048
 PART_SECTORS := 131072
 DISK_SECTORS := 135168
 
-.PHONY: all uefi-boot uefi-test uefi-test-stale-key uefi-test-small-map uefi-test-diag uefi-test-bad-kernel FORCE
+.PHONY: all uefi-boot uefi-test uefi-test-stale-key uefi-test-small-map uefi-test-diag uefi-test-bad-kernel uefi-test-mode-1280 FORCE
 all: $(EFI)
 
 $(KERNEL): FORCE
@@ -107,7 +107,10 @@ uefi-boot: $(DISK)
 #     key press is not exercised by this test.
 #   bad-kernel: the expected kernel hash is wrong, so the loader must refuse
 #     to jump to the kernel and halt on its error screen.
-VARIANTS := stale-key small-map diag bad-kernel
+#   mode-1280: a scripted menu choice of 1280x800, so the desktop must start
+#     at that size and report it. A real key press is not exercised.
+VARIANTS := stale-key small-map diag bad-kernel mode-1280
+$(BUILD)/loader-mode-1280.obj: VARIANT_DEFS := -DHADEED_TEST_MODE_W=1280U -DHADEED_TEST_MODE_H=800U
 $(BUILD)/loader-bad-kernel.obj: VARIANT_DEFS := -DHADEED_TEST_BAD_KERNEL
 $(BUILD)/loader-diag.obj: VARIANT_DEFS := -DHADEED_TEST_DIAG
 $(BUILD)/loader-stale-key.obj: VARIANT_DEFS := -DHADEED_TEST_STALE_KEY
@@ -179,6 +182,14 @@ uefi-test-bad-kernel: $(BUILD)/uefi-disk-bad-kernel.img
 	    { echo "uefi-test-bad-kernel: failed; log $$log" >&2; exit 1; }; \
 	echo "uefi-test-bad-kernel: passed"
 
+uefi-test-mode-1280: $(BUILD)/uefi-disk-mode-1280.img
+	@set -eu; $(call ovmf_run,mode-1280,HADEED_DESKTOP_READY|^DESKTOP_FAIL|^EXC$$|^HADEED_UEFI_FAIL); \
+	grep -aq '^HADEED_UEFI_READY 1280x800;' $$log && \
+	    grep -aqx 'HADEED_UEFI_HANDOFF' $$log && grep -aq '^HADEED_DESKTOP_READY 1280x800 ' $$log && \
+	    ! grep -aq '^HADEED_UEFI_FAIL' $$log && ! grep -aq '^DESKTOP_FAIL' $$log && ! grep -aqx 'EXC' $$log || \
+	    { echo "uefi-test-mode-1280: failed; log $$log" >&2; exit 1; }; \
+	echo "uefi-test-mode-1280: passed"
+
 # One after the other, even under make -j: all build the same kernel and
 # each boots a QEMU.
 uefi-test:
@@ -186,5 +197,6 @@ uefi-test:
 	$(MAKE) -f boot/uefi/Makefile uefi-test-small-map
 	$(MAKE) -f boot/uefi/Makefile uefi-test-diag
 	$(MAKE) -f boot/uefi/Makefile uefi-test-bad-kernel
+	$(MAKE) -f boot/uefi/Makefile uefi-test-mode-1280
 
 FORCE:
