@@ -20,6 +20,12 @@
 #define IMAGE_DIRECTORY_ENTRY_BASERELOC  5U
 #define IMAGE_DIRECTORY_ENTRY_TLS        9U
 #define IMAGE_FILE_RELOCS_STRIPPED    ((uint16_t)0x0001U)
+
+/* PE/COFF section memory characteristics. */
+#define IMAGE_SCN_MEM_EXECUTE 0x20000000U
+#define IMAGE_SCN_MEM_READ    0x40000000U
+#define IMAGE_SCN_MEM_WRITE   0x80000000U
+
 #define IMAGE_FILE_DLL                 ((uint16_t)0x2000U)
 
 #define IMAGE_REL_BASED_ABSOLUTE       ((uint16_t)0x0U)

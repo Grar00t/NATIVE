@@ -380,6 +380,38 @@ static bool user_range_ok(const user_process_t *p,
 static bool user_range_writable(const user_process_t *p,
                                 uint64_t addr, uint64_t len);
 
+
+static int user_page_security_test(user_process_t *p, uint32_t len)
+{
+    /* Reject RWX and unmapped page protection requests. */
+    if (user_protect_page(p, USER_CODE, 1, 1) == 0 ||
+        user_protect_page(p, USER_BASE, 0, 1) == 0) {
+        return -1;
+    }
+
+
+    /* Validate every mapped code page and reject invalid user ranges. */
+    for (uint32_t at = 0; at < len; at += PAGE_BYTES) {
+        const uint64_t va = USER_CODE + at;
+        if (!user_range_ok(p, va, 1U) ||
+            user_range_writable(p, va, 1U)) {
+            free_process_pages(p);
+            return -1;
+        }
+    }
+
+    if (user_range_ok(p, 0ULL, 1U) ||
+        user_range_ok(p, UINT64_MAX, 2U) ||
+        user_range_ok(p, USER_BASE + USER_SPAN - 1U, 2U) ||
+        user_range_ok(p, USER_DATA + PAGE_BYTES - 1U, 2U) ||
+        user_range_writable(p, USER_CODE, 1U)) {
+        return -1;
+    }
+
+
+    return 0;
+}
+
 int user_spawn(user_process_t *p, const uint8_t *image, uint32_t len, uint32_t pid)
 {
     if (!ready || !p || !image || len == 0 || len > USER_CODE_PAGES * PAGE_BYTES) return -1;
@@ -437,29 +469,7 @@ int user_spawn(user_process_t *p, const uint8_t *image, uint32_t len, uint32_t p
         return -1;
     }
 
-    /* Reject RWX and unmapped page protection requests. */
-    if (user_protect_page(p, USER_CODE, 1, 1) == 0 ||
-        user_protect_page(p, USER_BASE, 0, 1) == 0) {
-        free_process_pages(p);
-        return -1;
-    }
-
-
-    /* Validate every mapped code page and reject invalid user ranges. */
-    for (uint32_t at = 0; at < len; at += PAGE_BYTES) {
-        const uint64_t va = USER_CODE + at;
-        if (!user_range_ok(p, va, 1U) ||
-            user_range_writable(p, va, 1U)) {
-            free_process_pages(p);
-            return -1;
-        }
-    }
-
-    if (user_range_ok(p, 0ULL, 1U) ||
-        user_range_ok(p, UINT64_MAX, 2U) ||
-        user_range_ok(p, USER_BASE + USER_SPAN - 1U, 2U) ||
-        user_range_ok(p, USER_DATA + PAGE_BYTES - 1U, 2U) ||
-        user_range_writable(p, USER_CODE, 1U)) {
+    if (user_page_security_test(p, len) != 0) {
         free_process_pages(p);
         return -1;
     }
