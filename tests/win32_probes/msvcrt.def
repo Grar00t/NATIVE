@@ -1,0 +1,19 @@
+LIBRARY msvcrt.dll
+EXPORTS
+    __getmainargs
+    __iob_func
+    atoi
+    exit
+    fgets
+    fprintf
+    fputc
+    fputs
+    free
+    fwrite
+    malloc
+    printf
+    puts
+    scanf
+    snprintf
+    sscanf
+    vfprintf

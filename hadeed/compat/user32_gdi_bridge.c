@@ -21,6 +21,7 @@ typedef struct {
     int      y;
     int      w;
     int      h;
+    uint32_t z;          /* stacking order: higher is nearer the user */
     uint8_t  used;
     uint8_t  visible;
     uint8_t  dirty;
@@ -71,6 +72,15 @@ static uint32_t       g_msg_head = 0U;
 static uint32_t       g_msg_tail = 0U;
 static int            g_quit_posted = 0;
 static int32_t        g_quit_code = 0;
+static uint32_t       g_z_next = 0U;
+static win32_hwnd_t   g_focus = 0ULL;    /* keyboard input goes here */
+static win32_hwnd_t   g_capture = 0ULL;  /* window that saw the button go down */
+static uint32_t       g_key_state = 0U;  /* U32_KS_* bits */
+
+#define U32_KS_SHIFT 0x1U
+#define U32_KS_CAPS  0x2U
+#define U32_KS_CTRL  0x4U
+#define U32_HWND_BASE 0x2000U
 
 static gdi_obj_t      g_gdi_objs[GDI_MAX_OBJECTS];
 static gdi_dc_t       g_dcs[GDI_MAX_DCS];
@@ -217,6 +227,10 @@ void win32_user32_gdi_reset(win32_runtime_t *rt) {
     g_msg_tail = 0U;
     g_quit_posted = 0;
     g_quit_code = 0;
+    g_z_next = 0U;
+    g_focus = 0ULL;
+    g_capture = 0ULL;
+    g_key_state = 0U;
     memset(g_gdi_objs, 0, sizeof(g_gdi_objs));
     memset(g_dcs, 0, sizeof(g_dcs));
     for (uint32_t i = 0U; i < GDI_MAX_OBJECTS; ++i) {
@@ -229,17 +243,14 @@ void win32_user32_gdi_reset(win32_runtime_t *rt) {
 
 /* --- user32.dll --- */
 
-static uint64_t u32_RegisterClassA(const uint64_t *args) {
+static uint64_t u32_register_class(uint64_t wndproc, uint64_t hbr_bg, const char *name) {
     win32_runtime_t *rt = win32_runtime_active();
-    const WIN32_WNDCLASSA *wc = (const WIN32_WNDCLASSA *)(uintptr_t)args[0];
-
-    if (wc == NULL || wc->lpfnWndProc == 0ULL || wc->lpszClassName == NULL ||
-        wc->lpszClassName[0] == '\0') {
+    if (wndproc == 0ULL || name == NULL || name[0] == '\0') {
         win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
         return 0ULL;
     }
     for (uint32_t i = 0U; i < U32_MAX_CLASSES; ++i) {
-        if (g_classes[i].used && w32_strieq(g_classes[i].name, wc->lpszClassName)) {
+        if (g_classes[i].used && w32_strieq(g_classes[i].name, name)) {
             win32_set_last_error(rt, WIN32_ERROR_CLASS_EXISTS);
             return 0ULL;
         }
@@ -247,15 +258,41 @@ static uint64_t u32_RegisterClassA(const uint64_t *args) {
     for (uint32_t i = 0U; i < U32_MAX_CLASSES; ++i) {
         if (!g_classes[i].used) {
             g_classes[i].used = 1U;
-            w32_strlcpy(g_classes[i].name, wc->lpszClassName, sizeof(g_classes[i].name));
-            g_classes[i].wndproc = wc->lpfnWndProc;
-            g_classes[i].hbr_bg = wc->hbrBackground;
+            w32_strlcpy(g_classes[i].name, name, sizeof(g_classes[i].name));
+            g_classes[i].wndproc = wndproc;
+            g_classes[i].hbr_bg = hbr_bg;
             win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
             return (uint64_t)(i + 1U);
         }
     }
     win32_set_last_error(rt, WIN32_ERROR_NOT_ENOUGH_MEMORY);
     return 0ULL;
+}
+
+static uint64_t u32_RegisterClassA(const uint64_t *args) {
+    const WIN32_WNDCLASSA *wc = (const WIN32_WNDCLASSA *)(uintptr_t)args[0];
+    if (wc == NULL) {
+        win32_set_last_error(win32_runtime_active(), WIN32_ERROR_INVALID_PARAMETER);
+        return 0ULL;
+    }
+    return u32_register_class(wc->lpfnWndProc, wc->hbrBackground, wc->lpszClassName);
+}
+
+/* RegisterClassExA: the same class as RegisterClassA. cbSize must be the
+ * x64 size of WNDCLASSEXA, as Windows requires. The small icon is not kept:
+ * no caption is drawn that would show it. */
+static uint64_t u32_RegisterClassExA(const uint64_t *args) {
+    const WIN32_WNDCLASSEXA *wc = (const WIN32_WNDCLASSEXA *)(uintptr_t)args[0];
+    if (wc == NULL || wc->cbSize != (uint32_t)sizeof(WIN32_WNDCLASSEXA)) {
+        win32_set_last_error(win32_runtime_active(), WIN32_ERROR_INVALID_PARAMETER);
+        return 0ULL;
+    }
+    return u32_register_class(wc->lpfnWndProc, wc->hbrBackground, wc->lpszClassName);
+}
+
+static void u32_raise(uint32_t idx) {
+    g_windows[idx].z = ++g_z_next;
+    g_focus = (uint64_t)(U32_HWND_BASE + idx);
 }
 
 static uint64_t u32_CreateWindowExA(const uint64_t *args) {
@@ -306,6 +343,10 @@ static uint64_t u32_CreateWindowExA(const uint64_t *args) {
             g_windows[i].visible = ((style & WIN32_WS_VISIBLE) != 0U) ? 1U : 0U;
             g_windows[i].dirty = g_windows[i].visible;
             g_windows[i].destroyed = 0U;
+            g_windows[i].z = ++g_z_next;
+            if (g_windows[i].visible) {
+                g_focus = (uint64_t)(U32_HWND_BASE + i);
+            }
             win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
             return (uint64_t)(0x2000U + i);
         }
@@ -326,6 +367,9 @@ static uint64_t u32_ShowWindow(const uint64_t *args) {
     w->visible = (cmd != WIN32_SW_HIDE) ? 1U : 0U;
     if (w->visible) {
         w->dirty = 1U;
+        u32_raise((uint32_t)(args[0] - U32_HWND_BASE));
+    } else if (g_focus == args[0]) {
+        g_focus = 0ULL;
     }
     return prev;
 }
@@ -387,6 +431,20 @@ static uint64_t u32_LoadCursor(const uint64_t *args) {
     return U32_CURSOR_HANDLE_BASE + args[1];
 }
 
+/* LoadIconA/W: the stock icons (IDI_APPLICATION to IDI_SHIELD) as stable
+ * handles; icon resources inside a module are not supported. */
+#define U32_ICON_HANDLE_BASE 0x00080000ULL
+
+static uint64_t u32_LoadIcon(const uint64_t *args) {
+    win32_runtime_t *rt = win32_runtime_active();
+    if (args[0] != 0ULL || args[1] < 32512ULL || args[1] > 32518ULL) {
+        win32_set_last_error(rt, WIN32_ERROR_NOT_SUPPORTED);
+        return 0ULL;
+    }
+    win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+    return U32_ICON_HANDLE_BASE + args[1];
+}
+
 static uint64_t u32_DefWindowProcA(const uint64_t *args) {
     const win32_hwnd_t hwnd = args[0];
     const uint32_t msg = (uint32_t)args[1];
@@ -401,24 +459,85 @@ static uint64_t u32_DefWindowProcA(const uint64_t *args) {
     return 0ULL;
 }
 
+/* The topmost visible window containing screen point (x, y), or -1. */
+static int u32_window_at(int x, int y) {
+    int best = -1;
+    for (uint32_t i = 0U; i < U32_MAX_WINDOWS; ++i) {
+        const u32_window_t *w = &g_windows[i];
+        if (!w->used || !w->visible || w->destroyed) {
+            continue;
+        }
+        if (x >= w->x && y >= w->y && x < w->x + w->w && y < w->y + w->h &&
+            (best < 0 || w->z > g_windows[best].z)) {
+            best = (int)i;
+        }
+    }
+    return best;
+}
+
+static int64_t u32_pack_point(int x, int y) {
+    return (int64_t)(((uint32_t)(uint16_t)(int16_t)y << 16) | (uint32_t)(uint16_t)(int16_t)x);
+}
+
+/* Routes one platform event. Mouse events go to the window under the point,
+ * or to the window holding the capture while a button is down, with lParam
+ * rewritten to client coordinates; a button press raises and focuses its
+ * window. Keyboard events go to the focus window, and the shift, control
+ * and caps lock state is tracked for TranslateMessage. */
+static int u32_route_event(uint32_t msg, uint64_t wp, int64_t lp) {
+    if (msg >= WIN32_WM_MOUSEFIRST && msg <= WIN32_WM_MOUSELAST) {
+        const int sx = (int)(int16_t)(uint16_t)((uint64_t)lp & 0xFFFFU);
+        const int sy = (int)(int16_t)(uint16_t)(((uint64_t)lp >> 16) & 0xFFFFU);
+        int idx = -1;
+        if (g_capture != 0ULL && resolve_hwnd(g_capture) != NULL) {
+            idx = (int)(g_capture - U32_HWND_BASE);
+        } else {
+            g_capture = 0ULL;
+            idx = u32_window_at(sx, sy);
+        }
+        if (idx < 0) {
+            return 1; /* over the desktop: no window takes it */
+        }
+        const win32_hwnd_t hwnd = (uint64_t)(U32_HWND_BASE + (uint32_t)idx);
+        if (msg == WIN32_WM_LBUTTONDOWN || msg == WIN32_WM_RBUTTONDOWN) {
+            u32_raise((uint32_t)idx);
+            g_capture = hwnd;
+        } else if ((msg == WIN32_WM_LBUTTONUP || msg == WIN32_WM_RBUTTONUP) && g_capture == hwnd) {
+            g_capture = 0ULL;
+        }
+        return queue_push_msg(hwnd, msg,  wp,
+                              u32_pack_point(sx - g_windows[idx].x, sy - g_windows[idx].y));
+    }
+    if (msg >= WIN32_WM_KEYFIRST && msg <= WIN32_WM_KEYLAST) {
+        const int down = (msg == WIN32_WM_KEYDOWN || msg == WIN32_WM_SYSKEYDOWN);
+        if (wp == 0x10ULL) {        /* VK_SHIFT */
+            g_key_state = down ? (g_key_state | U32_KS_SHIFT) : (g_key_state & ~U32_KS_SHIFT);
+        } else if (wp == 0x11ULL) { /* VK_CONTROL */
+            g_key_state = down ? (g_key_state | U32_KS_CTRL) : (g_key_state & ~U32_KS_CTRL);
+        } else if (wp == 0x14ULL && down) { /* VK_CAPITAL toggles */
+            g_key_state ^= U32_KS_CAPS;
+        }
+        if (resolve_hwnd(g_focus) == NULL) {
+            g_focus = 0ULL;
+            return 1;
+        }
+        return queue_push_msg(g_focus, msg, wp, lp);
+    }
+    return queue_push_msg(resolve_hwnd(g_focus) != NULL ? g_focus : 0ULL, msg, wp, lp);
+}
+
 static void drain_platform_input(const win32_runtime_t *rt) {
     if (rt == NULL || rt->hooks == NULL || rt->hooks->poll_input == NULL) {
         return;
     }
-    win32_hwnd_t focus = 0ULL;
-    for (uint32_t i = 0U; i < U32_MAX_WINDOWS; ++i) {
-        if (g_windows[i].used && g_windows[i].visible && !g_windows[i].destroyed) {
-            focus = (uint64_t)(0x2000U + i);
-            break;
-        }
-    }
     uint32_t msg = 0U;
     uint64_t wp = 0ULL;
     int64_t lp = 0LL;
-    while (rt->hooks->poll_input(rt->hooks->ctx, &msg, &wp, &lp)) {
-        if (!queue_push_msg(focus, msg, wp, lp)) {
-            break;
-        }
+    /* Stop while the queue cannot take another event, so none is dropped:
+     * the platform keeps it until the guest has drained the queue. */
+    while (((g_msg_tail + 1U) % U32_MAX_MSGS) != g_msg_head &&
+           rt->hooks->poll_input(rt->hooks->ctx, &msg, &wp, &lp)) {
+        (void)u32_route_event(msg, wp, lp);
     }
 }
 
@@ -434,6 +553,23 @@ static int msg_matches(const WIN32_MSG *m, win32_hwnd_t filter_hwnd,
     return 1;
 }
 
+/* Removes queue entry at ring position pos, keeping the others in order. */
+static void queue_remove_at(uint32_t pos) {
+    uint32_t cur = pos;
+    for (;;) {
+        const uint32_t next = (cur + 1U) % U32_MAX_MSGS;
+        if (next == g_msg_tail) {
+            break;
+        }
+        g_msg_q[cur] = g_msg_q[next];
+        cur = next;
+    }
+    g_msg_tail = cur;
+}
+
+/* PeekMessageA never blocks. Posted and input messages come first, oldest
+ * first, skipping those the filter rejects; then WM_PAINT for a dirty
+ * window; then WM_QUIT, as on Windows. */
 static uint64_t u32_PeekMessageA(const uint64_t *args) {
     win32_runtime_t *rt = win32_runtime_active();
     WIN32_MSG *out_msg = (WIN32_MSG *)(uintptr_t)args[0];
@@ -449,12 +585,11 @@ static uint64_t u32_PeekMessageA(const uint64_t *args) {
 
     drain_platform_input(rt);
 
-    if (g_msg_head != g_msg_tail) {
-        const uint32_t idx = g_msg_head;
-        if (msg_matches(&g_msg_q[idx].msg, hwnd, min_m, max_m)) {
-            *out_msg = g_msg_q[idx].msg;
+    for (uint32_t pos = g_msg_head; pos != g_msg_tail; pos = (pos + 1U) % U32_MAX_MSGS) {
+        if (msg_matches(&g_msg_q[pos].msg, hwnd, min_m, max_m)) {
+            *out_msg = g_msg_q[pos].msg;
             if ((remove_flag & 1U) != 0U) {
-                g_msg_head = (g_msg_head + 1U) % U32_MAX_MSGS;
+                queue_remove_at(pos);
             }
             return WIN32_TRUE;
         }
@@ -463,7 +598,7 @@ static uint64_t u32_PeekMessageA(const uint64_t *args) {
     for (uint32_t i = 0U; i < U32_MAX_WINDOWS; ++i) {
         if (g_windows[i].used && g_windows[i].visible && !g_windows[i].destroyed &&
             g_windows[i].dirty) {
-            const win32_hwnd_t wh = (uint64_t)(0x2000U + i);
+            const win32_hwnd_t wh = (uint64_t)(U32_HWND_BASE + i);
             WIN32_MSG m;
             memset(&m, 0, sizeof(m));
             m.hwnd = wh;
@@ -495,6 +630,9 @@ static uint64_t u32_PeekMessageA(const uint64_t *args) {
     return WIN32_FALSE;
 }
 
+/* GetMessageA waits through the platform's wait_input hook. A platform with
+ * nothing to wait on, or one that reports no event can come, ends the loop
+ * with WM_QUIT (exit code 0) instead of spinning forever. */
 static uint64_t u32_GetMessageA(const uint64_t *args) {
     win32_runtime_t *rt = win32_runtime_active();
     WIN32_MSG *out_msg = (WIN32_MSG *)(uintptr_t)args[0];
@@ -503,20 +641,71 @@ static uint64_t u32_GetMessageA(const uint64_t *args) {
         return (uint64_t)(int64_t)-1;
     }
     const uint64_t peek_args[5] = { args[0], args[1], args[2], args[3], 1ULL };
-    if (!u32_PeekMessageA(peek_args)) {
-        return 0ULL;
+    while (!u32_PeekMessageA(peek_args)) {
+        if (rt == NULL || rt->hooks == NULL || rt->hooks->wait_input == NULL ||
+            !rt->hooks->wait_input(rt->hooks->ctx)) {
+            memset(out_msg, 0, sizeof(*out_msg));
+            out_msg->message = WIN32_WM_QUIT;
+            return 0ULL;
+        }
     }
     return (out_msg->message == WIN32_WM_QUIT) ? 0ULL : 1ULL;
 }
 
+/* The character a virtual key types on a US layout, or 0 for none. */
+static uint32_t u32_vk_to_char(uint64_t vk, uint32_t ks) {
+    static const char shifted_digits[] = ")!@#$%^&*(";
+    const int shift = (ks & U32_KS_SHIFT) != 0U;
+    if (vk >= 0x41ULL && vk <= 0x5AULL) {         /* 'A'..'Z' */
+        if ((ks & U32_KS_CTRL) != 0U) {
+            return (uint32_t)(vk - 0x40ULL);      /* control characters */
+        }
+        const int upper = shift ^ ((ks & U32_KS_CAPS) != 0U);
+        return (uint32_t)(upper ? vk : vk + 0x20ULL);
+    }
+    if (vk >= 0x30ULL && vk <= 0x39ULL) {
+        return shift ? (uint32_t)(uint8_t)shifted_digits[vk - 0x30ULL] : (uint32_t)vk;
+    }
+    if (vk >= 0x60ULL && vk <= 0x69ULL) {         /* numpad digits */
+        return (uint32_t)(vk - 0x60ULL + '0');
+    }
+    switch (vk) {
+        case 0x08: return 0x08U;                   /* VK_BACK */
+        case 0x09: return 0x09U;                   /* VK_TAB */
+        case 0x0D: return 0x0DU;                   /* VK_RETURN */
+        case 0x1B: return 0x1BU;                   /* VK_ESCAPE */
+        case 0x20: return 0x20U;                   /* VK_SPACE */
+        case 0x6A: return '*';
+        case 0x6B: return '+';
+        case 0x6D: return '-';
+        case 0x6E: return '.';
+        case 0x6F: return '/';
+        case 0xBA: return shift ? ':' : ';';
+        case 0xBB: return shift ? '+' : '=';
+        case 0xBC: return shift ? '<' : ',';
+        case 0xBD: return shift ? '_' : '-';
+        case 0xBE: return shift ? '>' : '.';
+        case 0xBF: return shift ? '?' : '/';
+        case 0xC0: return shift ? '~' : '`';
+        case 0xDB: return shift ? '{' : '[';
+        case 0xDC: return shift ? '|' : '\\';
+        case 0xDD: return shift ? '}' : ']';
+        case 0xDE: return shift ? '"' : '\'';
+        default:   return 0U;
+    }
+}
+
 static uint64_t u32_TranslateMessage(const uint64_t *args) {
     const WIN32_MSG *m = (const WIN32_MSG *)(uintptr_t)args[0];
-    if (m != NULL && m->message == WIN32_WM_KEYDOWN &&
-        m->wParam >= 0x20ULL && m->wParam <= 0x7EULL) {
-        (void)queue_push_msg(m->hwnd, WIN32_WM_CHAR, m->wParam, m->lParam);
-        return WIN32_TRUE;
+    if (m == NULL || m->message != WIN32_WM_KEYDOWN) {
+        return WIN32_FALSE;
     }
-    return WIN32_FALSE;
+    const uint32_t ch = u32_vk_to_char(m->wParam, g_key_state);
+    if (ch == 0U) {
+        return WIN32_FALSE;
+    }
+    (void)queue_push_msg(m->hwnd, WIN32_WM_CHAR, (uint64_t)ch, m->lParam);
+    return WIN32_TRUE;
 }
 
 static uint64_t u32_DispatchMessageA(const uint64_t *args) {
@@ -955,6 +1144,7 @@ static uint64_t gdi_TextOutA(const uint64_t *args) {
 
 static const win32_export_entry_t g_user32_exports[] = {
     { "user32.dll", "RegisterClassA",   0U,  1U, u32_RegisterClassA },
+    { "user32.dll", "RegisterClassExA", 0U,  1U, u32_RegisterClassExA },
     { "user32.dll", "CreateWindowExA",  0U, 12U, u32_CreateWindowExA },
     { "user32.dll", "ShowWindow",       0U,  2U, u32_ShowWindow },
     { "user32.dll", "UpdateWindow",     0U,  1U, u32_UpdateWindow },
@@ -972,7 +1162,9 @@ static const win32_export_entry_t g_user32_exports[] = {
     { "user32.dll", "ReleaseDC",        0U,  2U, u32_ReleaseDC },
     { "user32.dll", "FillRect",         0U,  3U, u32_FillRect },
     { "user32.dll", "LoadCursorA",      0U,  2U, u32_LoadCursor },
-    { "user32.dll", "LoadCursorW",      0U,  2U, u32_LoadCursor }
+    { "user32.dll", "LoadCursorW",      0U,  2U, u32_LoadCursor },
+    { "user32.dll", "LoadIconA",        0U,  2U, u32_LoadIcon },
+    { "user32.dll", "LoadIconW",        0U,  2U, u32_LoadIcon }
 };
 
 static const win32_export_entry_t g_gdi32_exports[] = {

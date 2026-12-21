@@ -71,6 +71,13 @@ typedef struct {
      * be enforced: VirtualProtect fails instead of reporting success. */
     uint32_t (*protect_memory)(void *ctx, uint64_t addr, uint64_t size,
                                uint32_t protect);
+    /* GetMessage with an empty queue: block until poll_input may have an
+     * event, then return nonzero; return 0 when no event can ever come.
+     * NULL means no event source can be waited on, so GetMessage ends the
+     * loop with WM_QUIT instead of spinning. Mouse messages from poll_input
+     * carry screen coordinates in lParam (x low 16 bits, y high 16 bits,
+     * both signed); user32 routes them to the window under the point. */
+    int (*wait_input)(void *ctx);
 } win32_platform_hooks_t;
 
 #ifndef PE_FREESTANDING

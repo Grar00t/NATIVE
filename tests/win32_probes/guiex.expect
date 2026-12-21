@@ -1,0 +1,7 @@
+IMPORT_SUMMARY total=15 resolved_func=15 resolved_data=0 missing=0 delay_total=0 delay_missing=0
+STDOUT_BEGIN bytes=0 oom=0
+STDOUT_END
+STDERR_BEGIN bytes=0 oom=0
+STDERR_END
+RESULT status=exited exit_code=41 fb_fill=0 fb_blit=0 fb_text=1
+BLOCKER none

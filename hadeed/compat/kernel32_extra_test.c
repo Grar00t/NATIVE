@@ -162,6 +162,54 @@ static uint64_t test_tick_ms(void *ctx) { (void)ctx; return g_fake_tick_ms++; }
 static uint64_t test_unix_ms(void *ctx) { (void)ctx; return 1700000000000ULL; }
 static void test_sleep_ms(void *ctx, uint32_t ms) { (void)ctx; g_fake_tick_ms += ms; }
 
+/* Scripted platform input for the user32 queue tests. */
+typedef struct { uint32_t msg; uint64_t wp; int64_t lp; } test_event_t;
+static test_event_t g_test_events[16];
+static size_t g_test_events_n;
+static size_t g_test_events_pos;
+static int g_test_wait_event;
+
+static void test_push_event(uint32_t msg, uint64_t wp, int64_t lp)
+{
+    if (g_test_events_n < sizeof(g_test_events) / sizeof(g_test_events[0])) {
+        g_test_events[g_test_events_n].msg = msg;
+        g_test_events[g_test_events_n].wp = wp;
+        g_test_events[g_test_events_n].lp = lp;
+        ++g_test_events_n;
+    }
+}
+
+static int64_t test_point(int x, int y)
+{
+    return (int64_t)(((uint32_t)(uint16_t)(int16_t)y << 16) | (uint32_t)(uint16_t)(int16_t)x);
+}
+
+static int test_poll_input(void *ctx, uint32_t *out_msg, uint64_t *out_wp, int64_t *out_lp)
+{
+    (void)ctx;
+    if (g_test_events_pos >= g_test_events_n) {
+        return 0;
+    }
+    *out_msg = g_test_events[g_test_events_pos].msg;
+    *out_wp = g_test_events[g_test_events_pos].wp;
+    *out_lp = g_test_events[g_test_events_pos].lp;
+    ++g_test_events_pos;
+    return 1;
+}
+
+/* Delivers one key press ('X') the first time it is asked to wait, then
+ * reports that no more input can come. */
+static int test_wait_input(void *ctx)
+{
+    (void)ctx;
+    if (!g_test_wait_event) {
+        return 0;
+    }
+    g_test_wait_event = 0;
+    test_push_event(WIN32_WM_KEYDOWN, 0x58ULL, 0LL);
+    return 1;
+}
+
 static win32_platform_hooks_t g_test_hooks = {
     .console_write = test_console_write,
     .console_read = test_console_read,
@@ -2548,6 +2596,288 @@ int main(void)
         /* _acmdln is the command line the guest was started with. */
         char **acmdln = (char **)win32_msvcrt_lookup_data("msvcrt.dll", "_acmdln");
         CHECK(acmdln != NULL && *acmdln != NULL && strcmp(*acmdln, "extra.exe arg") == 0, 2137);
+    }
+
+    /* scanf family: string, stream and va_list sources over one engine. */
+    {
+        size_t scount = 0U;
+        const win32_export_entry_t *stbl = win32_msvcrt_exports(&scount);
+        const win32_api_fn_t fn_sscanf = find_api(stbl, scount, "sscanf");
+        const win32_api_fn_t fn_scanf = find_api(stbl, scount, "scanf");
+        const win32_api_fn_t fn_fscanf = find_api(stbl, scount, "fscanf");
+        const win32_api_fn_t fn_vsscanf = find_api(stbl, scount, "vsscanf");
+        const win32_api_fn_t fn_iob2 = find_api(stbl, scount, "__iob_func");
+        CHECK(fn_sscanf != NULL && fn_scanf != NULL && fn_fscanf != NULL && fn_vsscanf != NULL &&
+              fn_iob2 != NULL, 2140);
+
+        int32_t i1 = 0, i2 = 0, n = -1;
+        uint32_t ux = 0U;
+        char word[16];
+        uint64_t a[12];
+        memset(a, 0, sizeof(a));
+        memset(word, 0, sizeof(word));
+        a[0] = (uint64_t)(uintptr_t)"  -42 0x1F hello rest";
+        a[1] = (uint64_t)(uintptr_t)"%d %x %5s%n";
+        a[2] = (uint64_t)(uintptr_t)&i1;
+        a[3] = (uint64_t)(uintptr_t)&ux;
+        a[4] = (uint64_t)(uintptr_t)word;
+        a[5] = (uint64_t)(uintptr_t)&n;
+        CHECK((int64_t)fn_sscanf(a) == 3 && i1 == -42 && ux == 0x1FU &&
+              strcmp(word, "hello") == 0 && n == 16, 2141);
+
+        /* %i picks the base from the prefix; '*' skips without assigning. */
+        a[0] = (uint64_t)(uintptr_t)"010 077 0x10";
+        a[1] = (uint64_t)(uintptr_t)"%i %*i %i";
+        a[2] = (uint64_t)(uintptr_t)&i1;
+        a[3] = (uint64_t)(uintptr_t)&i2;
+        CHECK((int64_t)fn_sscanf(a) == 2 && i1 == 8 && i2 == 16, 2142);
+
+        /* Scan sets, %c with a width, and a literal match. */
+        char cs[8];
+        char set[8];
+        memset(cs, 0, sizeof(cs));
+        memset(set, 0, sizeof(set));
+        a[0] = (uint64_t)(uintptr_t)"abc:key=val";
+        a[1] = (uint64_t)(uintptr_t)"%3c:%[^=]=";
+        a[2] = (uint64_t)(uintptr_t)cs;
+        a[3] = (uint64_t)(uintptr_t)set;
+        CHECK((int64_t)fn_sscanf(a) == 2 && memcmp(cs, "abc", 3U) == 0 && strcmp(set, "key") == 0, 2143);
+
+        /* Floats: %f stores a float, %lf a double. */
+        float fv = 0.0f;
+        double dv = 0.0;
+        a[0] = (uint64_t)(uintptr_t)"1.5 -2.25e2";
+        a[1] = (uint64_t)(uintptr_t)"%f %lf";
+        a[2] = (uint64_t)(uintptr_t)&fv;
+        a[3] = (uint64_t)(uintptr_t)&dv;
+        CHECK((int64_t)fn_sscanf(a) == 2 && fv == 1.5f && dv == -225.0, 2144);
+
+        /* A mismatch stops at the count so far; empty input is EOF. */
+        a[0] = (uint64_t)(uintptr_t)"7 x";
+        a[1] = (uint64_t)(uintptr_t)"%d %d";
+        a[2] = (uint64_t)(uintptr_t)&i1;
+        a[3] = (uint64_t)(uintptr_t)&i2;
+        i2 = 99;
+        CHECK((int64_t)fn_sscanf(a) == 1 && i1 == 7 && i2 == 99, 2145);
+        a[0] = (uint64_t)(uintptr_t)"   ";
+        CHECK((int64_t)fn_sscanf(a) == -1, 2146);
+
+        /* 64-bit and short sizes. */
+        int64_t big = 0;
+        int16_t sh = 0;
+        a[0] = (uint64_t)(uintptr_t)"-9000000000 70000";
+        a[1] = (uint64_t)(uintptr_t)"%lld %hd";
+        a[2] = (uint64_t)(uintptr_t)&big;
+        a[3] = (uint64_t)(uintptr_t)&sh;
+        CHECK((int64_t)fn_sscanf(a) == 2 && big == -9000000000LL && sh == (int16_t)70000, 2147);
+
+        /* vsscanf reads its pointers from a Win64 va_list (8-byte slots). */
+        uint64_t va[2] = { (uint64_t)(uintptr_t)&i1, (uint64_t)(uintptr_t)&i2 };
+        uint64_t v[3] = { (uint64_t)(uintptr_t)"5,6", (uint64_t)(uintptr_t)"%d,%d",
+                          (uint64_t)(uintptr_t)va };
+        CHECK((int64_t)fn_vsscanf(v) == 2 && i1 == 5 && i2 == 6, 2148);
+
+        /* scanf and fscanf(stdin) read the console across lines. */
+        g_test_input = "12 34\nname\n";
+        g_test_input_pos = 0U;
+        win32_msvcrt_reset(&rt);
+        win32_kernel32_reset(&rt);
+        a[0] = (uint64_t)(uintptr_t)"%d%d";
+        a[1] = (uint64_t)(uintptr_t)&i1;
+        a[2] = (uint64_t)(uintptr_t)&i2;
+        CHECK((int64_t)fn_scanf(a) == 2 && i1 == 12 && i2 == 34, 2149);
+        memset(word, 0, sizeof(word));
+        a[0] = fn_iob2(NULL);
+        a[1] = (uint64_t)(uintptr_t)"%15s";
+        a[2] = (uint64_t)(uintptr_t)word;
+        CHECK((int64_t)fn_fscanf(a) == 1 && strcmp(word, "name") == 0, 2150);
+        a[1] = (uint64_t)(uintptr_t)"%d";
+        a[2] = (uint64_t)(uintptr_t)&i1;
+        CHECK((int64_t)fn_fscanf(a) == -1, 2151);
+        win32_msvcrt_reset(&rt);
+        win32_kernel32_reset(&rt);
+
+        /* printf family on the same formatter: buffers get the C99 length. */
+        const win32_api_fn_t fn_snprintf = find_api(stbl, scount, "snprintf");
+        const win32_api_fn_t fn_sprintf = find_api(stbl, scount, "sprintf");
+        const win32_api_fn_t fn_vsnprintf = find_api(stbl, scount, "vsnprintf");
+        const win32_api_fn_t fn_printf = find_api(stbl, scount, "printf");
+        CHECK(fn_snprintf != NULL && fn_sprintf != NULL && fn_vsnprintf != NULL && fn_printf != NULL, 2152);
+        char pb[16];
+        memset(pb, 'Z', sizeof(pb));
+        uint64_t sp[12];
+        memset(sp, 0, sizeof(sp));
+        sp[0] = (uint64_t)(uintptr_t)pb;
+        sp[1] = 8ULL;
+        sp[2] = (uint64_t)(uintptr_t)"%s=%d";
+        sp[3] = (uint64_t)(uintptr_t)"width";
+        sp[4] = (uint64_t)(uint32_t)-77;
+        CHECK((int64_t)fn_snprintf(sp) == 9 && strcmp(pb, "width=-") == 0, 2153);
+        sp[1] = 0ULL;
+        pb[0] = 'Q';
+        CHECK((int64_t)fn_snprintf(sp) == 9 && pb[0] == 'Q', 2154);
+        sp[1] = (uint64_t)(uintptr_t)"%x/%u";
+        sp[2] = 255ULL;
+        sp[3] = 7ULL;
+        CHECK((int64_t)fn_sprintf(sp) == 4 && strcmp(pb, "ff/7") == 0, 2155);
+        uint64_t vslots[1] = { 42ULL };
+        uint64_t vs[4] = { (uint64_t)(uintptr_t)pb, sizeof(pb), (uint64_t)(uintptr_t)"n%d",
+                           (uint64_t)(uintptr_t)vslots };
+        CHECK((int64_t)fn_vsnprintf(vs) == 3 && strcmp(pb, "n42") == 0, 2156);
+        g_console_capture_len = 0U;
+        memset(g_console_capture, 0, sizeof(g_console_capture));
+        sp[0] = (uint64_t)(uintptr_t)"p%c\n";
+        sp[1] = (uint64_t)'!';
+        CHECK((int64_t)fn_printf(sp) == 3 && g_console_capture_len == 3U &&
+              memcmp(g_console_capture, "p!\n", 3U) == 0 && !g_console_capture_stderr, 2157);
+    }
+
+    /* user32 message queue: input routed by hit test, capture and focus;
+     * filtered removal; virtual keys translated to characters. */
+    {
+        size_t ucount = 0U;
+        const win32_export_entry_t *utbl = win32_user32_exports(&ucount);
+        const win32_api_fn_t fn_rc = find_api(utbl, ucount, "RegisterClassA");
+        const win32_api_fn_t fn_rcx = find_api(utbl, ucount, "RegisterClassExA");
+        const win32_api_fn_t fn_cw = find_api(utbl, ucount, "CreateWindowExA");
+        const win32_api_fn_t fn_sw = find_api(utbl, ucount, "ShowWindow");
+        const win32_api_fn_t fn_peek = find_api(utbl, ucount, "PeekMessageA");
+        const win32_api_fn_t fn_get = find_api(utbl, ucount, "GetMessageA");
+        const win32_api_fn_t fn_tm = find_api(utbl, ucount, "TranslateMessage");
+        const win32_api_fn_t fn_li = find_api(utbl, ucount, "LoadIconA");
+        CHECK(fn_rc != NULL && fn_rcx != NULL && fn_cw != NULL && fn_sw != NULL && fn_peek != NULL &&
+              fn_get != NULL && fn_tm != NULL && fn_li != NULL, 2160);
+        win32_user32_gdi_reset(&rt);
+
+        /* RegisterClassExA checks cbSize and shares the class table. */
+        WIN32_WNDCLASSEXA wcx;
+        memset(&wcx, 0, sizeof(wcx));
+        wcx.cbSize = 48U;
+        wcx.lpfnWndProc = 0x1000ULL;
+        wcx.lpszClassName = "probeX";
+        uint64_t one[1] = { (uint64_t)(uintptr_t)&wcx };
+        CHECK(fn_rcx(one) == 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_INVALID_PARAMETER, 2161);
+        wcx.cbSize = (uint32_t)sizeof(wcx);
+        CHECK(fn_rcx(one) != 0ULL, 2162);
+        WIN32_WNDCLASSA wc;
+        memset(&wc, 0, sizeof(wc));
+        wc.lpfnWndProc = 0x1000ULL;
+        wc.lpszClassName = "PROBEX";
+        one[0] = (uint64_t)(uintptr_t)&wc;
+        CHECK(fn_rc(one) == 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_CLASS_EXISTS, 2163);
+
+        /* Stock icons only. */
+        uint64_t li[2] = { 0ULL, 32512ULL };
+        CHECK(fn_li(li) != 0ULL, 2164);
+        li[1] = 7ULL;
+        CHECK(fn_li(li) == 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_NOT_SUPPORTED, 2165);
+
+        /* Two overlapping visible windows; B is created last, so on top. */
+        uint64_t cw[12];
+        memset(cw, 0, sizeof(cw));
+        cw[1] = (uint64_t)(uintptr_t)"probeX";
+        cw[3] = WIN32_WS_VISIBLE;
+        cw[4] = 10ULL; cw[5] = 10ULL; cw[6] = 200ULL; cw[7] = 100ULL;
+        const uint64_t ha = fn_cw(cw);
+        cw[4] = 100ULL; cw[5] = 50ULL; cw[6] = 200ULL; cw[7] = 100ULL;
+        const uint64_t hb = fn_cw(cw);
+        CHECK(ha != 0ULL && hb != 0ULL && ha != hb, 2166);
+
+        WIN32_MSG m;
+        uint64_t pk[5] = { (uint64_t)(uintptr_t)&m, 0ULL, 0ULL, 0ULL, 1ULL };
+        /* Drain the initial paints. */
+        while (fn_peek(pk) != 0ULL) { }
+
+        /* A click where both overlap goes to B, in B's client coordinates. */
+        g_test_events_n = 0U;
+        test_push_event(WIN32_WM_LBUTTONDOWN, 1ULL, test_point(120, 60));
+        test_push_event(WIN32_WM_MOUSEMOVE, 1ULL, test_point(5, 5));  /* captured by B */
+        test_push_event(WIN32_WM_LBUTTONUP, 0ULL, test_point(6, 6));
+        test_push_event(WIN32_WM_LBUTTONDOWN, 1ULL, test_point(20, 20)); /* only A */
+        g_test_hooks.poll_input = test_poll_input;
+        CHECK(fn_peek(pk) != 0ULL && m.hwnd == hb && m.message == WIN32_WM_LBUTTONDOWN &&
+              m.lParam == test_point(20, 10), 2167);
+        CHECK(fn_peek(pk) != 0ULL && m.hwnd == hb && m.message == WIN32_WM_MOUSEMOVE &&
+              m.lParam == test_point(-95, -45), 2168);
+        CHECK(fn_peek(pk) != 0ULL && m.hwnd == hb && m.message == WIN32_WM_LBUTTONUP, 2169);
+        CHECK(fn_peek(pk) != 0ULL && m.hwnd == ha && m.message == WIN32_WM_LBUTTONDOWN &&
+              m.lParam == test_point(10, 10), 2170);
+
+        /* The click raised and focused A: keys go there. */
+        g_test_events_n = 0U;
+        g_test_events_pos = 0U;
+        test_push_event(WIN32_WM_LBUTTONUP, 0ULL, test_point(20, 20));
+        test_push_event(WIN32_WM_KEYDOWN, 0x41ULL, 0LL);   /* 'A' */
+
+        /* A filtered peek skips the earlier button message and takes the first key. */
+        pk[2] = WIN32_WM_KEYFIRST;
+        pk[3] = WIN32_WM_KEYLAST;
+        CHECK(fn_peek(pk) != 0ULL && m.hwnd == ha && m.message == WIN32_WM_KEYDOWN && m.wParam == 0x41ULL, 2171);
+        pk[2] = 0ULL;
+        pk[3] = 0ULL;
+        CHECK(fn_peek(pk) != 0ULL && m.message == WIN32_WM_LBUTTONUP, 2172);
+
+        /* Translation uses the shift, control and caps lock state as of the
+         * last routed key, so each key is routed and translated in turn. */
+        win32_user32_gdi_reset(&rt);
+        CHECK(fn_rcx((uint64_t[]){ (uint64_t)(uintptr_t)&wcx }) != 0ULL, 2173);
+        cw[4] = 0ULL; cw[5] = 0ULL;
+        const uint64_t hc = fn_cw(cw);
+        CHECK(hc != 0ULL, 2174);
+        while (fn_peek(pk) != 0ULL) { }
+        static const struct { uint32_t msg; uint64_t vk; uint32_t want; } keys[] = {
+            { WIN32_WM_KEYDOWN, 0x41ULL, 'a' },
+            { WIN32_WM_KEYDOWN, 0x10ULL, 0U },
+            { WIN32_WM_KEYDOWN, 0x42ULL, 'B' },
+            { WIN32_WM_KEYDOWN, 0x32ULL, '@' },
+            { WIN32_WM_KEYUP,   0x10ULL, 0U },
+            { WIN32_WM_KEYDOWN, 0xBDULL, '-' },
+            { WIN32_WM_KEYDOWN, 0x14ULL, 0U },   /* caps lock on */
+            { WIN32_WM_KEYDOWN, 0x43ULL, 'C' },
+            { WIN32_WM_KEYDOWN, 0x0DULL, '\r' },
+            { WIN32_WM_KEYDOWN, 0x70ULL, 0U },
+        };
+        for (size_t k = 0U; k < sizeof(keys) / sizeof(keys[0]); ++k) {
+            g_test_events_n = 0U;
+            g_test_events_pos = 0U;
+            test_push_event(keys[k].msg, keys[k].vk, 0LL);
+            CHECK(fn_peek(pk) != 0ULL && m.hwnd == hc && m.message == keys[k].msg &&
+                  m.wParam == keys[k].vk, 2175);
+            const uint64_t tm[1] = { (uint64_t)(uintptr_t)&m };
+            const uint64_t translated = fn_tm(tm);
+            if (keys[k].want == 0U) {
+                CHECK(translated == 0ULL && fn_peek(pk) == 0ULL, 2176);
+            } else {
+                CHECK(translated != 0ULL && fn_peek(pk) != 0ULL && m.message == WIN32_WM_CHAR &&
+                      m.wParam == keys[k].want, 2177);
+            }
+        }
+
+        /* Hidden windows take no clicks; a click on the desktop goes nowhere. */
+        const uint64_t hide[2] = { hc, (uint64_t)WIN32_SW_HIDE };
+        (void)fn_sw(hide);
+        g_test_events_n = 0U;
+        g_test_events_pos = 0U;
+        test_push_event(WIN32_WM_LBUTTONDOWN, 1ULL, test_point(5, 5));
+        test_push_event(WIN32_WM_KEYDOWN, 0x41ULL, 0LL);
+        CHECK(fn_peek(pk) == 0ULL, 2178);
+
+        /* GetMessage with an empty queue and no wait hook ends the loop with WM_QUIT. */
+        memset(&m, 0xAB, sizeof(m));
+        const uint64_t gm[4] = { (uint64_t)(uintptr_t)&m, 0ULL, 0ULL, 0ULL };
+        CHECK(fn_get(gm) == 0ULL && m.message == WIN32_WM_QUIT && m.wParam == 0ULL && m.hwnd == 0ULL, 2179);
+        /* With a wait hook, GetMessage waits for the event it then returns. */
+        g_test_events_n = 0U;
+        g_test_events_pos = 0U;
+        (void)fn_sw((uint64_t[]){ hc, 5ULL });
+        while (fn_peek(pk) != 0ULL) { }
+        g_test_wait_event = 1;
+        g_test_hooks.wait_input = test_wait_input;
+        CHECK(fn_get(gm) == 1ULL && m.message == WIN32_WM_KEYDOWN && m.hwnd == hc && m.wParam == 0x58ULL, 2180);
+        CHECK(fn_get(gm) == 0ULL && m.message == WIN32_WM_QUIT, 2181);
+        g_test_hooks.wait_input = NULL;
+        g_test_hooks.poll_input = NULL;
+        win32_user32_gdi_reset(&rt);
     }
 
     printf("KERNEL32_EXTRA_TEST=PASS apis=%zu\n", count);

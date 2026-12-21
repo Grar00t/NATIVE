@@ -22,7 +22,7 @@ CFLAGS := -std=c11 -Oz -ffunction-sections -fdata-sections -Wall -Wextra -Wpedan
 
 C_SOURCES := kernel/idt.c kernel/pic.c kernel/pit.c kernel/memory.c \
              kernel/heap.c kernel/ata.c kernel/fat32.c kernel/pci.c kernel/pci_cfg.c kernel/disk.c kernel/ahci.c kernel/nvme.c kernel/xhci.c \
-             desktop/document.c desktop/media.c desktop/main.c desktop/input.c desktop/input_decode.c desktop/wm.c desktop/pe_info.c desktop/third_party_wiring.c desktop/native_app.c desktop/plutovg_stubs.c \
+             desktop/document.c desktop/media.c desktop/main.c desktop/input.c desktop/input_decode.c desktop/wm.c desktop/win32_input.c desktop/pe_info.c desktop/third_party_wiring.c desktop/native_app.c desktop/plutovg_stubs.c \
              kernel/native_object.c tests/exclusive_harness.c \
              kernel/user_mode.c kernel/net_stack.c kernel/dhcp.c kernel/tcp.c kernel/dns.c kernel/http.c kernel/net_dev.c kernel/e1000.c kernel/virtio_net.c kernel/virtio_pci.c kernel/virtio_snd.c kernel/dma.c kernel/fw_cfg.c \
              kernel/audio_ring.c kernel/audio_dev.c kernel/hda.c
@@ -148,8 +148,23 @@ $(BUILD)/wm-test: desktop/wm_test.c desktop/wm.c desktop/wm.h
 	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror $(APP_TEST_CFLAGS) -Idesktop \
 	    desktop/wm_test.c desktop/wm.c -o $@
 
-wm-test: $(BUILD)/wm-test
+wm-test: $(BUILD)/wm-test $(BUILD)/compositor-test
 	$(BUILD)/wm-test
+	$(BUILD)/compositor-test
+
+$(BUILD)/compositor-test: desktop/window_manager_test.c desktop/window_manager.c desktop/window_manager.h \
+                          desktop/wm.c desktop/wm.h
+	mkdir -p $(dir $@)
+	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror $(APP_TEST_CFLAGS) -Idesktop \
+	    desktop/window_manager_test.c desktop/window_manager.c desktop/wm.c -o $@
+
+$(BUILD)/win32-input-test: desktop/win32_input_test.c desktop/win32_input.c desktop/win32_input.h desktop/input.h
+	mkdir -p $(dir $@)
+	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror $(APP_TEST_CFLAGS) -Idesktop \
+	    desktop/win32_input_test.c desktop/win32_input.c -o $@
+
+win32-input-test: $(BUILD)/win32-input-test
+	$(BUILD)/win32-input-test
 
 APP_TEST_CFLAGS ?=
 $(BUILD)/app-test: desktop/app_test.c desktop/document.c desktop/document.h desktop/media.c \
@@ -205,7 +220,7 @@ $(BUILD)/fat32-d.img: $(BUILD)/gen-fat32-fixture $(BUILD)/gen-app-fixture build/
 fat32-test: $(BUILD)/fat32-test $(BUILD)/fat32-d.img
 	$(BUILD)/fat32-test $(BUILD)/fat32-d.img
 
-check: $(IMAGE) text-test rtc-test wm-test app-test net-stack-test ring3-boot fat32-test $(BUILD)/desktop-check $(BUILD)/generate-tokens
+check: $(IMAGE) text-test rtc-test wm-test win32-input-test app-test net-stack-test ring3-boot fat32-test $(BUILD)/desktop-check $(BUILD)/generate-tokens
 	$(BUILD)/generate-icons --test desktop/icons.txt
 	$(BUILD)/generate-tokens --test desktop/identity/tokens/c11.tokens.json
 	$(MAKE) -C compat test
@@ -219,7 +234,7 @@ run: $(IMAGE)
 
 -include $(OBJECTS:.o=.d)
 
-.PHONY: all check run rtc-test app-test
+.PHONY: all check run rtc-test app-test test-probes win32-input-test
 
 
 $(BUILD)/desktop/third_party_wiring.o: CFLAGS += -Wno-pedantic -Wno-unused-parameter -Wno-unused-variable -Wno-missing-field-initializers -Wno-sign-compare -Wno-unused-function -Wno-implicit-function-declaration -Wno-int-conversion -msse2
@@ -264,6 +279,11 @@ check-usb: $(IMAGE) $(BUILD)/fat32-d.img $(BUILD)/check-usb
 HARNESS_EXPECTED := 38
 HARNESS_TIMEOUT := 120
 .PHONY: harness-boot
+# The Win32 probe programs the desktop runs from D:\, checked on the host
+# runner first (see tests/win32_probes in the repository root).
+test-probes:
+	$(MAKE) -C ../tests/win32_probes test
+
 harness-boot: $(IMAGE)
 	@set -eu; log=$(BUILD)/harness-boot.log; rm -f $$log; : > $$log; \
 	$(QEMU) -machine pc,accel=tcg -m 64M -vga std -nic none -snapshot \

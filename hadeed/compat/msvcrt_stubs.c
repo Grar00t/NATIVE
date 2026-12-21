@@ -371,22 +371,17 @@ static void msv_console_write(win32_runtime_t *rt, int is_stderr,
     }
 }
 
-static int32_t msv_format_win64(win32_runtime_t *rt, uint64_t stream,
-                                const char *fmt, const uint8_t *ap,
-                                const uint64_t *arr, size_t arr_count)
+/* Formats into buf (cap bytes, always terminated when cap > 0) and returns
+ * the full length the output needs, as C99 snprintf does. */
+static size_t msv_format_core(char *buf, size_t cap, const char *fmt, const uint8_t *ap,
+                              const uint64_t *arr, size_t arr_count)
 {
-    const int32_t fd = msv_stream_fd(stream);
-    if (fmt == NULL || (fd != 1 && fd != 2)) {
-        return -1;
-    }
-
-    char buf[MSV_FMT_BUF_CAP];
     size_t pos = 0U;
     size_t idx = 0U;
 
     for (const char *p = fmt; *p != '\0'; ++p) {
         if (*p != '%') {
-            pos = msv_emit_char(buf, pos, sizeof(buf), *p);
+            pos = msv_emit_char(buf, pos, cap, *p);
             continue;
         }
         ++p;
@@ -425,7 +420,7 @@ static int32_t msv_format_win64(win32_runtime_t *rt, uint64_t stream,
             break;
         }
         if (*p == '%') {
-            pos = msv_emit_char(buf, pos, sizeof(buf), '%');
+            pos = msv_emit_char(buf, pos, cap, '%');
             continue;
         }
 
@@ -439,48 +434,76 @@ static int32_t msv_format_win64(win32_runtime_t *rt, uint64_t stream,
 
         switch (*p) {
         case 'c':
-            pos = msv_emit_char(buf, pos, sizeof(buf), (char)(val & 0xFFULL));
+            pos = msv_emit_char(buf, pos, cap, (char)(val & 0xFFULL));
             break;
         case 's':
-            pos = msv_emit_str(buf, pos, sizeof(buf), (const char *)(uintptr_t)val);
+            pos = msv_emit_str(buf, pos, cap, (const char *)(uintptr_t)val);
             break;
         case 'd':
         case 'i': {
             const int64_t sv = is_64 ? (int64_t)val : (int64_t)(int32_t)val;
             if (sv < 0) {
-                pos = msv_emit_char(buf, pos, sizeof(buf), '-');
-                pos = msv_emit_u64(buf, pos, sizeof(buf),
+                pos = msv_emit_char(buf, pos, cap, '-');
+                pos = msv_emit_u64(buf, pos, cap,
                                    (uint64_t)(-(sv + 1)) + 1ULL, 10U, 0);
             } else {
-                pos = msv_emit_u64(buf, pos, sizeof(buf), (uint64_t)sv, 10U, 0);
+                pos = msv_emit_u64(buf, pos, cap, (uint64_t)sv, 10U, 0);
             }
             break;
         }
         case 'u':
-            pos = msv_emit_u64(buf, pos, sizeof(buf),
+            pos = msv_emit_u64(buf, pos, cap,
                                is_64 ? val : (uint64_t)(uint32_t)val, 10U, 0);
             break;
         case 'x':
         case 'X':
-            pos = msv_emit_u64(buf, pos, sizeof(buf),
+            pos = msv_emit_u64(buf, pos, cap,
                                is_64 ? val : (uint64_t)(uint32_t)val, 16U,
                                (*p == 'X'));
             break;
         case 'p':
-            pos = msv_emit_str(buf, pos, sizeof(buf), "0x");
-            pos = msv_emit_u64(buf, pos, sizeof(buf), val, 16U, 0);
+            pos = msv_emit_str(buf, pos, cap, "0x");
+            pos = msv_emit_u64(buf, pos, cap, val, 16U, 0);
             break;
         default:
-            pos = msv_emit_char(buf, pos, sizeof(buf), '%');
-            pos = msv_emit_char(buf, pos, sizeof(buf), *p);
+            pos = msv_emit_char(buf, pos, cap, '%');
+            pos = msv_emit_char(buf, pos, cap, *p);
             break;
         }
     }
 
+    if (cap > 0U) {
+        buf[(pos < cap) ? pos : (cap - 1U)] = '\0';
+    }
+    return pos;
+}
+
+static int32_t msv_format_win64(win32_runtime_t *rt, uint64_t stream,
+                                const char *fmt, const uint8_t *ap,
+                                const uint64_t *arr, size_t arr_count)
+{
+    const int32_t fd = msv_stream_fd(stream);
+    if (fmt == NULL || (fd != 1 && fd != 2)) {
+        return -1;
+    }
+    char buf[MSV_FMT_BUF_CAP];
+    const size_t pos = msv_format_core(buf, sizeof(buf), fmt, ap, arr, arr_count);
     const size_t nterm = (pos < sizeof(buf)) ? pos : (sizeof(buf) - 1U);
-    buf[nterm] = '\0';
     msv_console_write(rt, fd == 2, buf, nterm);
     return (int32_t)pos;
+}
+
+/* Into a caller's buffer. msvcrt's own _snprintf returns -1 on truncation;
+ * snprintf here is the C99 one MinGW and UCRT programs expect. */
+static int32_t msv_format_to_buffer(char *dst, size_t cap, const char *fmt,
+                                    const uint8_t *ap, const uint64_t *arr, size_t arr_count)
+{
+    if (fmt == NULL || (dst == NULL && cap != 0U)) {
+        g_errno_value = 22;
+        return -1;
+    }
+    const size_t n = msv_format_core(dst, cap, fmt, ap, arr, arr_count);
+    return (n > 0x7FFFFFFFU) ? -1 : (int32_t)n;
 }
 
 static uint64_t msv_C_specific_handler(const uint64_t *args)
@@ -703,6 +726,44 @@ static uint64_t msv_vfprintf(const uint64_t *args)
     return (uint64_t)(int64_t)msv_format_win64(
         rt, args[0], (const char *)(uintptr_t)args[1],
         (const uint8_t *)(uintptr_t)args[2], NULL, 0U);
+}
+
+static uint64_t msv_printf(const uint64_t *args)
+{
+    win32_runtime_t *rt = win32_runtime_active();
+    return (uint64_t)(int64_t)msv_format_win64(
+        rt, (uint64_t)(uintptr_t)&g_iob[1], (const char *)(uintptr_t)args[0], NULL,
+        &args[1], WIN32_MAX_TRAMP_ARGS - 1U);
+}
+
+static uint64_t msv_vprintf(const uint64_t *args)
+{
+    win32_runtime_t *rt = win32_runtime_active();
+    return (uint64_t)(int64_t)msv_format_win64(
+        rt, (uint64_t)(uintptr_t)&g_iob[1], (const char *)(uintptr_t)args[0],
+        (const uint8_t *)(uintptr_t)args[1], NULL, 0U);
+}
+
+/* sprintf has no bound: the formatter's own cap stands in for one. */
+static uint64_t msv_sprintf(const uint64_t *args)
+{
+    return (uint64_t)(int64_t)msv_format_to_buffer(
+        (char *)(uintptr_t)args[0], MSV_FMT_BUF_CAP, (const char *)(uintptr_t)args[1], NULL,
+        &args[2], WIN32_MAX_TRAMP_ARGS - 2U);
+}
+
+static uint64_t msv_snprintf(const uint64_t *args)
+{
+    return (uint64_t)(int64_t)msv_format_to_buffer(
+        (char *)(uintptr_t)args[0], (size_t)args[1], (const char *)(uintptr_t)args[2], NULL,
+        &args[3], WIN32_MAX_TRAMP_ARGS - 3U);
+}
+
+static uint64_t msv_vsnprintf(const uint64_t *args)
+{
+    return (uint64_t)(int64_t)msv_format_to_buffer(
+        (char *)(uintptr_t)args[0], (size_t)args[1], (const char *)(uintptr_t)args[2],
+        (const uint8_t *)(uintptr_t)args[3], NULL, 0U);
 }
 
 static uint64_t msv_memcpy(const uint64_t *args)
@@ -2219,6 +2280,394 @@ static uint64_t msv_fflush(const uint64_t *args)
     return (uint64_t)(int64_t)-1;
 }
 
+/* --- scanf family ---------------------------------------------------------
+ * One engine reads from a string (sscanf) or a stream (scanf, fscanf) one
+ * byte at a time, with at most one byte pushed back, which is all the
+ * conversions need. Supported: %d %i %u %o %x %X %p %c %s %[set] %n %e %f %g
+ * %E %G %a %%, a width, '*' suppression, and the size prefixes hh h l ll L
+ * I32 I64 j z t. The result is the count of assigned conversions, or -1 when
+ * input ends before the first one. */
+
+typedef struct {
+    const char *str;      /* sscanf source, or NULL for a stream */
+    uint64_t    stream;
+    size_t      consumed; /* bytes taken, for %n */
+} msv_scan_src_t;
+
+typedef struct {
+    const uint64_t *arr;  /* register/stack varargs, or NULL */
+    size_t          n;
+    size_t          next;
+    const uint8_t  *va;   /* a va_list, or NULL */
+} msv_scan_args_t;
+
+static int32_t msv_scan_get(msv_scan_src_t *s)
+{
+    int32_t c;
+    if (s->str != NULL) {
+        c = (*s->str != '\0') ? (int32_t)(uint8_t)*s->str++ : -1;
+    } else {
+        const uint64_t a[1] = { s->stream };
+        c = (int32_t)(int64_t)msv_fgetc(a);
+    }
+    if (c >= 0) {
+        ++s->consumed;
+    }
+    return c;
+}
+
+static void msv_scan_unget(msv_scan_src_t *s, int32_t c)
+{
+    if (c < 0) {
+        return;
+    }
+    --s->consumed;
+    if (s->str != NULL) {
+        --s->str;
+    } else {
+        const uint64_t a[2] = { (uint64_t)(uint32_t)c, s->stream };
+        (void)msv_ungetc(a);
+    }
+}
+
+static void *msv_scan_next_ptr(msv_scan_args_t *a)
+{
+    uint64_t v = 0ULL;
+    if (a->va != NULL) {
+        const uint8_t *p = a->va + (a->next * 8U);
+        for (uint32_t i = 0U; i < 8U; ++i) {
+            v |= (uint64_t)p[i] << (8U * i);
+        }
+    } else if (a->arr != NULL && a->next < a->n) {
+        v = a->arr[a->next];
+    }
+    ++a->next;
+    return (void *)(uintptr_t)v;
+}
+
+static int msv_scan_isspace(int32_t c)
+{
+    return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r';
+}
+
+static int msv_scan_digit_value(int32_t c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'Z') return c - 'A' + 10;
+    return 99;
+}
+
+enum { MSV_SZ_INT, MSV_SZ_CHAR, MSV_SZ_SHORT, MSV_SZ_LONG, MSV_SZ_LL, MSV_SZ_LDBL, MSV_SZ_PTR };
+
+static void msv_scan_store_int(void *p, int size, uint64_t v)
+{
+    if (p == NULL) {
+        return;
+    }
+    switch (size) {
+        case MSV_SZ_CHAR:  *(uint8_t *)p = (uint8_t)v; break;
+        case MSV_SZ_SHORT: *(uint16_t *)p = (uint16_t)v; break;
+        case MSV_SZ_LL:
+        case MSV_SZ_PTR:   *(uint64_t *)p = v; break;
+        default:           *(uint32_t *)p = (uint32_t)v; break; /* int and Win64 long */
+    }
+}
+
+/* IEEE double bits to float bits, round to nearest even. Done on integers so
+ * the shim builds with -mgeneral-regs-only. */
+static uint32_t msv_double_bits_to_float_bits(uint64_t d)
+{
+    const uint32_t sign = (uint32_t)(d >> 63) << 31;
+    const int32_t exp = (int32_t)((d >> 52) & 0x7FFU);
+    uint64_t mant = d & 0x000FFFFFFFFFFFFFULL;
+    if (exp == 0x7FF) {
+        return sign | 0x7F800000U | (mant != 0ULL ? 0x00400000U | (uint32_t)(mant >> 29) : 0U);
+    }
+    if (exp == 0 && mant == 0ULL) {
+        return sign;
+    }
+    int32_t fexp = exp - 1023 + 127;
+    uint64_t full = mant | (exp != 0 ? (1ULL << 52) : 0ULL);
+    uint32_t shift = 29U;
+    if (fexp <= 0) {
+        const int32_t extra = 1 - fexp;
+        if (extra > 30) {
+            return sign;
+        }
+        shift += (uint32_t)extra;
+        fexp = 0;
+    }
+    uint64_t m = full >> shift;
+    const uint64_t rem = full & ((1ULL << shift) - 1ULL);
+    const uint64_t half = 1ULL << (shift - 1U);
+    if (rem > half || (rem == half && (m & 1ULL) != 0ULL)) {
+        ++m;
+    }
+    if (fexp == 0) {
+        /* Subnormal; rounding may carry into the smallest normal. */
+        return sign | (uint32_t)m;
+    }
+    if (m >= (1ULL << 24)) {
+        m >>= 1;
+        ++fexp;
+    }
+    if (fexp >= 0xFF) {
+        return sign | 0x7F800000U;
+    }
+    return sign | ((uint32_t)fexp << 23) | ((uint32_t)m & 0x007FFFFFU);
+}
+
+#define MSV_SCAN_NUM_CAP 128U
+
+static int32_t msv_scan_core(msv_scan_src_t *src, const char *fmt, msv_scan_args_t *args)
+{
+    int32_t assigned = 0;
+    int any_conversion = 0;
+    if (fmt == NULL) {
+        g_errno_value = 22;
+        return -1;
+    }
+    const uint8_t *f = (const uint8_t *)fmt;
+    while (*f != '\0') {
+        if (msv_scan_isspace(*f)) {
+            int32_t c;
+            while (msv_scan_isspace(*f)) ++f;
+            do { c = msv_scan_get(src); } while (msv_scan_isspace(c));
+            msv_scan_unget(src, c);
+            continue;
+        }
+        if (*f != '%' || f[1] == '%') {
+            const uint8_t want = *f;
+            f += (*f == '%') ? 2U : 1U;
+            int32_t c = msv_scan_get(src);
+            if (want == '%') {
+                while (msv_scan_isspace(c)) c = msv_scan_get(src);
+            }
+            if (c != (int32_t)want) {
+                msv_scan_unget(src, c);
+                return (c < 0 && !any_conversion) ? -1 : assigned;
+            }
+            continue;
+        }
+        ++f;
+        int suppress = 0;
+        if (*f == '*') { suppress = 1; ++f; }
+        uint32_t width = 0U;
+        while (*f >= '0' && *f <= '9') { width = width * 10U + (uint32_t)(*f - '0'); ++f; }
+        int size = MSV_SZ_INT;
+        if (f[0] == 'h' && f[1] == 'h') { size = MSV_SZ_CHAR; f += 2; }
+        else if (f[0] == 'h') { size = MSV_SZ_SHORT; ++f; }
+        else if (f[0] == 'l' && f[1] == 'l') { size = MSV_SZ_LL; f += 2; }
+        else if (f[0] == 'l') { size = MSV_SZ_LONG; ++f; }
+        else if (f[0] == 'L') { size = MSV_SZ_LDBL; ++f; }
+        else if (f[0] == 'I' && f[1] == '6' && f[2] == '4') { size = MSV_SZ_LL; f += 3; }
+        else if (f[0] == 'I' && f[1] == '3' && f[2] == '2') { size = MSV_SZ_INT; f += 3; }
+        else if (f[0] == 'I' || f[0] == 'j' || f[0] == 'z' || f[0] == 't') { size = MSV_SZ_PTR; ++f; }
+        const uint8_t conv = *f;
+        if (conv == '\0') {
+            break;
+        }
+        ++f;
+
+        if (conv == 'n') {
+            if (!suppress) {
+                msv_scan_store_int(msv_scan_next_ptr(args), size, (uint64_t)src->consumed);
+            }
+            continue;
+        }
+
+        int32_t c;
+        if (conv != 'c' && conv != '[') {
+            do { c = msv_scan_get(src); } while (msv_scan_isspace(c));
+            if (c < 0) {
+                return any_conversion ? assigned : -1;
+            }
+            msv_scan_unget(src, c);
+        }
+
+        if (conv == 'c' || conv == 's' || conv == '[') {
+            uint8_t set[32];
+            int invert = 0;
+            if (conv == '[') {
+                memset(set, 0, sizeof(set));
+                if (*f == '^') { invert = 1; ++f; }
+                if (*f == ']') { set[']' >> 3] |= (uint8_t)(1U << (']' & 7U)); ++f; }
+                while (*f != '\0' && *f != ']') {
+                    if (f[1] == '-' && f[2] != ']' && f[2] != '\0' && f[2] >= f[0]) {
+                        for (uint32_t ch = f[0]; ch <= f[2]; ++ch) {
+                            set[ch >> 3] |= (uint8_t)(1U << (ch & 7U));
+                        }
+                        f += 3;
+                    } else {
+                        set[*f >> 3] |= (uint8_t)(1U << (*f & 7U));
+                        ++f;
+                    }
+                }
+                if (*f != ']') {
+                    return assigned;
+                }
+                ++f;
+            }
+            if (width == 0U) {
+                width = (conv == 'c') ? 1U : 0xFFFFFFFFU;
+            }
+            char *dst = suppress ? NULL : (char *)msv_scan_next_ptr(args);
+            uint32_t got = 0U;
+            while (got < width) {
+                c = msv_scan_get(src);
+                if (c < 0) break;
+                if (conv == 's' && msv_scan_isspace(c)) { msv_scan_unget(src, c); break; }
+                if (conv == '[') {
+                    const int in = (set[(uint32_t)c >> 3] >> ((uint32_t)c & 7U)) & 1U;
+                    if (in == invert) { msv_scan_unget(src, c); break; }
+                }
+                if (dst != NULL) dst[got] = (char)c;
+                ++got;
+            }
+            if (got == 0U || (conv == 'c' && got < width)) {
+                return (c < 0 && !any_conversion) ? -1 : assigned;
+            }
+            if (dst != NULL && conv != 'c') dst[got] = '\0';
+            any_conversion = 1;
+            if (!suppress) ++assigned;
+            continue;
+        }
+
+        char num[MSV_SCAN_NUM_CAP];
+        uint32_t len = 0U;
+        const uint32_t limit = (width == 0U || width > MSV_SCAN_NUM_CAP - 1U) ? MSV_SCAN_NUM_CAP - 1U : width;
+
+        if (conv == 'e' || conv == 'f' || conv == 'g' || conv == 'E' || conv == 'G' || conv == 'a') {
+            int digits = 0;
+            int seen_dot = 0;
+            int seen_exp = 0;
+            c = msv_scan_get(src);
+            if ((c == '+' || c == '-') && len < limit) { num[len++] = (char)c; c = msv_scan_get(src); }
+            while (c >= 0 && len < limit) {
+                if (c >= '0' && c <= '9') { digits = 1; }
+                else if (c == '.' && !seen_dot && !seen_exp) { seen_dot = 1; }
+                else if ((c == 'e' || c == 'E') && digits && !seen_exp) {
+                    seen_exp = 1;
+                    num[len++] = (char)c;
+                    c = msv_scan_get(src);
+                    if ((c == '+' || c == '-') && len < limit) { num[len++] = (char)c; c = msv_scan_get(src); }
+                    continue;
+                } else { break; }
+                num[len++] = (char)c;
+                c = msv_scan_get(src);
+            }
+            msv_scan_unget(src, c);
+            if (!digits) {
+                return assigned;
+            }
+            num[len] = '\0';
+            const uint64_t a[1] = { (uint64_t)(uintptr_t)num };
+            const uint64_t bits = msv_atof(a);
+            if (!suppress) {
+                void *p = msv_scan_next_ptr(args);
+                if (p != NULL) {
+                    if (size == MSV_SZ_LONG || size == MSV_SZ_LL || size == MSV_SZ_LDBL) {
+                        *(uint64_t *)p = bits; /* long double is double on Win64 */
+                    } else {
+                        *(uint32_t *)p = msv_double_bits_to_float_bits(bits);
+                    }
+                }
+                ++assigned;
+            }
+            any_conversion = 1;
+            continue;
+        }
+
+        int base;
+        switch (conv) {
+            case 'd': base = 10; break;
+            case 'i': base = 0;  break;
+            case 'u': base = 10; break;
+            case 'o': base = 8;  break;
+            case 'x': case 'X': base = 16; break;
+            case 'p': base = 16; size = MSV_SZ_PTR; break;
+            default:
+                return assigned;
+        }
+        c = msv_scan_get(src);
+        if ((c == '+' || c == '-') && len < limit) { num[len++] = (char)c; c = msv_scan_get(src); }
+        if (c == '0' && len < limit && (base == 0 || base == 16)) {
+            num[len++] = '0';
+            c = msv_scan_get(src);
+            if ((c == 'x' || c == 'X') && len < limit) {
+                num[len++] = (char)c;
+                base = 16;
+                c = msv_scan_get(src);
+            } else if (base == 0) {
+                base = 8;
+            }
+        } else if (base == 0) {
+            base = 10;
+        }
+        int digits = (len > 0U && num[len - 1U] == '0') ? 1 : 0;
+        while (c >= 0 && len < limit && msv_scan_digit_value(c) < base) {
+            num[len++] = (char)c;
+            digits = 1;
+            c = msv_scan_get(src);
+        }
+        msv_scan_unget(src, c);
+        if (!digits) {
+            return assigned;
+        }
+        num[len] = '\0';
+        int neg = 0;
+        uint64_t v = 0ULL;
+        int overflow = 0;
+        (void)msv_strto_parse(num, NULL, base, UINT64_MAX, UINT64_MAX, &neg, &v, &overflow);
+        if (neg) {
+            v = (uint64_t)0 - v;
+        }
+        if (!suppress) {
+            msv_scan_store_int(msv_scan_next_ptr(args), size, v);
+            ++assigned;
+        }
+        any_conversion = 1;
+    }
+    return assigned;
+}
+
+static uint64_t msv_sscanf(const uint64_t *args)
+{
+    msv_scan_src_t src = { (const char *)(uintptr_t)args[0], 0ULL, 0U };
+    if (src.str == NULL) {
+        g_errno_value = 22;
+        return (uint64_t)(int64_t)-1;
+    }
+    msv_scan_args_t va = { &args[2], WIN32_MAX_TRAMP_ARGS - 2U, 0U, NULL };
+    return (uint64_t)(int64_t)msv_scan_core(&src, (const char *)(uintptr_t)args[1], &va);
+}
+
+static uint64_t msv_fscanf(const uint64_t *args)
+{
+    msv_scan_src_t src = { NULL, args[0], 0U };
+    msv_scan_args_t va = { &args[2], WIN32_MAX_TRAMP_ARGS - 2U, 0U, NULL };
+    return (uint64_t)(int64_t)msv_scan_core(&src, (const char *)(uintptr_t)args[1], &va);
+}
+
+static uint64_t msv_scanf(const uint64_t *args)
+{
+    msv_scan_src_t src = { NULL, (uint64_t)(uintptr_t)&g_iob[0], 0U };
+    msv_scan_args_t va = { &args[1], WIN32_MAX_TRAMP_ARGS - 1U, 0U, NULL };
+    return (uint64_t)(int64_t)msv_scan_core(&src, (const char *)(uintptr_t)args[0], &va);
+}
+
+static uint64_t msv_vsscanf(const uint64_t *args)
+{
+    msv_scan_src_t src = { (const char *)(uintptr_t)args[0], 0ULL, 0U };
+    if (src.str == NULL) {
+        g_errno_value = 22;
+        return (uint64_t)(int64_t)-1;
+    }
+    msv_scan_args_t va = { NULL, 0U, 0U, (const uint8_t *)(uintptr_t)args[2] };
+    return (uint64_t)(int64_t)msv_scan_core(&src, (const char *)(uintptr_t)args[1], &va);
+}
+
 static const win32_export_entry_t g_msvcrt_exports[] = {
     { "msvcrt.dll", "__C_specific_handler", 0U, 4U, msv_C_specific_handler },
     { "msvcrt.dll", "___lc_codepage_func",  0U, 0U, msv_lc_codepage_func },
@@ -2257,6 +2706,7 @@ static const win32_export_entry_t g_msvcrt_exports[] = {
     { "msvcrt.dll", "fputs",                0U, 2U, msv_fputs },
     { "msvcrt.dll", "fread",                0U, 4U, msv_fread },
     { "msvcrt.dll", "free",                 0U, 1U, msv_free },
+    { "msvcrt.dll", "fscanf",               0U, 12U, msv_fscanf },
     { "msvcrt.dll", "fseek",                0U, 3U, msv_fseek },
     { "msvcrt.dll", "ftell",                0U, 1U, msv_ftell },
     { "msvcrt.dll", "fwrite",               0U, 4U, msv_fwrite },
@@ -2275,14 +2725,19 @@ static const win32_export_entry_t g_msvcrt_exports[] = {
     { "msvcrt.dll", "memcmp",               0U, 3U, msv_memcmp },
     { "msvcrt.dll", "memcpy",               0U, 3U, msv_memcpy },
     { "msvcrt.dll", "memset",               0U, 3U, msv_memset },
+    { "msvcrt.dll", "printf",               0U, 12U, msv_printf },
     { "msvcrt.dll", "puts",                 0U, 1U, msv_puts },
     { "msvcrt.dll", "qsort",                0U, 4U, msv_qsort },
     { "msvcrt.dll", "rand",                 0U, 0U, msv_rand },
     { "msvcrt.dll", "realloc",              0U, 2U, msv_realloc },
     { "msvcrt.dll", "remove",               0U, 1U, msv_remove },
     { "msvcrt.dll", "rewind",               0U, 1U, msv_rewind },
+    { "msvcrt.dll", "scanf",                0U, 12U, msv_scanf },
     { "msvcrt.dll", "signal",               0U, 2U, msv_signal },
+    { "msvcrt.dll", "snprintf",             0U, 12U, msv_snprintf },
+    { "msvcrt.dll", "sprintf",              0U, 12U, msv_sprintf },
     { "msvcrt.dll", "srand",                0U, 1U, msv_srand },
+    { "msvcrt.dll", "sscanf",               0U, 12U, msv_sscanf },
     { "msvcrt.dll", "strcmp",               0U, 2U, msv_strcmp },
     { "msvcrt.dll", "strcpy",               0U, 2U, msv_strcpy },
     { "msvcrt.dll", "strchr",               0U, 2U, msv_strchr },
@@ -2302,6 +2757,9 @@ static const win32_export_entry_t g_msvcrt_exports[] = {
     { "msvcrt.dll", "toupper",              0U, 1U, msv_toupper },
     { "msvcrt.dll", "ungetc",               0U, 2U, msv_ungetc },
     { "msvcrt.dll", "vfprintf",             0U, 3U, msv_vfprintf },
+    { "msvcrt.dll", "vprintf",              0U, 2U, msv_vprintf },
+    { "msvcrt.dll", "vsnprintf",            0U, 4U, msv_vsnprintf },
+    { "msvcrt.dll", "vsscanf",              0U, 3U, msv_vsscanf },
     { "msvcrt.dll", "wcslen",               0U, 1U, msv_wcslen },
 };
 

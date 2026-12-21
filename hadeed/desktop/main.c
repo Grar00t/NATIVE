@@ -41,6 +41,7 @@ static int screen_w = 1024, screen_h = 768;
 #include "media.h"
 #include "user_mode.h"
 #include "win32_dispatch.h"
+#include "win32_input.h"
 #include "net_dev.h"
 #include "audio_dev.h"
 #include "fw_cfg.h"
@@ -1606,20 +1607,53 @@ static void win32_hook_sleep_ms(void *ctx, uint32_t ms)
     while (g_ticks < deadline) __asm__ volatile ("sti; hlt" ::: "memory");
 }
 
+/* Input while a Win32 guest runs: one pointer and keyboard state shared by
+ * its console reads and its message queue. */
+static struct desktop_input guest;
+static int guest_ready;
+
+static void win32_guest_input_ready(void)
+{
+    if (!guest_ready) {
+        desktop_input_init(&guest, SCREEN_W, SCREEN_H);
+        guest_ready = 1;
+    }
+}
+
+/* The guest's window messages: each desktop poll is translated into a batch
+ * (win32_input.c) and handed out one message per call. Never blocks; with no
+ * wait_input hook, GetMessage ends the loop once the queue runs dry. */
+static struct win32_input_state guest_msg_state;
+static struct win32_input_event guest_msgs[WIN32_INPUT_MAX_EVENTS];
+static unsigned guest_msg_count, guest_msg_next;
+
+static int win32_hook_poll_input(void *ctx, uint32_t *out_msg, uint64_t *out_wp, int64_t *out_lp)
+{
+    (void)ctx;
+    if (guest_msg_next >= guest_msg_count) {
+        win32_guest_input_ready();
+        desktop_input_poll(&guest);
+        guest_msg_next = 0U;
+        guest_msg_count = win32_input_translate(&guest_msg_state, &guest, guest_msgs,
+                                                WIN32_INPUT_MAX_EVENTS, NULL);
+        if (guest_msg_count == 0U) return 0;
+    }
+    const struct win32_input_event *e = &guest_msgs[guest_msg_next++];
+    *out_msg = e->msg;
+    *out_wp = e->wparam;
+    *out_lp = e->lparam;
+    return 1;
+}
+
 /* Cooked console input for the guest: edit in the terminal input row
  * (visible, with caret), Enter echoes the line into history and returns
  * it with '\n'. No EOF on a real keyboard; the guest blocks here. */
 static uint32_t win32_hook_console_read(void *ctx, char *buf, size_t cap, size_t *out_len)
 {
-    static struct desktop_input guest;
-    static int guest_ready;
     (void)ctx;
     if (buf == NULL || cap == 0U || out_len == NULL)
         return WIN32_ERROR_INVALID_PARAMETER;
-    if (!guest_ready) {
-        desktop_input_init(&guest, SCREEN_W, SCREEN_H);
-        guest_ready = 1;
-    }
+    win32_guest_input_ready();
     term_len = 0;
     term_input[0] = '\0';
     draw(&guest);
@@ -1678,12 +1712,14 @@ static void run_win32_file(const char *name)
     static const win32_platform_hooks_t hooks = {
         0, win32_hook_log, win32_hook_console, win32_hook_file_read,
         win32_hook_fill_rect, win32_hook_blit_pixels, win32_hook_text_out,
-        win32_hook_fb_w, win32_hook_fb_h, 0, 0,
+        win32_hook_fb_w, win32_hook_fb_h, win32_hook_poll_input, 0,
         win32_hook_tick_ms, win32_hook_unix_ms, win32_hook_sleep_ms,
-        win32_hook_console_read, win32_hook_protect_memory
+        win32_hook_console_read, win32_hook_protect_memory, 0
     };
     char path[TERM_COLS + 4];
     size_t size = 0U;
+    guest_msg_state.have_position = 0;
+    guest_msg_count = guest_msg_next = 0U;
     append(path, append(path, 0, sizeof path, "D:\\"), sizeof path, name);
     if (!disk_ready) { term_print("no FAT32 disk is attached"); return; }
 

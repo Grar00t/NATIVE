@@ -375,10 +375,11 @@ static const win32_platform_hooks_t g_e2e_hooks = {
     NULL,  /* sleep_ms */
     hook_console_read,  /* console_read: canned line, then EOF */
 #ifdef PE_FREESTANDING
-    hook_protect_memory  /* ELF page-table backend above */
+    hook_protect_memory,  /* ELF page-table backend above */
 #else
-    win32_host_protect_memory
+    win32_host_protect_memory,
 #endif
+    NULL   /* wait_input: no event source, GetMessage ends with WM_QUIT */
 };
 
 static int str_contains(const char *haystack, const char *needle) {

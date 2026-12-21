@@ -1,0 +1,10 @@
+IMPORT_SUMMARY total=11 resolved_func=11 resolved_data=0 missing=0 delay_total=0 delay_missing=0
+STDOUT_BEGIN bytes=36 oom=0
+args=2 tick=monotonic
+read: line-in
+STDOUT_END
+STDERR_BEGIN bytes=10 oom=0
+stderr ok
+STDERR_END
+RESULT status=exited exit_code=7 fb_fill=0 fb_blit=0 fb_text=0
+BLOCKER none

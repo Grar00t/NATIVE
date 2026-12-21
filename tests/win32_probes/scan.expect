@@ -1,0 +1,9 @@
+IMPORT_SUMMARY total=6 resolved_func=6 resolved_data=0 missing=0 delay_total=0 delay_missing=0
+STDOUT_BEGIN bytes=44 oom=0
+scanf=3 a=12 b=30 word=word
+sscanf=1 hex=42
+STDOUT_END
+STDERR_BEGIN bytes=0 oom=0
+STDERR_END
+RESULT status=exited exit_code=42 fb_fill=0 fb_blit=0 fb_text=0
+BLOCKER none

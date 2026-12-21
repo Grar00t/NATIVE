@@ -7,7 +7,7 @@ ENGINE_DIR := build/engine
 # section, so ld warns that kernel.elf has an executable stack.
 HADEED_MAKE = $(MAKE) -C hadeed AS="$(AS) --noexecstack"
 .DEFAULT_GOAL := all
-.PHONY: all engine lang asm hadeed check check-host check-boot clean
+.PHONY: all engine lang asm hadeed check check-host check-boot clean test-probes
 
 all: engine lang asm hadeed
 
@@ -23,6 +23,11 @@ asm: lang
 
 hadeed:
 	$(HADEED_MAKE)
+
+# Win32 probe programs (tests/win32_probes) built with clang and lld-link and
+# run under the Hadeed Win32 host runner.
+test-probes:
+	$(MAKE) -C tests/win32_probes test
 
 check-host: all
 	sh tests/stream-progress.sh build/think

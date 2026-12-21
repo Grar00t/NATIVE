@@ -1,0 +1,17 @@
+LIBRARY user32.dll
+EXPORTS
+    BeginPaint
+    CreateWindowExA
+    DefWindowProcA
+    DispatchMessageA
+    EndPaint
+    GetMessageA
+    LoadCursorA
+    LoadIconA
+    PeekMessageA
+    PostQuitMessage
+    RegisterClassA
+    RegisterClassExA
+    ShowWindow
+    TranslateMessage
+    UpdateWindow
