@@ -773,6 +773,90 @@ int main(void)
         vq_args[2] = 47ULL;
         CHECK(fn_vquery(vq_args) == 0ULL && win32_get_last_error(&rt) == 87U, 175);
 
+    {
+        size_t kcount = 0U;
+        const win32_export_entry_t *ktbl = win32_kernel32_exports(&kcount);
+        const win32_api_fn_t fn_valloc = find_api(ktbl, kcount, "VirtualAlloc");
+        const win32_api_fn_t fn_vfree = find_api(ktbl, kcount, "VirtualFree");
+        const win32_api_fn_t fn_vquery2 = find_api(tbl, count, "VirtualQuery");
+        CHECK(fn_valloc != NULL && fn_vfree != NULL && fn_vquery2 != NULL, 1200);
+
+        uint8_t mbi[48];
+        uint64_t alloc_base = 0ULL;
+        uint64_t region_size = 0ULL;
+        uint32_t alloc_protect = 0U;
+        uint32_t mbi_state = 0U;
+        uint32_t mbi_protect = 0U;
+        uint32_t mbi_type = 0U;
+        uint64_t vq_args[3] = { 0ULL, (uint64_t)(uintptr_t)mbi, 48ULL };
+
+        /* Reserve two pages: inaccessible, state MEM_RESERVE. */
+        uint64_t va_args[4] = { 0ULL, 0x2000ULL, 0x2000ULL, 0x04ULL };
+        const uint64_t region = fn_valloc(va_args);
+        CHECK(region != 0ULL && (region & 0xFFFULL) == 0ULL, 1201);
+        vq_args[0] = region;
+        CHECK(fn_vquery2(vq_args) == 48ULL, 1202);
+        memcpy(&alloc_base, mbi + 8, sizeof(alloc_base));
+        memcpy(&alloc_protect, mbi + 16, sizeof(alloc_protect));
+        memcpy(&region_size, mbi + 24, sizeof(region_size));
+        memcpy(&mbi_state, mbi + 32, sizeof(mbi_state));
+        memcpy(&mbi_protect, mbi + 36, sizeof(mbi_protect));
+        memcpy(&mbi_type, mbi + 40, sizeof(mbi_type));
+        CHECK(alloc_base == region && alloc_protect == 0x04U &&
+              region_size == 0x2000ULL && mbi_state == 0x2000U &&
+              mbi_protect == 0x01U && mbi_type == 0x20000U, 1203);
+
+        /* Commit second page read-only: zero-filled, first stays reserved. */
+        va_args[0] = region + 0x1000ULL;
+        va_args[1] = 0x1000ULL;
+        va_args[2] = 0x1000ULL;
+        va_args[3] = 0x02ULL;
+        CHECK(fn_valloc(va_args) == region + 0x1000ULL, 1204);
+        CHECK(((const uint8_t *)(uintptr_t)(region + 0x1000ULL))[0] == 0U, 1205);
+        vq_args[0] = region + 0x1000ULL;
+        CHECK(fn_vquery2(vq_args) == 48ULL, 1206);
+        memcpy(&mbi_state, mbi + 32, sizeof(mbi_state));
+        memcpy(&mbi_protect, mbi + 36, sizeof(mbi_protect));
+        CHECK(mbi_state == 0x1000U && mbi_protect == 0x02U, 1207);
+        vq_args[0] = region;
+        CHECK(fn_vquery2(vq_args) == 48ULL, 1208);
+        memcpy(&mbi_state, mbi + 32, sizeof(mbi_state));
+        CHECK(mbi_state == 0x2000U, 1209);
+
+        /* Decommit makes it reserved/inaccessible again. */
+        uint64_t vf_args[3] = { region + 0x1000ULL, 0x1000ULL, 0x4000ULL };
+        CHECK(fn_vfree(vf_args) == WIN32_TRUE, 1210);
+        vq_args[0] = region + 0x1000ULL;
+        CHECK(fn_vquery2(vq_args) == 48ULL, 1211);
+        memcpy(&mbi_state, mbi + 32, sizeof(mbi_state));
+        memcpy(&mbi_protect, mbi + 36, sizeof(mbi_protect));
+        CHECK(mbi_state == 0x2000U && mbi_protect == 0x01U, 1212);
+
+        /* Invalid protect, unenforceable protect, no backend: honest fail. */
+        va_args[0] = 0ULL; va_args[1] = 0x1000ULL;
+        va_args[2] = 0x3000ULL; va_args[3] = 0x03ULL;
+        CHECK(fn_valloc(va_args) == 0ULL && win32_get_last_error(&rt) == 87U, 1213);
+        va_args[3] = 0x08ULL; /* PAGE_WRITECOPY */
+        CHECK(fn_valloc(va_args) == 0ULL && win32_get_last_error(&rt) == 50U, 1214);
+        va_args[3] = 0x04ULL;
+        g_test_hooks.protect_memory = NULL;
+        CHECK(fn_valloc(va_args) == 0ULL && win32_get_last_error(&rt) == 50U, 1215);
+        g_test_hooks.protect_memory = win32_host_protect_memory;
+
+        /* Release: state MEM_FREE, second release fails. */
+        vf_args[0] = region; vf_args[1] = 0ULL; vf_args[2] = 0x8000ULL;
+        CHECK(fn_vfree(vf_args) == WIN32_TRUE, 1216);
+        vq_args[0] = region;
+        CHECK(fn_vquery2(vq_args) == 48ULL, 1217);
+        memcpy(&alloc_base, mbi + 8, sizeof(alloc_base));
+        memcpy(&mbi_state, mbi + 32, sizeof(mbi_state));
+        memcpy(&mbi_protect, mbi + 36, sizeof(mbi_protect));
+        CHECK(alloc_base == 0ULL && mbi_state == 0x10000U &&
+              mbi_protect == 0x01U, 1218);
+        CHECK(fn_vfree(vf_args) == WIN32_FALSE &&
+              win32_get_last_error(&rt) == 487U, 1219);
+    }
+
         size_t mcount = 0U;
         const win32_export_entry_t *mtbl = win32_msvcrt_exports(&mcount);
         CHECK(mtbl != NULL && mcount > 0U, 176);

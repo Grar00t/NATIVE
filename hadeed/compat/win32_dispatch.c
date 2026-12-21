@@ -16,6 +16,97 @@ static uint32_t              g_unresolved_slots[WIN32_MAX_UNRESOLVED_SLOTS];
 static uint32_t              g_unresolved_count = 0U;
 static win32_last_shim_t     g_last_shim;
 
+#define WIN32_MAX_PROTECT_RANGES 64U
+static win32_protect_range_t g_protect_ranges[WIN32_MAX_PROTECT_RANGES];
+static size_t                g_protect_range_count;
+
+int win32_protect_valid(uint32_t protect)
+{
+    const uint32_t modifiers = 0x100U | 0x200U | 0x400U;
+    if (protect & ~(0xFFU | modifiers)) return 0;
+    if ((protect & 0x200U) && (protect & 0x400U)) return 0;
+    switch (protect & 0xFFU) {
+    case 0x01U: case 0x02U: case 0x04U: case 0x08U:
+    case 0x10U: case 0x20U: case 0x40U: case 0x80U:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+static int protect_range_same_meta(const win32_protect_range_t *a,
+                                   const win32_protect_range_t *b)
+{
+    return a->protect == b->protect && a->state == b->state &&
+           a->type == b->type &&
+           a->allocation_base == b->allocation_base &&
+           a->allocation_protect == b->allocation_protect;
+}
+
+int win32_protect_track_mergeable(const win32_protect_range_t *range)
+{
+    size_t i;
+    if (range == NULL || range->base == 0ULL || range->size == 0ULL)
+        return 0;
+    for (i = 0U; i < g_protect_range_count; ++i) {
+        if (g_protect_ranges[i].base == range->base &&
+            g_protect_ranges[i].size == range->size)
+            return 1;
+        if (protect_range_same_meta(&g_protect_ranges[i], range) &&
+            (g_protect_ranges[i].base + g_protect_ranges[i].size == range->base ||
+             range->base + range->size == g_protect_ranges[i].base))
+            return 1;
+    }
+    return g_protect_range_count < WIN32_MAX_PROTECT_RANGES;
+}
+
+void win32_protect_track_record(const win32_protect_range_t *range)
+{
+    size_t i;
+    for (i = 0U; i < g_protect_range_count; ++i) {
+        if (g_protect_ranges[i].base == range->base &&
+            g_protect_ranges[i].size == range->size) {
+            g_protect_ranges[i] = *range;
+            return;
+        }
+    }
+    for (i = 0U; i < g_protect_range_count; ++i) {
+        if (!protect_range_same_meta(&g_protect_ranges[i], range))
+            continue;
+        if (g_protect_ranges[i].base + g_protect_ranges[i].size == range->base) {
+            g_protect_ranges[i].size += range->size;
+            return;
+        }
+        if (range->base + range->size == g_protect_ranges[i].base) {
+            g_protect_ranges[i].base = range->base;
+            g_protect_ranges[i].size += range->size;
+            return;
+        }
+    }
+    if (g_protect_range_count < WIN32_MAX_PROTECT_RANGES)
+        g_protect_ranges[g_protect_range_count++] = *range;
+}
+
+int win32_protect_track_find(uint64_t addr, win32_protect_range_t *out_range)
+{
+    size_t i = g_protect_range_count;
+    while (i > 0U) {
+        --i;
+        if (addr >= g_protect_ranges[i].base &&
+            addr - g_protect_ranges[i].base < g_protect_ranges[i].size) {
+            if (out_range != NULL)
+                *out_range = g_protect_ranges[i];
+            return 1;
+        }
+    }
+    return 0;
+}
+
+void win32_protect_track_reset(void)
+{
+    g_protect_range_count = 0U;
+}
+
 static uint32_t rd_u32_le(const uint8_t *p) {
     return ((uint32_t)p[0]) | ((uint32_t)p[1] << 8U) |
            ((uint32_t)p[2] << 16U) | ((uint32_t)p[3] << 24U);
@@ -253,6 +344,23 @@ int win32_runtime_init(
     w32_strlcpy(rt->module_name, (module_name != NULL) ? module_name : "app.exe",
                 sizeof(rt->module_name));
 
+    /* A previous guest in this pool may have left pages inaccessible or
+     * read-only (reserve/release/decommit, section protections). The new
+     * runtime owns the whole pool, so restore every fully-contained page
+     * to RWX before the first allocation writes into it. The loader and
+     * VirtualAlloc reapply real protections from there. */
+    if (hooks != NULL && hooks->protect_memory != NULL) {
+        const uint64_t restore_size =
+            (uint64_t)pool->capacity & ~0xFFFULL;
+        if (restore_size != 0ULL &&
+            hooks->protect_memory(hooks->ctx,
+                                  (uint64_t)(uintptr_t)pool->base,
+                                  restore_size, 0x40U) != 0U) {
+            return ERR_PROTECT_FAILED;
+        }
+    }
+    win32_protect_track_reset();
+
     win32_trampoline_sse = sse_enabled ? 1U : 0U;
 
     rc = mem_pool_alloc_zero(pool, sizeof(WIN32_TEB), 64U, &ptr);
@@ -290,6 +398,7 @@ int win32_runtime_init(
     memset(&g_last_shim, 0, sizeof(g_last_shim));
 
     g_active_rt = rt;
+    win32_protect_track_reset();
     win32_kernel32_reset(rt);
     win32_kernel32_extra_reset();
     win32_user32_gdi_reset(rt);

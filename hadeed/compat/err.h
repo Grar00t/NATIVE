@@ -25,7 +25,8 @@ typedef enum pe_err {
     ERR_DLL_INIT_FAILED,      /* a DllMain returned FALSE on process attach */
     ERR_BAD_TLS,              /* the TLS directory is malformed */
     ERR_BAD_UNWIND,           /* unwind data or a stack read is out of range */
-    ERR_NO_FUNCTION_ENTRY     /* the address has no .pdata entry */
+    ERR_NO_FUNCTION_ENTRY,    /* the address has no .pdata entry */
+    ERR_PROTECT_FAILED        /* page-protection backend rejected a range */
 } pe_err_t;
 
 #endif /* NATIVE_ERR_H */

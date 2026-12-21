@@ -206,6 +206,158 @@ static uint32_t hook_console_read(void *ctx, char *buf, size_t cap, size_t *out_
     return WIN32_ERROR_SUCCESS;
 }
 
+#ifdef PE_FREESTANDING
+/* ELF harness protect_memory backend. The entry code identity-maps the
+ * first 1 GiB with writable 2 MiB pages and leaves NX/WP off, so real
+ * enforcement means splitting the pool's 2 MiB pages into 4 KiB leaves
+ * and enabling NX (EFER.NXE) and write-protect (CR0.WP). Only the guest
+ * pool is valid user memory here; ranges outside it fail. */
+#define E2E_PT_POOL_PAGES 8U
+static uint64_t g_e2e_pt_pool[E2E_PT_POOL_PAGES][512]
+    __attribute__((aligned(4096)));
+static size_t g_e2e_pt_used;
+
+#define E2E_PTE_PRESENT (1ULL << 0)
+#define E2E_PTE_WRITE   (1ULL << 1)
+#define E2E_PTE_USER    (1ULL << 2)
+#define E2E_PTE_PS      (1ULL << 7)
+#define E2E_PTE_NX      (1ULL << 63)
+#define E2E_PTE_ADDR_MASK 0x000FFFFFFFFFF000ULL
+
+static uint64_t *e2e_pd_slot(uint64_t va)
+{
+    uint64_t cr3;
+    __asm__ volatile ("mov %%cr3, %0" : "=r"(cr3));
+    const uint64_t *pml4 =
+        (const uint64_t *)(uintptr_t)(cr3 & E2E_PTE_ADDR_MASK);
+    const uint64_t pml4e = pml4[(va >> 39) & 511ULL];
+    if ((pml4e & E2E_PTE_PRESENT) == 0ULL) return NULL;
+    const uint64_t *pdpt =
+        (const uint64_t *)(uintptr_t)(pml4e & E2E_PTE_ADDR_MASK);
+    const uint64_t pdpte = pdpt[(va >> 30) & 511ULL];
+    if ((pdpte & E2E_PTE_PRESENT) == 0ULL ||
+        (pdpte & E2E_PTE_PS) != 0ULL) return NULL;
+    uint64_t *pd = (uint64_t *)(uintptr_t)(pdpte & E2E_PTE_ADDR_MASK);
+    return &pd[(va >> 21) & 511ULL];
+}
+
+static void e2e_invlpg(uint64_t va)
+{
+    __asm__ volatile ("invlpg (%0)" :: "r"((uintptr_t)va) : "memory");
+}
+
+/* Leaf slot for va, splitting its 2 MiB page first when split is set.
+ * Splitting is access-neutral: leaves inherit the large page's bits. */
+static uint64_t *e2e_leaf_slot(uint64_t va, int split)
+{
+    uint64_t *pd_slot = e2e_pd_slot(va);
+    if (pd_slot == NULL || (*pd_slot & E2E_PTE_PRESENT) == 0ULL) {
+        return NULL;
+    }
+    const uint64_t pde = *pd_slot;
+    if ((pde & E2E_PTE_PS) == 0ULL) {
+        uint64_t *pt = (uint64_t *)(uintptr_t)(pde & E2E_PTE_ADDR_MASK);
+        return &pt[(va >> 12) & 511ULL];
+    }
+    if (!split || g_e2e_pt_used >= E2E_PT_POOL_PAGES) return NULL;
+    uint64_t *pt = g_e2e_pt_pool[g_e2e_pt_used++];
+    const uint64_t base = pde & 0x000FFFFFFFE00000ULL;
+    const uint64_t flags =
+        pde & (E2E_PTE_PRESENT | E2E_PTE_WRITE | E2E_PTE_USER | E2E_PTE_NX);
+    for (uint64_t i = 0ULL; i < 512ULL; ++i) {
+        pt[i] = (base + i * 4096ULL) | flags;
+    }
+    *pd_slot = ((uint64_t)(uintptr_t)pt & E2E_PTE_ADDR_MASK) |
+               E2E_PTE_PRESENT | E2E_PTE_WRITE | (pde & E2E_PTE_USER);
+    e2e_invlpg(va);
+    return &pt[(va >> 12) & 511ULL];
+}
+
+static int e2e_enable_nx(void)
+{
+    uint32_t eax, ebx, ecx, edx;
+    __asm__ volatile ("cpuid"
+                      : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
+                      : "a"(0x80000000U));
+    if (eax < 0x80000001U) return -1;
+    __asm__ volatile ("cpuid"
+                      : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
+                      : "a"(0x80000001U));
+    if ((edx & (1U << 20)) == 0U) return -1; /* no NX: cannot enforce */
+    uint32_t lo, hi;
+    __asm__ volatile ("rdmsr" : "=a"(lo), "=d"(hi) : "c"(0xC0000080U));
+    if ((lo & (1U << 11)) == 0U) {
+        lo |= (1U << 11); /* EFER.NXE */
+        __asm__ volatile ("wrmsr" :: "a"(lo), "d"(hi), "c"(0xC0000080U));
+    }
+    return 0;
+}
+
+static void e2e_enable_wp(void)
+{
+    uint64_t cr0;
+    __asm__ volatile ("mov %%cr0, %0" : "=r"(cr0));
+    if ((cr0 & (1ULL << 16)) == 0ULL) {
+        cr0 |= (1ULL << 16); /* CR0.WP: supervisor honors read-only */
+        __asm__ volatile ("mov %0, %%cr0" :: "r"(cr0) : "memory");
+    }
+}
+
+static uint32_t hook_protect_memory(void *ctx, uint64_t addr, uint64_t size,
+                                    uint32_t protect)
+{
+    int writable, executable, present;
+    (void)ctx;
+    switch (protect) {
+    case 0x01U: writable = 0; executable = 0; present = 0; break;
+    case 0x02U: writable = 0; executable = 0; present = 1; break;
+    case 0x04U: writable = 1; executable = 0; present = 1; break;
+    case 0x20U: writable = 0; executable = 1; present = 1; break;
+    case 0x40U: writable = 1; executable = 1; present = 1; break;
+    default: return 50U; /* write-copy/execute-only/modifiers */
+    }
+    if (size == 0ULL || (addr & 0xFFFULL) != 0ULL ||
+        (size & 0xFFFULL) != 0ULL) {
+        return 87U;
+    }
+    const uint64_t pool_base = (uint64_t)(uintptr_t)g_e2e_pool_mem;
+    if (addr < pool_base || addr - pool_base >= sizeof(g_e2e_pool_mem) ||
+        size > sizeof(g_e2e_pool_mem) - (addr - pool_base)) {
+        return 487U;
+    }
+    if (present && !executable && e2e_enable_nx() != 0) return 50U;
+    if (present && !writable) e2e_enable_wp();
+
+    /* First pass: prove every leaf exists, splitting large pages
+     * (access-neutral), so a failure changes no access bits. */
+    size_t splits = 0U;
+    for (uint64_t va = addr & ~0x1FFFFFULL; va < addr + size;
+         va += 0x200000ULL) {
+        const uint64_t *pd_slot = e2e_pd_slot(va);
+        if (pd_slot == NULL || (*pd_slot & E2E_PTE_PRESENT) == 0ULL) {
+            return 487U;
+        }
+        if ((*pd_slot & E2E_PTE_PS) != 0ULL) ++splits;
+    }
+    if (splits > E2E_PT_POOL_PAGES - g_e2e_pt_used) return 8U;
+    for (uint64_t va = addr; va < addr + size; va += 4096ULL) {
+        const uint64_t *leaf = e2e_leaf_slot(va, 1);
+        if (leaf == NULL || *leaf == 0ULL) return 487U;
+    }
+    for (uint64_t va = addr; va < addr + size; va += 4096ULL) {
+        uint64_t *leaf = e2e_leaf_slot(va, 0);
+        uint64_t entry = *leaf & ~(E2E_PTE_PRESENT | E2E_PTE_WRITE |
+                                   E2E_PTE_NX);
+        if (present) entry |= E2E_PTE_PRESENT;
+        if (writable) entry |= E2E_PTE_WRITE;
+        if (!executable) entry |= E2E_PTE_NX;
+        *leaf = entry;
+        e2e_invlpg(va);
+    }
+    return 0U;
+}
+#endif
+
 static const win32_platform_hooks_t g_e2e_hooks = {
     NULL,
     hook_log_text,
@@ -222,7 +374,11 @@ static const win32_platform_hooks_t g_e2e_hooks = {
     NULL,  /* unix_ms */
     NULL,  /* sleep_ms */
     hook_console_read,  /* console_read: canned line, then EOF */
+#ifdef PE_FREESTANDING
+    hook_protect_memory  /* ELF page-table backend above */
+#else
     win32_host_protect_memory
+#endif
 };
 
 static int str_contains(const char *haystack, const char *needle) {

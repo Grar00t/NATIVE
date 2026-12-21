@@ -117,6 +117,26 @@ static inline void w32_log(const win32_runtime_t *rt, const char *s) {
     }
 }
 
+/* Shared page-protection tracking (win32_dispatch.c): one record per
+ * VirtualAlloc region or VirtualProtect range, latest record wins.
+ * VirtualQuery reports these records, so reserve/commit/decommit/free
+ * state is what the protect_memory backend actually enforced. */
+typedef struct {
+    uint64_t base;
+    uint64_t size;
+    uint64_t allocation_base;
+    uint32_t protect;
+    uint32_t allocation_protect;
+    uint32_t state; /* MEM_COMMIT 0x1000, MEM_RESERVE 0x2000, MEM_FREE 0x10000 */
+    uint32_t type;  /* MEM_PRIVATE 0x20000, MEM_IMAGE 0x1000000, 0 when free */
+} win32_protect_range_t;
+
+int  win32_protect_valid(uint32_t protect);
+int  win32_protect_track_mergeable(const win32_protect_range_t *range);
+void win32_protect_track_record(const win32_protect_range_t *range);
+int  win32_protect_track_find(uint64_t addr, win32_protect_range_t *out_range);
+void win32_protect_track_reset(void);
+
 /* Internal kernel32 handle introspection (kernel32_stubs.c). */
 uint32_t win32_kernel32_handle_file_type(win32_handle_t h);
 

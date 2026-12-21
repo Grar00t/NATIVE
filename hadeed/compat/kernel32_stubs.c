@@ -25,6 +25,7 @@ typedef struct {
 typedef struct {
     uint8_t *base;
     size_t   size;
+    uint32_t protect; /* flProtect given at reserve time */
     uint8_t  active;
     uint8_t  committed;
 } k32_valloc_entry_t;
@@ -140,34 +141,143 @@ static uint64_t k32_ExitProcess(const uint64_t *args) {
     win32_guest_exit(code);
 }
 
+#define K32_PAGE_NOACCESS 0x01U
+#define K32_PAGE_READWRITE 0x04U
+#define K32_MEM_STATE_COMMIT 0x1000U
+#define K32_MEM_STATE_RESERVE 0x2000U
+#define K32_MEM_STATE_FREE 0x10000U
+#define K32_MEM_TYPE_PRIVATE 0x20000U
+/* flAllocationType bits recognized but not enforceable here:
+ * MEM_RESET, MEM_TOP_DOWN, MEM_WRITE_WATCH, MEM_PHYSICAL,
+ * MEM_RESET_UNDO, MEM_LARGE_PAGES. */
+#define K32_MEM_UNSUPPORTED_TYPE \
+    (0x00080000U | 0x00100000U | 0x00200000U | 0x00400000U | \
+     0x01000000U | 0x20000000U)
+
+/* Protections the protect_memory backends actually enforce. Write-copy
+ * and execute-only are valid Win32 values we cannot enforce, so they
+ * fail instead of reporting success. */
+static int k32_protect_enforceable(uint32_t protect)
+{
+    return protect == 0x01U || protect == 0x02U || protect == 0x04U ||
+           protect == 0x20U || protect == 0x40U;
+}
+
+/* Enforce protect on [base, base+size) and record the resulting state
+ * for VirtualQuery. Returns a Win32 error, 0 on success. */
+static uint32_t k32_valloc_apply(win32_runtime_t *rt, uint64_t base,
+                                 uint64_t size, uint32_t protect,
+                                 uint32_t state, uint64_t alloc_base,
+                                 uint32_t alloc_protect)
+{
+    if (rt->hooks == NULL || rt->hooks->protect_memory == NULL) {
+        return WIN32_ERROR_NOT_SUPPORTED;
+    }
+    win32_protect_range_t range;
+    range.base = base;
+    range.size = size;
+    range.allocation_base = alloc_base;
+    range.protect = protect;
+    range.allocation_protect = alloc_protect;
+    range.state = state;
+    range.type = (state == K32_MEM_STATE_FREE) ? 0U : K32_MEM_TYPE_PRIVATE;
+    if (!win32_protect_track_mergeable(&range)) {
+        return WIN32_ERROR_NOT_SUPPORTED;
+    }
+    const uint32_t err =
+        rt->hooks->protect_memory(rt->hooks->ctx, base, size, protect);
+    if (err != 0U) {
+        return err;
+    }
+    win32_protect_track_record(&range);
+    return WIN32_ERROR_SUCCESS;
+}
+
 static uint64_t k32_VirtualAlloc(const uint64_t *args) {
     win32_runtime_t *rt = win32_runtime_active();
     const uint64_t req_addr = args[0];
     const size_t req_size = (size_t)args[1];
     const uint32_t alloc_type = (uint32_t)args[2];
-    (void)args[3]; /* flProtect */
+    const uint32_t protect = (uint32_t)args[3];
 
     if (rt == NULL || rt->pool == NULL) {
         return 0ULL;
     }
-    if (req_size == 0U || req_size > (size_t)0x40000000U ||
-        (alloc_type & (WIN32_MEM_COMMIT | WIN32_MEM_RESERVE)) == 0U) {
+    if (args[1] > 0x40000000ULL || req_size == 0U ||
+        args[2] > UINT32_MAX || args[3] > UINT32_MAX ||
+        !win32_protect_valid(protect) ||
+        (alloc_type & (WIN32_MEM_COMMIT | WIN32_MEM_RESERVE)) == 0U ||
+        (alloc_type & ~(WIN32_MEM_COMMIT | WIN32_MEM_RESERVE |
+                        K32_MEM_UNSUPPORTED_TYPE)) != 0U) {
         win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
         return 0ULL;
     }
-
+    if ((alloc_type & K32_MEM_UNSUPPORTED_TYPE) != 0U ||
+        !k32_protect_enforceable(protect)) {
+        win32_set_last_error(rt, WIN32_ERROR_NOT_SUPPORTED);
+        return 0ULL;
+    }
     const size_t aligned = (req_size + 4095U) & ~(size_t)4095U;
+
     if (req_addr != 0ULL) {
+        /* Commit inside an existing reservation. The bump pool cannot
+         * honor an arbitrary reserve address, so that fails honestly. */
+        if ((alloc_type & WIN32_MEM_COMMIT) == 0U) {
+            win32_set_last_error(rt, WIN32_ERROR_INVALID_ADDRESS);
+            return 0ULL;
+        }
+        const uint64_t commit_base = req_addr & ~0xFFFULL;
         for (uint32_t i = 0U; i < K32_MAX_VALLOCS; ++i) {
-            if (g_vallocs[i].active && (uint64_t)(uintptr_t)g_vallocs[i].base == req_addr &&
-                aligned <= g_vallocs[i].size) {
-                if ((alloc_type & WIN32_MEM_COMMIT) != 0U && !g_vallocs[i].committed) {
-                    scrub_avx512(g_vallocs[i].base, g_vallocs[i].size, 0U);
-                    g_vallocs[i].committed = 1U;
-                }
-                win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
-                return req_addr;
+            const uint64_t base = (uint64_t)(uintptr_t)g_vallocs[i].base;
+            if (!g_vallocs[i].active || commit_base < base ||
+                commit_base - base >= g_vallocs[i].size ||
+                aligned > g_vallocs[i].size - (size_t)(commit_base - base)) {
+                continue;
             }
+            win32_protect_range_t range;
+            range.base = commit_base;
+            range.size = aligned;
+            range.allocation_base = base;
+            range.protect = protect;
+            range.allocation_protect = g_vallocs[i].protect;
+            range.state = K32_MEM_STATE_COMMIT;
+            range.type = K32_MEM_TYPE_PRIVATE;
+            if (rt->hooks == NULL || rt->hooks->protect_memory == NULL ||
+                !win32_protect_track_mergeable(&range)) {
+                win32_set_last_error(rt, WIN32_ERROR_NOT_SUPPORTED);
+                return 0ULL;
+            }
+            /* Newly committed pages read as zero, already-committed
+             * pages keep contents. Zero under temporary RW, then
+             * apply the requested protection for real. */
+            uint32_t err = rt->hooks->protect_memory(
+                rt->hooks->ctx, commit_base, aligned, K32_PAGE_READWRITE);
+            if (err != 0U) {
+                win32_set_last_error(rt, err);
+                return 0ULL;
+            }
+            for (size_t off = 0U; off < aligned; off += 4096U) {
+                win32_protect_range_t tracked;
+                if (!win32_protect_track_find(commit_base + off, &tracked) ||
+                    tracked.state != K32_MEM_STATE_COMMIT) {
+                    scrub_avx512(
+                        (uint8_t *)(uintptr_t)(commit_base + off), 4096U, 0U);
+                }
+            }
+            err = k32_valloc_apply(rt, commit_base, aligned, protect,
+                                   K32_MEM_STATE_COMMIT, base,
+                                   g_vallocs[i].protect);
+            if (err != 0U) {
+                (void)k32_valloc_apply(rt, commit_base, aligned,
+                                       K32_PAGE_NOACCESS,
+                                       K32_MEM_STATE_RESERVE, base,
+                                       g_vallocs[i].protect);
+                win32_set_last_error(rt, err);
+                return 0ULL;
+            }
+            g_vallocs[i].committed = 1U;
+            win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+            return commit_base;
         }
         win32_set_last_error(rt, WIN32_ERROR_INVALID_ADDRESS);
         return 0ULL;
@@ -185,19 +295,33 @@ static uint64_t k32_VirtualAlloc(const uint64_t *args) {
         return 0ULL;
     }
 
+    const size_t mark = mem_pool_mark(rt->pool);
     void *ptr = NULL;
     if (mem_pool_alloc(rt->pool, aligned, 4096U, &ptr) != ERR_OK) {
         win32_set_last_error(rt, WIN32_ERROR_NOT_ENOUGH_MEMORY);
         return 0ULL;
     }
-    if ((alloc_type & WIN32_MEM_COMMIT) != 0U) {
+    const int commit = ((alloc_type & WIN32_MEM_COMMIT) != 0U) ? 1 : 0;
+    if (commit) {
         scrub_avx512(ptr, aligned, 0U);
     }
-
+    /* Reserve-only pages are made inaccessible, committed pages get
+     * exactly flProtect. No backend, no success. */
+    const uint32_t err = k32_valloc_apply(
+        rt, (uint64_t)(uintptr_t)ptr, aligned,
+        commit ? protect : K32_PAGE_NOACCESS,
+        commit ? K32_MEM_STATE_COMMIT : K32_MEM_STATE_RESERVE,
+        (uint64_t)(uintptr_t)ptr, protect);
+    if (err != 0U) {
+        (void)mem_pool_rollback(rt->pool, mark);
+        win32_set_last_error(rt, err);
+        return 0ULL;
+    }
     g_vallocs[slot].base = (uint8_t *)ptr;
     g_vallocs[slot].size = aligned;
+    g_vallocs[slot].protect = protect;
     g_vallocs[slot].active = 1U;
-    g_vallocs[slot].committed = ((alloc_type & WIN32_MEM_COMMIT) != 0U) ? 1U : 0U;
+    g_vallocs[slot].committed = (uint8_t)commit;
     win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
     return (uint64_t)(uintptr_t)ptr;
 }
@@ -208,30 +332,66 @@ static uint64_t k32_VirtualFree(const uint64_t *args) {
     const size_t size = (size_t)args[1];
     const uint32_t free_type = (uint32_t)args[2];
 
-    if (addr == 0ULL) {
-        win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
+    if (rt == NULL || addr == 0ULL || args[2] > UINT32_MAX ||
+        (free_type != WIN32_MEM_RELEASE &&
+         free_type != WIN32_MEM_DECOMMIT)) {
+        if (rt != NULL) {
+            win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
+        }
         return WIN32_FALSE;
     }
     for (uint32_t i = 0U; i < K32_MAX_VALLOCS; ++i) {
-        if (g_vallocs[i].active && (uint64_t)(uintptr_t)g_vallocs[i].base == addr) {
-            if (free_type == WIN32_MEM_RELEASE) {
-                if (size != 0U) {
-                    win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
-                    return WIN32_FALSE;
-                }
-                g_vallocs[i].active = 0U;
-                g_vallocs[i].committed = 0U;
-                win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
-                return WIN32_TRUE;
+        const uint64_t base = (uint64_t)(uintptr_t)g_vallocs[i].base;
+        if (!g_vallocs[i].active || addr < base ||
+            addr - base >= g_vallocs[i].size) {
+            continue;
+        }
+        if (free_type == WIN32_MEM_RELEASE) {
+            if (addr != base || size != 0U) {
+                win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
+                return WIN32_FALSE;
             }
-            if (free_type == WIN32_MEM_DECOMMIT && size > 0U && size <= g_vallocs[i].size) {
-                g_vallocs[i].committed = 0U;
-                win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
-                return WIN32_TRUE;
+            const uint32_t err = k32_valloc_apply(
+                rt, base, g_vallocs[i].size, K32_PAGE_NOACCESS,
+                K32_MEM_STATE_FREE, 0ULL, 0U);
+            if (err != 0U) {
+                win32_set_last_error(rt, err);
+                return WIN32_FALSE;
             }
+            g_vallocs[i].active = 0U;
+            g_vallocs[i].committed = 0U;
+            g_vallocs[i].protect = 0U;
+            win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+            return WIN32_TRUE;
+        }
+        /* MEM_DECOMMIT: size 0 decommits to the end of the region. */
+        const uint64_t page_base = addr & ~0xFFFULL;
+        const uint64_t region_end = base + g_vallocs[i].size;
+        uint64_t bytes;
+        if (size == 0U) {
+            bytes = region_end - page_base;
+        } else if (args[1] > 0x40000000ULL) {
             win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
             return WIN32_FALSE;
+        } else {
+            bytes = (args[1] + 0xFFFULL) & ~0xFFFULL;
+            if (bytes > region_end - page_base) {
+                win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
+                return WIN32_FALSE;
+            }
         }
+        const uint32_t err = k32_valloc_apply(
+            rt, page_base, bytes, K32_PAGE_NOACCESS,
+            K32_MEM_STATE_RESERVE, base, g_vallocs[i].protect);
+        if (err != 0U) {
+            win32_set_last_error(rt, err);
+            return WIN32_FALSE;
+        }
+        if (page_base == base && bytes == g_vallocs[i].size) {
+            g_vallocs[i].committed = 0U;
+        }
+        win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+        return WIN32_TRUE;
     }
     win32_set_last_error(rt, WIN32_ERROR_INVALID_ADDRESS);
     return WIN32_FALSE;
