@@ -624,11 +624,12 @@ static uint64_t k32_GetStdHandle(const uint64_t *args) {
     return WIN32_INVALID_HANDLE_VALUE;
 }
 
-/* CreateFileA opens a read-only snapshot of an existing file. Access,
- * share mode, flags and security attributes are validated and enforced
- * against the handle table; anything this layer cannot actually do
- * (write access, overlapped I/O, delete-on-close, ACLs, creating or
- * truncating) fails instead of being silently ignored. */
+/* CreateFileA opens a read-only snapshot of an existing file, or with
+ * CREATE_NEW an empty file it creates. Access, share mode, flags and
+ * security attributes are validated and enforced against the handle table;
+ * anything this layer cannot actually do (write access, overlapped I/O,
+ * delete-on-close, ACLs, truncating) fails instead of being silently
+ * ignored. */
 #define K32_ACCESS_KNOWN_MASK \
     (WIN32_GENERIC_READ | WIN32_GENERIC_WRITE | WIN32_GENERIC_EXECUTE | \
      WIN32_GENERIC_ALL | WIN32_MAXIMUM_ALLOWED | \
@@ -655,6 +656,13 @@ static uint64_t k32_GetStdHandle(const uint64_t *args) {
      WIN32_FILE_FLAG_BACKUP_SEMANTICS | WIN32_FILE_FLAG_POSIX_SEMANTICS | \
      WIN32_FILE_FLAG_OPEN_REPARSE_POINT | WIN32_FILE_FLAG_OPEN_NO_RECALL | \
      WIN32_FILE_FLAG_FIRST_PIPE_INSTANCE)
+
+/* File attributes, except ARCHIVE and NORMAL, which every new file fits. */
+#define K32_CREATE_UNSUPPORTED_MASK \
+    (0x007FFFFFU & ~(WIN32_FILE_ATTRIBUTE_NORMAL | 0x00000020U | \
+                     WIN32_FILE_FLAG_OPEN_REPARSE_POINT | \
+                     WIN32_FILE_FLAG_OPEN_NO_RECALL | \
+                     WIN32_FILE_FLAG_FIRST_PIPE_INSTANCE))
 
 typedef struct {
     uint32_t n_length;
@@ -767,8 +775,7 @@ static uint64_t k32_CreateFileA(const uint64_t *args) {
         (const k32_security_attributes_t *)(uintptr_t)args[3];
     const uint32_t creation = (uint32_t)args[4];
     const uint32_t flags = (uint32_t)args[5];
-    /* args[6] hTemplateFile only applies when creating a file; this
-     * layer never creates one, so there is nothing to apply it to. */
+    /* args[6] hTemplateFile only applies when creating a file. */
 
     if (rt == NULL || rt->pool == NULL || path == NULL || path[0] == '\0') {
         win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
@@ -859,11 +866,21 @@ static uint64_t k32_CreateFileA(const uint64_t *args) {
     size_t read_size = 0U;
     uint32_t err = rt->hooks->file_read(
         rt->hooks->ctx, path, (uint8_t *)buf, K32_MAX_FILE_BYTES, &read_size);
+    int created = 0;
+    if (err == WIN32_ERROR_FILE_NOT_FOUND && creation == WIN32_CREATE_NEW &&
+        rt->hooks->file_create != NULL) {
+        read_size = 0U;
+        /* A new file would need these applied: refuse, do not drop them. */
+        err = (args[6] != 0ULL || (flags & K32_CREATE_UNSUPPORTED_MASK) != 0U)
+                  ? WIN32_ERROR_NOT_SUPPORTED
+                  : rt->hooks->file_create(rt->hooks->ctx, path);
+        created = (err == WIN32_ERROR_SUCCESS);
+    }
     if (err != WIN32_ERROR_SUCCESS) {
         (void)mem_pool_rollback(rt->pool, mark);
         if (err == WIN32_ERROR_FILE_NOT_FOUND &&
             creation != WIN32_OPEN_EXISTING) {
-            /* CREATE_NEW/OPEN_ALWAYS would create it; read-only layer. */
+            /* OPEN_ALWAYS, or CREATE_NEW with no file_create hook. */
             err = WIN32_ERROR_ACCESS_DENIED;
         }
         win32_set_last_error(rt, err);
@@ -874,7 +891,7 @@ static uint64_t k32_CreateFileA(const uint64_t *args) {
         win32_set_last_error(rt, WIN32_ERROR_NOT_ENOUGH_MEMORY);
         return WIN32_INVALID_HANDLE_VALUE;
     }
-    if (creation == WIN32_CREATE_NEW) {
+    if (creation == WIN32_CREATE_NEW && !created) {
         (void)mem_pool_rollback(rt->pool, mark);
         win32_set_last_error(rt, WIN32_ERROR_FILE_EXISTS);
         return WIN32_INVALID_HANDLE_VALUE;
@@ -1089,6 +1106,53 @@ static uint64_t k32_CloseHandle(const uint64_t *args) {
     ++ent->gen;
     win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
     return WIN32_TRUE;
+}
+
+/* Accepts any open disk file. Windows wants GENERIC_WRITE, which this layer
+ * never grants, so there the call could not succeed; here it flushes the
+ * file's volume, which is what makes a CREATE_NEW or DeleteFileA durable. */
+static uint64_t k32_FlushFileBuffers(const uint64_t *args) {
+    win32_runtime_t *rt = win32_runtime_active();
+    const k32_handle_entry_t *ent = resolve_handle(args[0]);
+    if (ent == NULL || ent->kind != HND_FILE_RO) {
+        win32_set_last_error(rt, WIN32_ERROR_INVALID_HANDLE);
+        return WIN32_FALSE;
+    }
+    const uint32_t err =
+        (rt == NULL || rt->hooks == NULL || rt->hooks->file_sync == NULL)
+            ? WIN32_ERROR_NOT_SUPPORTED
+            : rt->hooks->file_sync(rt->hooks->ctx, ent->path);
+    win32_set_last_error(rt, err);
+    return (err == WIN32_ERROR_SUCCESS) ? WIN32_TRUE : WIN32_FALSE;
+}
+
+/* A file with any open handle is not deleted, whatever the share mode: there
+ * is no delete-pending state. "Same file" is k32_path_equal's test. */
+static uint64_t k32_DeleteFileA(const uint64_t *args) {
+    win32_runtime_t *rt = win32_runtime_active();
+    const char *path = (const char *)(uintptr_t)args[0];
+    uint32_t err = WIN32_ERROR_SUCCESS;
+
+    if (path == NULL || path[0] == '\0') {
+        err = WIN32_ERROR_INVALID_PARAMETER;
+    } else if (rt == NULL || rt->hooks == NULL || rt->hooks->file_delete == NULL) {
+        err = WIN32_ERROR_NOT_SUPPORTED;
+    } else if (w32_strlen(path) >= K32_MAX_PATH_BYTES) {
+        err = WIN32_ERROR_FILENAME_EXCED_RANGE;
+    } else {
+        for (uint32_t i = 3U; i < K32_MAX_HANDLES; ++i) {
+            if (g_handles[i].kind == HND_FILE_RO &&
+                k32_path_equal(g_handles[i].path, path)) {
+                err = WIN32_ERROR_SHARING_VIOLATION;
+                break;
+            }
+        }
+        if (err == WIN32_ERROR_SUCCESS) {
+            err = rt->hooks->file_delete(rt->hooks->ctx, path);
+        }
+    }
+    win32_set_last_error(rt, err);
+    return (err == WIN32_ERROR_SUCCESS) ? WIN32_TRUE : WIN32_FALSE;
 }
 
 /* ---- Mutex and event objects ------------------------------------------ */
@@ -1419,6 +1483,8 @@ static const win32_export_entry_t g_kernel32_exports[] = {
     { "kernel32.dll", "ReadFile",         0U, 5U, k32_ReadFile },
     { "kernel32.dll", "WriteFile",        0U, 5U, k32_WriteFile },
     { "kernel32.dll", "CloseHandle",      0U, 1U, k32_CloseHandle },
+    { "kernel32.dll", "FlushFileBuffers", 0U, 1U, k32_FlushFileBuffers },
+    { "kernel32.dll", "DeleteFileA",      0U, 1U, k32_DeleteFileA },
     { "kernel32.dll", "CreateMutexA",     0U, 3U, k32_CreateMutexA },
     { "kernel32.dll", "CreateMutexW",     0U, 3U, k32_CreateMutexW },
     { "kernel32.dll", "CreateEventA",     0U, 4U, k32_CreateEventA },

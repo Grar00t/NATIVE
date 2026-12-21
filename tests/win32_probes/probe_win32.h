@@ -59,6 +59,11 @@ _Static_assert(sizeof(WNDCLASSA) == 72, "WNDCLASSA x64 size");
 _Static_assert(sizeof(WNDCLASSEXA) == 80, "WNDCLASSEXA x64 size");
 _Static_assert(sizeof(PAINTSTRUCT) == 72, "PAINTSTRUCT x64 size");
 
+#define INVALID_HANDLE_VALUE ((HANDLE)-1LL)
+#define GENERIC_READ 0x80000000UL
+#define FILE_SHARE_ALL 7
+#define CREATE_NEW 1
+#define OPEN_EXISTING 3
 #define STD_ERROR_HANDLE ((DWORD)-12)
 #define WM_DESTROY 0x0002
 #define WM_PAINT 0x000F
@@ -100,6 +105,12 @@ IMPORT HANDLE GetStdHandle(DWORD id);
 IMPORT BOOL WriteFile(HANDLE h, const void *buf, DWORD n, DWORD *written, void *overlapped);
 IMPORT HINSTANCE GetModuleHandleA(const char *name);
 IMPORT char *GetCommandLineA(void);
+IMPORT HANDLE CreateFileA(const char *name, DWORD access, DWORD share, void *security, DWORD creation,
+                          DWORD flags, HANDLE template_file);
+IMPORT BOOL CloseHandle(HANDLE h);
+IMPORT BOOL FlushFileBuffers(HANDLE h);
+IMPORT BOOL DeleteFileA(const char *name);
+IMPORT DWORD GetLastError(void);
 
 /* user32.dll */
 IMPORT ATOM RegisterClassA(const WNDCLASSA *wc);

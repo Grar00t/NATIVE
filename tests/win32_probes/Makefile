@@ -20,6 +20,9 @@ DLLS    := msvcrt kernel32 user32 gdi32
 LIBS    := $(addprefix $(BUILD)/,$(addsuffix .lib,$(DLLS)))
 CONSOLE := hello io scan
 GUI     := gui guiex
+# Needs a FAT32 volume it may change: run by win32-file-boot in
+# hadeed/desktop/Makefile and not by the host runner.
+BOOTED  := del
 PROBES  := $(addprefix $(BUILD)/,$(addsuffix .exe,$(CONSOLE) $(GUI)))
 
 # Arguments and stdin each probe runs with.
@@ -43,7 +46,7 @@ $(BUILD)/%.obj: %.c probe_win32.h Makefile | $(BUILD)
 $(BUILD)/probe_crt_gui.obj: probe_crt.c probe_win32.h Makefile | $(BUILD)
 	$(CLANG) $(CFLAGS) -DPROBE_GUI -c $< -o $@
 
-$(addprefix $(BUILD)/,$(addsuffix .exe,$(CONSOLE))): $(BUILD)/%.exe: $(BUILD)/%.obj $(BUILD)/probe_crt.obj $(LIBS)
+$(addprefix $(BUILD)/,$(addsuffix .exe,$(CONSOLE) $(BOOTED))): $(BUILD)/%.exe: $(BUILD)/%.obj $(BUILD)/probe_crt.obj $(LIBS)
 	$(LINK) /entry:mainCRTStartup /subsystem:console /out:$@ $< $(BUILD)/probe_crt.obj $(LIBS)
 
 $(addprefix $(BUILD)/,$(addsuffix .exe,$(GUI))): $(BUILD)/%.exe: $(BUILD)/%.obj $(BUILD)/probe_crt_gui.obj $(LIBS)
@@ -54,8 +57,8 @@ $(RUNNER): FORCE
 
 FORCE:
 
-check-imports: $(PROBES)
-	OBJDUMP=$(OBJDUMP) sh check-imports.sh $(COMPAT) $(PROBES)
+check-imports: $(PROBES) $(BUILD)/$(BOOTED).exe
+	OBJDUMP=$(OBJDUMP) sh check-imports.sh $(COMPAT) $^
 
 # The runner's report less the lines that vary from run to run (paths, load
 # addresses, sizes) and the per-import listing.

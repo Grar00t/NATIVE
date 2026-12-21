@@ -5,9 +5,10 @@
 #   make -f boot/uefi/Makefile uefi-boot  boot it under OVMF from a GPT disk
 #   make -f boot/uefi/Makefile uefi-test  boot the two failure-path test builds
 #
-# uefi-boot builds a GPT disk with one FAT32 EFI System partition holding
-# EFI/BOOT/BOOTX64.EFI and HELLO.TXT, boots it with no network, and passes
-# when the desktop starts and mounts that partition as D:.
+# uefi-boot builds a GPT disk with a FAT32 EFI System partition holding
+# EFI/BOOT/BOOTX64.EFI and a FAT32 data partition holding HELLO.TXT, boots it
+# with no network, and passes when the desktop starts, skips the first
+# partition and mounts the second as D:.
 
 BUILD     := build/uefi
 KERNEL    := build/desktop/kernel.bin
@@ -31,7 +32,8 @@ EFI_CFLAGS := -I$(BUILD) -target x86_64-unknown-windows -std=c11 -O2 -Wall -Wext
 # backup GPT.
 PART_FIRST   := 2048
 PART_SECTORS := 131072
-DISK_SECTORS := 135168
+DATA_FIRST   := 133120
+DISK_SECTORS := 266240
 
 .PHONY: all uefi-boot uefi-test uefi-test-stale-key uefi-test-small-map uefi-test-diag uefi-test-bad-kernel uefi-test-mode-1280 FORCE
 all: $(EFI)
@@ -58,24 +60,35 @@ $(EFI): $(BUILD)/loader.obj $(BUILD)/handoff.obj
 	$(LLD_LINK) /nologo /subsystem:efi_application /entry:efi_main /nodefaultlib \
 	    /out:$@ $(BUILD)/loader.obj $(BUILD)/handoff.obj
 
-# $(call esp_disk,efi,disk,esp,hello): a GPT disk whose one FAT32 EFI System
-# partition holds the EFI file as EFI/BOOT/BOOTX64.EFI and HELLO.TXT.
+# $(call esp_disk,efi,disk,esp,hello): a GPT disk whose FAT32 EFI System
+# partition holds the EFI file as EFI/BOOT/BOOTX64.EFI and whose second, a
+# FAT32 data partition, holds HELLO.TXT.
 define esp_disk
 rm -f $(2) $(3)
 printf 'HADEED FAT32 OK\n' > $(4)
 $(MKFS_FAT) -F 32 -s 1 -n HADEED -C $(3) $$(( $(PART_SECTORS) / 2 )) >/dev/null
 mmd -i $(3) ::/EFI ::/EFI/BOOT
 mcopy -i $(3) $(1) ::/EFI/BOOT/BOOTX64.EFI
-mcopy -i $(3) $(4) ::/HELLO.TXT
 truncate -s $$(( $(DISK_SECTORS) * 512 )) $(2)
-$(SGDISK) -n 1:$(PART_FIRST):+$(PART_SECTORS) -t 1:ef00 -c 1:HADEED $(2) >/dev/null
+$(SGDISK) -n 1:$(PART_FIRST):+$(PART_SECTORS) -t 1:ef00 -c 1:HADEED \
+    -n 2:$(DATA_FIRST):+$(PART_SECTORS) -t 2:0700 -c 2:DATA $(2) >/dev/null
 $(SGDISK) -p $(2) | grep -q "^ *1 *$(PART_FIRST) " || { echo "uefi-disk: no partition 1" >&2; exit 1; }
+$(SGDISK) -p $(2) | grep -q "^ *2 *$(DATA_FIRST) " || { echo "uefi-disk: no partition 2" >&2; exit 1; }
 dd if=$(3) of=$(2) bs=512 seek=$(PART_FIRST) conv=notrunc status=none
+rm -f $(3)
+$(MKFS_FAT) -F 32 -s 1 -n DATA -C $(3) $$(( $(PART_SECTORS) / 2 )) >/dev/null
+mcopy -i $(3) $(4) ::/HELLO.TXT
+dd if=$(3) of=$(2) bs=512 seek=$(DATA_FIRST) conv=notrunc status=none
 rm -f $(3)
 endef
 
 $(DISK): $(EFI) boot/uefi/Makefile
 	$(call esp_disk,$(EFI),$@,$(BUILD)/esp.img,$(BUILD)/hello.txt)
+
+# The log shows the EFI System partition skipped, partition 2 as D:, and no
+# later mount of a partition as C: or D:.
+esp_skipped = grep -aqx 'DISK_UEFI skip ESP' $$log && grep -aqE '^DISK_UEFI ahci0 partition 2$$' $$log && \
+    ! grep -aqE '^DISK_[CD] ' $$log
 
 uefi-boot: $(DISK)
 	@set -eu; log=$(abspath $(BUILD))/uefi-boot.log; : > $$log; \
@@ -88,8 +101,8 @@ uefi-boot: $(DISK)
 	n=0; while [ $$n -lt $(UEFI_BOOT_TIMEOUT) ] && kill -0 $$qpid 2>/dev/null && \
 	    ! grep -aEq 'HADEED_DESKTOP_READY|^DESKTOP_FAIL|^EXC$$|^HADEED_UEFI_FAIL' $$log; do sleep 1; n=$$((n + 1)); done; \
 	kill $$qpid 2>/dev/null || true; wait $$qpid 2>/dev/null || true; \
-	grep -aE '^(HADEED_UEFI|HADEED_DESKTOP_READY|DISK_UEFI|DESKTOP_FAIL|EXC$$)' $$log || true; \
-	grep -aq '^HADEED_UEFI_HANDOFF$$' $$log && grep -aq '^DISK_UEFI ahci0 partition ' $$log && \
+	grep -aE '^(HADEED_UEFI|HADEED_DESKTOP_READY|DISK_|DESKTOP_FAIL|EXC$$)' $$log || true; \
+	grep -aq '^HADEED_UEFI_HANDOFF$$' $$log && $(esp_skipped) && \
 	    grep -aq 'HADEED_DESKTOP_READY' $$log || { echo "uefi-boot: failed; log $$log" >&2; exit 1; }; \
 	echo "uefi-boot: passed"
 
@@ -144,7 +157,7 @@ $(QEMU) -machine q35,accel=tcg -m 512M -nic none -snapshot \
 n=0; while [ $$n -lt $(UEFI_BOOT_TIMEOUT) ] && kill -0 $$qpid 2>/dev/null && \
     ! grep -aEq '$(2)' $$log; do sleep 1; n=$$((n + 1)); done; \
 kill $$qpid 2>/dev/null || true; wait $$qpid 2>/dev/null || true; \
-grep -aE '^(HADEED_UEFI|HADEED_DESKTOP_READY|DISK_UEFI|DESKTOP_FAIL|EXC$$)' $$log || true
+grep -aE '^(HADEED_UEFI|HADEED_DESKTOP_READY|DISK_|DESKTOP_FAIL|EXC$$)' $$log || true
 endef
 
 uefi-test-stale-key: $(BUILD)/uefi-disk-stale-key.img
@@ -156,7 +169,7 @@ uefi-test-stale-key: $(BUILD)/uefi-disk-stale-key.img
 
 uefi-test-small-map: $(BUILD)/uefi-disk-small-map.img
 	@set -eu; $(call ovmf_run,small-map,HADEED_DESKTOP_READY|^DESKTOP_FAIL|^EXC$$|^HADEED_UEFI_FAIL); \
-	grep -aqx 'HADEED_UEFI_HANDOFF' $$log && grep -aq '^DISK_UEFI ahci0 partition ' $$log && \
+	grep -aqx 'HADEED_UEFI_HANDOFF' $$log && $(esp_skipped) && \
 	    grep -aq 'HADEED_DESKTOP_READY' $$log && ! grep -aq '^HADEED_UEFI_FAIL' $$log && \
 	    ! grep -aq '^DESKTOP_FAIL' $$log && ! grep -aqx 'EXC' $$log || \
 	    { echo "uefi-test-small-map: failed; log $$log" >&2; exit 1; }; \

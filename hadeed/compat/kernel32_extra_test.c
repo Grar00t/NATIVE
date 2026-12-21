@@ -210,6 +210,67 @@ static int test_wait_input(void *ctx)
     return 1;
 }
 
+/* A small set of files for the delete, sync and create hooks. */
+static struct { char name[32]; int exists; } g_mem_files[4];
+static unsigned g_mem_syncs;
+static uint32_t g_mem_delete_error;
+
+static int mem_find(const char *path)
+{
+    for (int i = 0; i < 4; ++i) {
+        if (g_mem_files[i].exists && w32_strieq(g_mem_files[i].name, path)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static uint32_t mem_file_read(void *ctx, const char *path, uint8_t *buf, size_t cap, size_t *out_size)
+{
+    (void)ctx;
+    (void)buf;
+    (void)cap;
+    if (mem_find(path) < 0) {
+        return WIN32_ERROR_FILE_NOT_FOUND;
+    }
+    *out_size = 0U;
+    return WIN32_ERROR_SUCCESS;
+}
+
+static uint32_t mem_file_create(void *ctx, const char *path)
+{
+    (void)ctx;
+    for (int i = 0; i < 4; ++i) {
+        if (!g_mem_files[i].exists) {
+            snprintf(g_mem_files[i].name, sizeof(g_mem_files[i].name), "%s", path);
+            g_mem_files[i].exists = 1;
+            return WIN32_ERROR_SUCCESS;
+        }
+    }
+    return WIN32_ERROR_ACCESS_DENIED;
+}
+
+static uint32_t mem_file_sync(void *ctx, const char *path)
+{
+    (void)ctx;
+    ++g_mem_syncs;
+    return mem_find(path) >= 0 ? WIN32_ERROR_SUCCESS : WIN32_ERROR_NOT_READY;
+}
+
+static uint32_t mem_file_delete(void *ctx, const char *path)
+{
+    const int i = mem_find(path);
+    (void)ctx;
+    if (g_mem_delete_error != WIN32_ERROR_SUCCESS) {
+        return g_mem_delete_error;
+    }
+    if (i < 0) {
+        return WIN32_ERROR_FILE_NOT_FOUND;
+    }
+    g_mem_files[i].exists = 0;
+    return WIN32_ERROR_SUCCESS;
+}
+
 static win32_platform_hooks_t g_test_hooks = {
     .console_write = test_console_write,
     .console_read = test_console_read,
@@ -2880,6 +2941,104 @@ int main(void)
         win32_user32_gdi_reset(&rt);
     }
 
-    printf("KERNEL32_EXTRA_TEST=PASS apis=%zu\n", count);
+    /* ---- DeleteFileA, FlushFileBuffers and CREATE_NEW ---- */
+    {
+        const win32_platform_hooks_t saved = g_test_hooks;
+        const win32_api_fn_t fn_delete = find_api(tbl, count, "DeleteFileA");
+        const win32_api_fn_t fn_flush = find_api(tbl, count, "FlushFileBuffers");
+        CHECK(fn_delete != NULL && fn_flush != NULL, 2200);
+        const char *const path = "D:\\A.TXT";
+        const uint64_t del[1] = { (uint64_t)(uintptr_t)path };
+        const uint64_t del_same[1] = { (uint64_t)(uintptr_t)"d://a.txt" };
+        uint64_t open_args[7] = { (uint64_t)(uintptr_t)path, WIN32_GENERIC_READ,
+                                  WIN32_FILE_SHARE_READ | WIN32_FILE_SHARE_WRITE | WIN32_FILE_SHARE_DELETE,
+                                  0ULL, WIN32_OPEN_EXISTING, 0ULL, 0ULL };
+        uint64_t h[1];
+
+        /* Without the hooks both calls are not supported. */
+        CHECK(fn_delete(del) == WIN32_FALSE &&
+              win32_get_last_error(&rt) == WIN32_ERROR_NOT_SUPPORTED, 2201);
+        g_test_hooks.file_read = mem_file_read;
+        (void)mem_file_create(NULL, path);
+        h[0] = fn_createfile(open_args);
+        CHECK(h[0] != WIN32_INVALID_HANDLE_VALUE, 2202);
+        CHECK(fn_flush(h) == WIN32_FALSE &&
+              win32_get_last_error(&rt) == WIN32_ERROR_NOT_SUPPORTED, 2203);
+        g_test_hooks.file_create = mem_file_create;
+        g_test_hooks.file_sync = mem_file_sync;
+        g_test_hooks.file_delete = mem_file_delete;
+
+        /* FlushFileBuffers: a disk file reaches the hook, nothing else does. */
+        CHECK(fn_flush(h) == WIN32_TRUE && g_mem_syncs == 1U &&
+              win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 2204);
+        const uint64_t console[1] = { h_stdout };
+        CHECK(fn_flush(console) == WIN32_FALSE && g_mem_syncs == 1U &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_HANDLE, 2205);
+
+        /* An open handle blocks the delete, under any spelling of the path. */
+        CHECK(fn_delete(del) == WIN32_FALSE && mem_find(path) >= 0 &&
+              win32_get_last_error(&rt) == WIN32_ERROR_SHARING_VIOLATION, 2206);
+        CHECK(fn_delete(del_same) == WIN32_FALSE && mem_find(path) >= 0 &&
+              win32_get_last_error(&rt) == WIN32_ERROR_SHARING_VIOLATION, 2207);
+        CHECK(fn_close(h) == WIN32_TRUE, 2208);
+        CHECK(fn_flush(h) == WIN32_FALSE && g_mem_syncs == 1U &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_HANDLE, 2209);
+
+        /* A hook error is passed on and the file stays. */
+        g_mem_delete_error = WIN32_ERROR_NOT_READY;
+        CHECK(fn_delete(del) == WIN32_FALSE && mem_find(path) >= 0 &&
+              win32_get_last_error(&rt) == WIN32_ERROR_NOT_READY, 2210);
+        g_mem_delete_error = WIN32_ERROR_SUCCESS;
+
+        CHECK(fn_delete(del) == WIN32_TRUE && mem_find(path) < 0 &&
+              win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 2211);
+        CHECK(fn_createfile(open_args) == WIN32_INVALID_HANDLE_VALUE &&
+              win32_get_last_error(&rt) == WIN32_ERROR_FILE_NOT_FOUND, 2212);
+        CHECK(fn_delete(del) == WIN32_FALSE &&
+              win32_get_last_error(&rt) == WIN32_ERROR_FILE_NOT_FOUND, 2213);
+
+        /* CREATE_NEW after the delete; what a new file cannot honor fails. */
+        open_args[4] = WIN32_CREATE_NEW;
+        open_args[5] = 0x1ULL; /* FILE_ATTRIBUTE_READONLY */
+        CHECK(fn_createfile(open_args) == WIN32_INVALID_HANDLE_VALUE && mem_find(path) < 0 &&
+              win32_get_last_error(&rt) == WIN32_ERROR_NOT_SUPPORTED, 2214);
+        open_args[5] = WIN32_FILE_ATTRIBUTE_NORMAL;
+        h[0] = fn_createfile(open_args);
+        CHECK(h[0] != WIN32_INVALID_HANDLE_VALUE && mem_find(path) >= 0 &&
+              win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 2215);
+        CHECK(fn_close(h) == WIN32_TRUE, 2216);
+        CHECK(fn_createfile(open_args) == WIN32_INVALID_HANDLE_VALUE &&
+              win32_get_last_error(&rt) == WIN32_ERROR_FILE_EXISTS, 2217);
+
+        const uint64_t null_path[1] = { 0ULL };
+        const uint64_t empty_path[1] = { (uint64_t)(uintptr_t)"" };
+        CHECK(fn_delete(null_path) == WIN32_FALSE &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_PARAMETER, 2218);
+        CHECK(fn_delete(empty_path) == WIN32_FALSE &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_PARAMETER, 2219);
+        char long_path[300];
+        memset(long_path, 'a', sizeof(long_path) - 1U);
+        long_path[sizeof(long_path) - 1U] = '\0';
+        const uint64_t del_long[1] = { (uint64_t)(uintptr_t)long_path };
+        CHECK(fn_delete(del_long) == WIN32_FALSE &&
+              win32_get_last_error(&rt) == WIN32_ERROR_FILENAME_EXCED_RANGE, 2220);
+
+        /* Only the delete hook missing. */
+        g_test_hooks.file_delete = NULL;
+        CHECK(fn_delete(del) == WIN32_FALSE && mem_find(path) >= 0 &&
+              win32_get_last_error(&rt) == WIN32_ERROR_NOT_SUPPORTED, 2221);
+        g_test_hooks = saved;
+    }
+
+    /* Export table sizes: kernel32, then with user32, gdi32 and msvcrt. */
+    size_t user32_count = 0U, gdi32_count = 0U, msvcrt_count = 0U;
+    (void)win32_user32_exports(&user32_count);
+    (void)win32_gdi32_exports(&gdi32_count);
+    (void)win32_msvcrt_exports(&msvcrt_count);
+    const size_t total_exports = count + user32_count + gdi32_count + msvcrt_count;
+    CHECK(count == 131U, 2230);
+    CHECK(total_exports == 256U, 2231);
+
+    printf("KERNEL32_EXTRA_TEST=PASS apis=%zu exports=%zu\n", count, total_exports);
     return 0;
 }

@@ -379,7 +379,10 @@ static const win32_platform_hooks_t g_e2e_hooks = {
 #else
     win32_host_protect_memory,
 #endif
-    NULL   /* wait_input: no event source, GetMessage ends with WM_QUIT */
+    NULL,  /* wait_input: no event source, GetMessage ends with WM_QUIT */
+    NULL,  /* file_create, file_sync, file_delete: files are read-only here */
+    NULL,
+    NULL
 };
 
 static int str_contains(const char *haystack, const char *needle) {

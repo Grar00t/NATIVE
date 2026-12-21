@@ -1640,18 +1640,51 @@ static void win32_hook_console(void *ctx, int is_stderr, const char *data, size_
     }
 }
 
-static uint32_t win32_hook_file_read(void *ctx, const char *path, uint8_t *buf, size_t cap, size_t *out_size)
+/* The volume a Win32 path names: its drive letter's, else D:. */
+static const struct fat32_fs *win32_path_volume(const char *path)
 {
-    (void)ctx;
-    const struct fat32_fs *fs = path[0] && path[1] == ':' ? volume_of(path[0]) : volume_of('D');
-    if (!fs) return WIN32_ERROR_NOT_READY;
-    const int rc = fat32_read_file(fs, path, buf, cap, out_size);
+    return path[0] && path[1] == ':' ? volume_of(path[0]) : volume_of('D');
+}
+
+static uint32_t win32_fat32_error(int rc)
+{
     if (rc == FAT32_OK) return WIN32_ERROR_SUCCESS;
     if (rc == FAT32_ERR_NOT_FOUND) return WIN32_ERROR_FILE_NOT_FOUND;
     if (rc == FAT32_ERR_NOT_DIR) return WIN32_ERROR_PATH_NOT_FOUND;
     if (rc == FAT32_ERR_TOO_LARGE) return WIN32_ERROR_NOT_ENOUGH_MEMORY;
-    /* IS_DIR, and IO/BAD_FS/CORRUPT_FAT with no closer Win32 code wired. */
+    /* IS_DIR, READ_ONLY, and IO/BAD_FS/CORRUPT_FAT with no closer Win32 code wired. */
     return WIN32_ERROR_ACCESS_DENIED;
+}
+
+static uint32_t win32_hook_file_read(void *ctx, const char *path, uint8_t *buf, size_t cap, size_t *out_size)
+{
+    (void)ctx;
+    const struct fat32_fs *fs = win32_path_volume(path);
+    return fs ? win32_fat32_error(fat32_read_file(fs, path, buf, cap, out_size)) : WIN32_ERROR_NOT_READY;
+}
+
+static uint32_t win32_hook_file_create(void *ctx, const char *path)
+{
+    (void)ctx;
+    const struct fat32_fs *fs = win32_path_volume(path);
+    if (!fs) return WIN32_ERROR_NOT_READY;
+    const int rc = fat32_create_file(fs, path, 0, 0U);
+    /* For a file being created, what was not found is its directory. */
+    return rc == FAT32_ERR_NOT_FOUND ? WIN32_ERROR_PATH_NOT_FOUND : win32_fat32_error(rc);
+}
+
+static uint32_t win32_hook_file_sync(void *ctx, const char *path)
+{
+    (void)ctx;
+    const struct fat32_fs *fs = win32_path_volume(path);
+    return fs ? win32_fat32_error(fat32_sync(fs)) : WIN32_ERROR_NOT_READY;
+}
+
+static uint32_t win32_hook_file_delete(void *ctx, const char *path)
+{
+    (void)ctx;
+    const struct fat32_fs *fs = win32_path_volume(path);
+    return fs ? win32_fat32_error(fat32_unlink(fs, path)) : WIN32_ERROR_NOT_READY;
 }
 
 static void win32_hook_fill_rect(void *ctx, int x, int y, int w, int h, uint32_t abgr)
@@ -1870,7 +1903,8 @@ static void run_win32_file(const char *name)
         win32_hook_fill_rect, win32_hook_blit_pixels, win32_hook_text_out,
         win32_hook_fb_w, win32_hook_fb_h, win32_hook_poll_input, 0,
         win32_hook_tick_ms, win32_hook_unix_ms, win32_hook_sleep_ms,
-        win32_hook_console_read, win32_hook_protect_memory, win32_hook_wait_input
+        win32_hook_console_read, win32_hook_protect_memory, win32_hook_wait_input,
+        win32_hook_file_create, win32_hook_file_sync, win32_hook_file_delete
     };
     char path[TERM_COLS + 4];
     size_t size = 0U;
@@ -3049,9 +3083,24 @@ static int mount_partition(struct fat32_fs *fs, struct partition_reader *part)
     return 1;
 }
 
+/* The GPT type of an EFI System Partition, C12A7328-F81F-11D2-BA4B-
+ * 00A0C93EC93B as stored on disk. It holds the machine's boot files, so it
+ * never gets a drive letter. */
+static int partition_is_esp(const struct partition *p)
+{
+    static const uint8_t ESP_TYPE_GUID[16] = {
+        0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11,
+        0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B
+    };
+    for (unsigned i = 0; i < sizeof ESP_TYPE_GUID; ++i)
+        if (p->type_guid[i] != ESP_TYPE_GUID[i]) return 0;
+    return 1;
+}
+
 /* After a UEFI boot the disks are the machine's own: there is no IDE boot
  * image or test volume. Uses the first FAT32 volume found, on a whole disk
- * or in a GPT or MBR partition, as D:, and starts without one otherwise. */
+ * or in a GPT or MBR partition other than the EFI System Partition, as D:,
+ * and starts without one otherwise. */
 static void find_storage_fat32(void)
 {
     static struct partition parts[PARTITION_SCAN_MAX];
@@ -3071,6 +3120,7 @@ static void find_storage_fat32(void)
         for (int k = 0; k < n && !disk_ready; ++k) {
             const struct partition *p = &parts[k];
             if (p->first_lba == 0U || p->last_lba < p->first_lba || p->last_lba >= dev->sectors) continue;
+            if (partition_is_esp(p)) { debug_text("DISK_UEFI skip ESP\n"); continue; }
             disk_partition.dev = dev;
             disk_partition.first = p->first_lba;
             disk_partition.sectors = p->last_lba - p->first_lba + 1U;
@@ -3232,6 +3282,7 @@ static void mount_volumes(void)
         for (int k = 0; k < n && k < PARTITION_SCAN_MAX; ++k) {
             const struct partition *p = &parts[k];
             if (p->first_lba == 0U || p->last_lba < p->first_lba || p->last_lba >= dev->sectors) continue;
+            if (partition_is_esp(p)) continue;
             (void)mount_source(dev, p->first_lba, p->last_lba - p->first_lba + 1U, 0);
         }
     }
@@ -3382,6 +3433,11 @@ void kmain(void)
         } else {
             debug_text("DESKTOP_CLOCK unavailable\n");
         }
+    }
+    /* QEMU-only: win32-file-boot runs its probe from a scratch D:. */
+    if (fw_cfg_has_file("opt/hadeed/win32-file-test")) {
+        term_run("win32 D:\\DEL.EXE");
+        fat32_persist_power_off();
     }
 
     int irq_reported = 0;

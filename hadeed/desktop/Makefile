@@ -313,6 +313,30 @@ check-storage: $(IMAGE) $(BUILD)/fat32-d.img
 	grep -E 'AHCI_TEST|NVME_TEST|READY' /tmp/hadeed-storage.log; \
 	grep -q 'AHCI_TEST=PASS' /tmp/hadeed-storage.log && grep -q 'NVME_TEST=PASS' /tmp/hadeed-storage.log && grep -q 'HADEED_DESKTOP_READY' /tmp/hadeed-storage.log && grep -q '^BLKDEV_FAT32 ahci0=PASS' /tmp/hadeed-storage.log && grep -q '^BLKDEV_FAT32 nvme0=PASS' /tmp/hadeed-storage.log && grep -q '^DISK_FALLBACK ahci0$$' /tmp/hadeed-storage.log && echo STORAGE_CHECK=PASS
 
+# Runs tests/win32_probes/del.c from a scratch copy of the D: image, so
+# DeleteFileA, FlushFileBuffers and CREATE_NEW reach the real FAT32 volume,
+# then checks the image on the host.
+.PHONY: win32-file-boot
+win32-file-boot: $(IMAGE) $(BUILD)/fat32-d.img
+	$(MAKE) -C ../tests/win32_probes ../../build/win32_probes/del.exe
+	@set -eu; b=$(abspath $(BUILD)); img=$$b/win32-file.img; log=$$b/win32-file-boot.log; \
+	cp $$b/fat32-d.img $$img; : > $$log; \
+	mcopy -i $$img ../build/win32_probes/del.exe ::/DEL.EXE; \
+	mcopy -i $$img $$b/hello.txt ::/VICTIM.TXT; mcopy -i $$img $$b/multi.bin ::/GONE.BIN; \
+	timeout -k 2 $(BOOT_TEST_TIMEOUT) $(QEMU) -machine pc,accel=tcg -m 64M -vga std -nic none \
+	    -drive file=$(IMAGE),format=raw,if=ide,index=0,media=disk,snapshot=on \
+	    -drive file=$$img,format=raw,if=ide,index=1,media=disk -boot c \
+	    -fw_cfg name=opt/hadeed/win32-file-test,string=1 -display none -serial none -monitor none \
+	    -debugcon file:$$log -global isa-debugcon.iobase=0xe9 -no-reboot || \
+	    { echo "win32-file-boot: QEMU did not exit by itself" >&2; tail -5 $$log >&2; exit 1; }; \
+	grep -aE '^(DEL |DESKTOP_WIN32_(EXIT|TRAP)|DESKTOP_FAIL)' $$log | tail -20; \
+	grep -aq '^DEL_PROBE=PASS' $$log || { echo "win32-file-boot: probe failed; log $$log" >&2; exit 1; }; \
+	$(FSCK_FAT) -n $$img; \
+	if mdir -b -i $$img ::/ | grep -q GONE.BIN; then echo "GONE.BIN is still there" >&2; exit 1; fi; \
+	mdir -b -i $$img ::/ | grep -q VICTIM.TXT; test "$$(mtype -i $$img ::/VICTIM.TXT | wc -c)" -eq 0; \
+	mtype -i $$img ::/HELLO.TXT | cmp - $$b/hello.txt; \
+	echo "win32-file-boot: passed, host sees GONE.BIN deleted and VICTIM.TXT new and empty"
+
 # Boots with PS/2 off and a USB keyboard and mouse on xHCI, sends input over
 # QMP on the emulator's stdio, and requires a HID report from each device.
 $(BUILD)/check-usb: tests/check_usb.c $(BUILD)/qmp-json.o

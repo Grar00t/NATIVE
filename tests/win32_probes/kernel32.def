@@ -1,6 +1,11 @@
 LIBRARY kernel32.dll
 EXPORTS
+    CloseHandle
+    CreateFileA
+    DeleteFileA
+    FlushFileBuffers
     GetCommandLineA
+    GetLastError
     GetModuleHandleA
     GetStdHandle
     GetTickCount

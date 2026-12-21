@@ -78,6 +78,13 @@ typedef struct {
      * carry screen coordinates in lParam (x low 16 bits, y high 16 bits,
      * both signed); user32 routes them to the window under the point. */
     int (*wait_input)(void *ctx);
+    /* Changes to files, by the paths file_read takes. Each returns
+     * WIN32_ERROR_SUCCESS or a Win32 error, and NULL means the platform
+     * cannot do it. file_create makes a new empty file; file_sync flushes
+     * the volume that holds path; file_delete removes a file. */
+    uint32_t (*file_create)(void *ctx, const char *path);
+    uint32_t (*file_sync)(void *ctx, const char *path);
+    uint32_t (*file_delete)(void *ctx, const char *path);
 } win32_platform_hooks_t;
 
 #ifndef PE_FREESTANDING
