@@ -23,6 +23,23 @@ static win32_api_fn_t g_heap_alloc_fn;
 static win32_api_fn_t g_heap_realloc_fn;
 static win32_api_fn_t g_heap_free_fn;
 
+/* Global/Local memory objects. Fixed allocations are identified by their
+ * pointer; moveable allocations by a synthetic handle, so Lock/Unlock/Free
+ * can validate the object and track the lock count instead of succeeding
+ * on any non-null value. */
+#define K32X_GLOBAL_HANDLE_BASE 0x4B3332474C4F0000ULL
+#define K32X_MAX_GLOBAL_BLOCKS  128U
+
+typedef struct {
+    uint64_t ptr;
+    uint64_t size;
+    uint32_t lock_count;
+    uint8_t  active;
+    uint8_t  moveable;
+} k32x_global_entry_t;
+
+static k32x_global_entry_t g_global_blocks[K32X_MAX_GLOBAL_BLOCKS];
+
 typedef struct {
     const char *dll_name;
     const char *path;
@@ -890,7 +907,26 @@ static uint64_t k32x_IsDebuggerPresent(const uint64_t *args)
     return 0ULL;
 }
 
-static uint64_t k32x_GlobalAlloc(const uint64_t *args)
+static k32x_global_entry_t *k32x_global_lookup(uint64_t value)
+{
+    if (value > K32X_GLOBAL_HANDLE_BASE &&
+        value <= K32X_GLOBAL_HANDLE_BASE + K32X_MAX_GLOBAL_BLOCKS) {
+        k32x_global_entry_t *entry =
+            &g_global_blocks[value - K32X_GLOBAL_HANDLE_BASE - 1ULL];
+        return (entry->active != 0U && entry->moveable != 0U) ? entry : NULL;
+    }
+    for (size_t i = 0U; i < K32X_MAX_GLOBAL_BLOCKS; ++i) {
+        if (g_global_blocks[i].active != 0U &&
+            g_global_blocks[i].moveable == 0U &&
+            g_global_blocks[i].ptr == value) {
+            return &g_global_blocks[i];
+        }
+    }
+    return NULL;
+}
+
+static uint64_t k32x_global_alloc_impl(const uint64_t *args,
+                                       uint32_t known_flags)
 {
     win32_runtime_t *rt = win32_runtime_active();
     const uint32_t flags = (uint32_t)args[0];
@@ -898,6 +934,21 @@ static uint64_t k32x_GlobalAlloc(const uint64_t *args)
 
     if (rt == NULL || rt->peb == NULL) {
         win32_set_last_error(rt, WIN32_ERROR_INVALID_HANDLE);
+        return 0ULL;
+    }
+    if ((flags & ~known_flags) != 0U) {
+        win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
+        return 0ULL;
+    }
+    size_t slot = K32X_MAX_GLOBAL_BLOCKS;
+    for (size_t i = 0U; i < K32X_MAX_GLOBAL_BLOCKS; ++i) {
+        if (g_global_blocks[i].active == 0U) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot == K32X_MAX_GLOBAL_BLOCKS) {
+        win32_set_last_error(rt, WIN32_ERROR_NOT_ENOUGH_MEMORY);
         return 0ULL;
     }
     k32x_resolve_heap_exports();
@@ -910,17 +961,61 @@ static uint64_t k32x_GlobalAlloc(const uint64_t *args)
         (flags & WIN32_GMEM_ZEROINIT) != 0U ? (uint64_t)WIN32_HEAP_ZERO_MEMORY : 0ULL,
         bytes
     };
-    return g_heap_alloc_fn(heap_args);
+    const uint64_t ptr = g_heap_alloc_fn(heap_args);
+    if (ptr == 0ULL) {
+        return 0ULL; /* HeapAlloc set the error */
+    }
+    g_global_blocks[slot].ptr = ptr;
+    g_global_blocks[slot].size = bytes;
+    g_global_blocks[slot].lock_count = 0U;
+    g_global_blocks[slot].active = 1U;
+    g_global_blocks[slot].moveable =
+        (flags & WIN32_GMEM_MOVEABLE) != 0U ? 1U : 0U;
+    return g_global_blocks[slot].moveable != 0U
+        ? K32X_GLOBAL_HANDLE_BASE + (uint64_t)slot + 1ULL
+        : ptr;
 }
 
-static uint64_t k32x_GlobalReAlloc(const uint64_t *args)
+static uint64_t k32x_GlobalAlloc(const uint64_t *args)
+{
+    return k32x_global_alloc_impl(args,
+        WIN32_GMEM_MOVEABLE | WIN32_GMEM_NOCOMPACT | WIN32_GMEM_NODISCARD |
+        WIN32_GMEM_ZEROINIT | WIN32_GMEM_DISCARDABLE |
+        WIN32_GMEM_NOT_BANKED | WIN32_GMEM_DDESHARE);
+}
+
+static uint64_t k32x_LocalAlloc(const uint64_t *args)
+{
+    return k32x_global_alloc_impl(args,
+        WIN32_LMEM_MOVEABLE | WIN32_LMEM_NOCOMPACT | WIN32_LMEM_NODISCARD |
+        WIN32_LMEM_ZEROINIT | WIN32_LMEM_DISCARDABLE | WIN32_LMEM_DDESHARE);
+}
+
+static uint64_t k32x_global_realloc_impl(const uint64_t *args,
+                                         uint32_t known_flags)
 {
     win32_runtime_t *rt = win32_runtime_active();
-    uint8_t *ptr = (uint8_t *)(uintptr_t)args[0];
+    const uint64_t value = args[0];
     const uint64_t bytes = args[1];
     const uint32_t flags = (uint32_t)args[2];
 
-    if (rt == NULL || rt->peb == NULL || ptr == NULL) {
+    if (rt == NULL || rt->peb == NULL || value == 0ULL) {
+        win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
+        return 0ULL;
+    }
+    /* GMEM_MODIFY attribute conversion is not modeled; reject it instead
+     * of silently keeping the old attributes. */
+    if ((flags & ~known_flags) != 0U ||
+        (flags & WIN32_GMEM_MODIFY) != 0U) {
+        win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
+        return 0ULL;
+    }
+    k32x_global_entry_t *entry = k32x_global_lookup(value);
+    if (entry == NULL) {
+        win32_set_last_error(rt, WIN32_ERROR_INVALID_HANDLE);
+        return 0ULL;
+    }
+    if (entry->moveable != 0U && entry->lock_count > 0U) {
         win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
         return 0ULL;
     }
@@ -932,80 +1027,134 @@ static uint64_t k32x_GlobalReAlloc(const uint64_t *args)
     const uint64_t heap_args[4] = {
         rt->peb->ProcessHeap,
         (flags & WIN32_GMEM_ZEROINIT) != 0U ? (uint64_t)WIN32_HEAP_ZERO_MEMORY : 0ULL,
-        (uint64_t)(uintptr_t)ptr,
+        entry->ptr,
         bytes
     };
-    return g_heap_realloc_fn(heap_args);
+    const uint64_t new_ptr = g_heap_realloc_fn(heap_args);
+    if (new_ptr == 0ULL) {
+        return 0ULL; /* HeapReAlloc set the error, block unchanged */
+    }
+    entry->ptr = new_ptr;
+    entry->size = bytes;
+    return entry->moveable != 0U ? value : new_ptr;
 }
 
-static uint64_t k32x_GlobalFree(const uint64_t *args)
+static uint64_t k32x_GlobalReAlloc(const uint64_t *args)
+{
+    return k32x_global_realloc_impl(args,
+        WIN32_GMEM_MOVEABLE | WIN32_GMEM_ZEROINIT | WIN32_GMEM_MODIFY |
+        WIN32_GMEM_DISCARDABLE);
+}
+
+static uint64_t k32x_LocalReAlloc(const uint64_t *args)
+{
+    return k32x_global_realloc_impl(args,
+        WIN32_LMEM_MOVEABLE | WIN32_LMEM_ZEROINIT | WIN32_LMEM_MODIFY |
+        WIN32_LMEM_DISCARDABLE);
+}
+
+static uint64_t k32x_global_free_impl(const uint64_t *args)
 {
     win32_runtime_t *rt = win32_runtime_active();
-    void *ptr = (void *)(uintptr_t)args[0];
+    const uint64_t value = args[0];
 
-    if (ptr == NULL) {
+    if (value == 0ULL) {
         win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
         return 0ULL;
     }
     if (rt == NULL || rt->peb == NULL) {
         win32_set_last_error(rt, WIN32_ERROR_INVALID_HANDLE);
-        return (uint64_t)(uintptr_t)ptr;
+        return value;
+    }
+    k32x_global_entry_t *entry = k32x_global_lookup(value);
+    if (entry == NULL) {
+        win32_set_last_error(rt, WIN32_ERROR_INVALID_HANDLE);
+        return value;
     }
     k32x_resolve_heap_exports();
     if (g_heap_free_fn == NULL) {
         win32_set_last_error(rt, WIN32_ERROR_PROC_NOT_FOUND);
-        return (uint64_t)(uintptr_t)ptr;
+        return value;
     }
-    const uint64_t heap_args[3] = { rt->peb->ProcessHeap, 0ULL, (uint64_t)(uintptr_t)ptr };
-    return g_heap_free_fn(heap_args) == WIN32_TRUE ? 0ULL : (uint64_t)(uintptr_t)ptr;
-}
-
-static uint64_t k32x_GlobalLock(const uint64_t *args)
-{
-    win32_runtime_t *rt = win32_runtime_active();
-    void *ptr = (void *)(uintptr_t)args[0];
-    if (ptr == NULL) {
-        win32_set_last_error(rt, WIN32_ERROR_INVALID_HANDLE);
-        return 0ULL;
+    const uint64_t heap_args[3] = { rt->peb->ProcessHeap, 0ULL, entry->ptr };
+    if (g_heap_free_fn(heap_args) != WIN32_TRUE) {
+        return value; /* HeapFree set the error */
     }
-    win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
-    return (uint64_t)(uintptr_t)ptr;
+    entry->ptr = 0ULL;
+    entry->size = 0ULL;
+    entry->lock_count = 0U;
+    entry->active = 0U;
+    entry->moveable = 0U;
+    return 0ULL;
 }
 
-static uint64_t k32x_GlobalUnlock(const uint64_t *args)
+static uint64_t k32x_GlobalFree(const uint64_t *args)
 {
-    win32_runtime_t *rt = win32_runtime_active();
-    if (args[0] == 0ULL) {
-        win32_set_last_error(rt, WIN32_ERROR_INVALID_HANDLE);
-        return WIN32_FALSE;
-    }
-    win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
-    return WIN32_TRUE;
-}
-
-static uint64_t k32x_LocalAlloc(const uint64_t *args)
-{
-    return k32x_GlobalAlloc(args);
-}
-
-static uint64_t k32x_LocalReAlloc(const uint64_t *args)
-{
-    return k32x_GlobalReAlloc(args);
+    return k32x_global_free_impl(args);
 }
 
 static uint64_t k32x_LocalFree(const uint64_t *args)
 {
-    return k32x_GlobalFree(args);
+    return k32x_global_free_impl(args);
+}
+
+static uint64_t k32x_global_lock_impl(const uint64_t *args)
+{
+    win32_runtime_t *rt = win32_runtime_active();
+    k32x_global_entry_t *entry = k32x_global_lookup(args[0]);
+
+    if (entry == NULL) {
+        win32_set_last_error(rt, WIN32_ERROR_INVALID_HANDLE);
+        return 0ULL;
+    }
+    if (entry->moveable != 0U) {
+        ++entry->lock_count;
+    }
+    win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+    return entry->ptr;
+}
+
+static uint64_t k32x_GlobalLock(const uint64_t *args)
+{
+    return k32x_global_lock_impl(args);
 }
 
 static uint64_t k32x_LocalLock(const uint64_t *args)
 {
-    return k32x_GlobalLock(args);
+    return k32x_global_lock_impl(args);
+}
+
+static uint64_t k32x_global_unlock_impl(const uint64_t *args)
+{
+    win32_runtime_t *rt = win32_runtime_active();
+    k32x_global_entry_t *entry = k32x_global_lookup(args[0]);
+
+    if (entry == NULL) {
+        win32_set_last_error(rt, WIN32_ERROR_INVALID_HANDLE);
+        return WIN32_FALSE;
+    }
+    if (entry->moveable == 0U) {
+        win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+        return WIN32_TRUE;
+    }
+    if (entry->lock_count == 0U) {
+        win32_set_last_error(rt, WIN32_ERROR_NOT_LOCKED);
+        return WIN32_FALSE;
+    }
+    --entry->lock_count;
+    win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+    /* FALSE with NO_ERROR means the count reached zero. */
+    return entry->lock_count > 0U ? WIN32_TRUE : WIN32_FALSE;
+}
+
+static uint64_t k32x_GlobalUnlock(const uint64_t *args)
+{
+    return k32x_global_unlock_impl(args);
 }
 
 static uint64_t k32x_LocalUnlock(const uint64_t *args)
 {
-    return k32x_GlobalUnlock(args);
+    return k32x_global_unlock_impl(args);
 }
 
 static uint64_t k32x_InitializeCriticalSection(const uint64_t *args)
@@ -1854,6 +2003,7 @@ void win32_kernel32_extra_reset(void)
     memset(g_tls_values, 0, sizeof(g_tls_values));
     g_console_mode = K32X_DEFAULT_CONSOLE_MODE;
     g_unhandled_filter = 0ULL;
+    memset(g_global_blocks, 0, sizeof(g_global_blocks));
     for (size_t i = 0U; i < K32X_MODULE_COUNT; ++i) {
         g_modules[i].load_count = 0U;
         g_modules[i].import_ref = 0U;

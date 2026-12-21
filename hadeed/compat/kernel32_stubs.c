@@ -442,6 +442,10 @@ static uint64_t k32_HeapAlloc(const uint64_t *args) {
         win32_set_last_error(rt, WIN32_ERROR_INVALID_HANDLE);
         return 0ULL;
     }
+    if ((flags & ~(WIN32_HEAP_NO_SERIALIZE | WIN32_HEAP_ZERO_MEMORY)) != 0U) {
+        win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
+        return 0ULL;
+    }
 
     uint32_t slot = K32_MAX_HEAP_BLOCKS;
     for (uint32_t i = 0U; i < K32_MAX_HEAP_BLOCKS; ++i) {
@@ -492,6 +496,11 @@ static uint64_t k32_HeapReAlloc(const uint64_t *args) {
         win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
         return 0ULL;
     }
+    if ((flags & ~(WIN32_HEAP_NO_SERIALIZE | WIN32_HEAP_ZERO_MEMORY |
+                    WIN32_HEAP_REALLOC_IN_PLACE_ONLY)) != 0U) {
+        win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
+        return 0ULL;
+    }
 
     for (uint32_t i = 0U; i < K32_MAX_HEAP_BLOCKS; ++i) {
         if (g_heap_blocks[i].active && g_heap_blocks[i].ptr == old_ptr) {
@@ -499,6 +508,11 @@ static uint64_t k32_HeapReAlloc(const uint64_t *args) {
             const size_t old_req = g_heap_blocks[i].req_size;
             size_t new_cap = 0U;
             if (!align_heap_bytes(bytes, &new_cap)) {
+                win32_set_last_error(rt, WIN32_ERROR_NOT_ENOUGH_MEMORY);
+                return 0ULL;
+            }
+            if (new_cap > cap &&
+                (flags & WIN32_HEAP_REALLOC_IN_PLACE_ONLY) != 0U) {
                 win32_set_last_error(rt, WIN32_ERROR_NOT_ENOUGH_MEMORY);
                 return 0ULL;
             }
@@ -542,11 +556,15 @@ static uint64_t k32_HeapReAlloc(const uint64_t *args) {
 static uint64_t k32_HeapFree(const uint64_t *args) {
     win32_runtime_t *rt = win32_runtime_active();
     const win32_handle_t heap = args[0];
-    (void)args[1]; /* dwFlags */
+    const uint32_t flags = (uint32_t)args[1];
     void *ptr = (void *)(uintptr_t)args[2];
 
     if (rt == NULL || rt->peb == NULL || heap != rt->peb->ProcessHeap) {
         win32_set_last_error(rt, WIN32_ERROR_INVALID_HANDLE);
+        return WIN32_FALSE;
+    }
+    if ((flags & ~WIN32_HEAP_NO_SERIALIZE) != 0U) {
+        win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
         return WIN32_FALSE;
     }
     if (ptr == NULL) {

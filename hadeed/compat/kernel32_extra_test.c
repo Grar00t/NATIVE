@@ -461,6 +461,105 @@ int main(void)
     CHECK(fn_load_w(mod_args) == 0ULL &&
           win32_get_last_error(&rt) == WIN32_ERROR_MOD_NOT_FOUND, 1322);
 
+    /* Heap flags and in-place realloc. */
+    const win32_api_fn_t fn_heap_alloc = find_api(tbl, count, "HeapAlloc");
+    const win32_api_fn_t fn_heap_realloc = find_api(tbl, count, "HeapReAlloc");
+    const win32_api_fn_t fn_heap_free = find_api(tbl, count, "HeapFree");
+    const win32_api_fn_t fn_get_heap = find_api(tbl, count, "GetProcessHeap");
+    CHECK(fn_heap_alloc != NULL && fn_heap_realloc != NULL &&
+          fn_heap_free != NULL && fn_get_heap != NULL, 1400);
+    const uint64_t heap = fn_get_heap(NULL);
+    CHECK(heap != 0ULL, 1401);
+    uint64_t heap_args[4] = { heap, 0x80000000ULL, 64ULL, 0ULL };
+    CHECK(fn_heap_alloc(heap_args) == 0ULL &&
+          win32_get_last_error(&rt) == WIN32_ERROR_INVALID_PARAMETER, 1402);
+    heap_args[1] = WIN32_HEAP_GENERATE_EXCEPTIONS;
+    CHECK(fn_heap_alloc(heap_args) == 0ULL &&
+          win32_get_last_error(&rt) == WIN32_ERROR_INVALID_PARAMETER, 1403);
+    heap_args[1] = WIN32_HEAP_ZERO_MEMORY;
+    heap_args[2] = 32ULL;
+    uint8_t *hp = (uint8_t *)(uintptr_t)fn_heap_alloc(heap_args);
+    CHECK(hp != NULL && hp[0] == 0U && hp[31] == 0U, 1404);
+    hp[0] = 0xABU;
+    heap_args[1] = WIN32_HEAP_REALLOC_IN_PLACE_ONLY;
+    heap_args[2] = (uint64_t)(uintptr_t)hp;
+    heap_args[3] = 4096ULL;
+    CHECK(fn_heap_realloc(heap_args) == 0ULL &&
+          win32_get_last_error(&rt) == WIN32_ERROR_NOT_ENOUGH_MEMORY, 1405);
+    CHECK(hp[0] == 0xABU, 1406);
+    heap_args[1] = WIN32_HEAP_ZERO_MEMORY;
+    heap_args[3] = 128ULL;
+    uint8_t *hr = (uint8_t *)(uintptr_t)fn_heap_realloc(heap_args);
+    CHECK(hr != NULL && hr[0] == 0xABU && hr[127] == 0U, 1407);
+    heap_args[1] = WIN32_HEAP_ZERO_MEMORY;
+    heap_args[2] = (uint64_t)(uintptr_t)hr;
+    CHECK(fn_heap_free(heap_args) == WIN32_FALSE &&
+          win32_get_last_error(&rt) == WIN32_ERROR_INVALID_PARAMETER, 1408);
+    heap_args[1] = 0ULL;
+    CHECK(fn_heap_free(heap_args) == WIN32_TRUE, 1409);
+    CHECK(fn_heap_free(heap_args) == WIN32_FALSE, 1410);
+
+    /* Global moveable handle and lock count. */
+    ga_args[0] = WIN32_GMEM_MOVEABLE | WIN32_GMEM_ZEROINIT;
+    ga_args[1] = 64ULL;
+    const uint64_t hglob = fn_galloc(ga_args);
+    CHECK(hglob != 0ULL, 1411);
+    gp_args[0] = hglob;
+    uint8_t *gptr = (uint8_t *)(uintptr_t)fn_glock(gp_args);
+    CHECK(gptr != NULL && (uint64_t)(uintptr_t)gptr != hglob, 1412);
+    CHECK(gptr[0] == 0U && gptr[63] == 0U, 1413);
+    gptr[0] = 0xCDU;
+    CHECK(fn_glock(gp_args) == (uint64_t)(uintptr_t)gptr, 1414);
+    CHECK(fn_gunlock(gp_args) == WIN32_TRUE, 1415);
+    gr_args[0] = hglob;
+    gr_args[1] = 128ULL;
+    gr_args[2] = WIN32_GMEM_ZEROINIT;
+    CHECK(fn_grealloc(gr_args) == 0ULL &&
+          win32_get_last_error(&rt) == WIN32_ERROR_INVALID_PARAMETER, 1416);
+    CHECK(fn_gunlock(gp_args) == WIN32_FALSE &&
+          win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 1417);
+    CHECK(fn_gunlock(gp_args) == WIN32_FALSE &&
+          win32_get_last_error(&rt) == WIN32_ERROR_NOT_LOCKED, 1418);
+    gr_args[2] = WIN32_GMEM_MOVEABLE | WIN32_GMEM_ZEROINIT;
+    CHECK(fn_grealloc(gr_args) == hglob, 1419);
+    gptr = (uint8_t *)(uintptr_t)fn_glock(gp_args);
+    CHECK(gptr != NULL && gptr[0] == 0xCDU && gptr[127] == 0U, 1420);
+    CHECK(fn_gunlock(gp_args) == WIN32_FALSE &&
+          win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 1421);
+    CHECK(fn_gfree(gp_args) == 0ULL, 1422);
+    CHECK(fn_gfree(gp_args) == hglob &&
+          win32_get_last_error(&rt) == WIN32_ERROR_INVALID_HANDLE, 1423);
+    CHECK(fn_glock(gp_args) == 0ULL &&
+          win32_get_last_error(&rt) == WIN32_ERROR_INVALID_HANDLE, 1424);
+    gp_args[0] = 0xDEADBEEFULL;
+    CHECK(fn_glock(gp_args) == 0ULL &&
+          win32_get_last_error(&rt) == WIN32_ERROR_INVALID_HANDLE, 1425);
+    CHECK(fn_gunlock(gp_args) == WIN32_FALSE &&
+          win32_get_last_error(&rt) == WIN32_ERROR_INVALID_HANDLE, 1426);
+    CHECK(fn_gfree(gp_args) == 0xDEADBEEFULL &&
+          win32_get_last_error(&rt) == WIN32_ERROR_INVALID_HANDLE, 1427);
+    ga_args[0] = 0x8000ULL;
+    ga_args[1] = 64ULL;
+    CHECK(fn_galloc(ga_args) == 0ULL &&
+          win32_get_last_error(&rt) == WIN32_ERROR_INVALID_PARAMETER, 1428);
+
+    /* Local moveable shares the same object model. */
+    const win32_api_fn_t fn_llock2 = find_api(tbl, count, "LocalLock");
+    const win32_api_fn_t fn_lunlock2 = find_api(tbl, count, "LocalUnlock");
+    CHECK(fn_llock2 != NULL && fn_lunlock2 != NULL, 1429);
+    la_args[0] = WIN32_LMEM_MOVEABLE | WIN32_LMEM_ZEROINIT;
+    la_args[1] = 32ULL;
+    const uint64_t hloc = fn_lalloc(la_args);
+    CHECK(hloc != 0ULL, 1430);
+    lp_args[0] = hloc;
+    uint8_t *lptr2 = (uint8_t *)(uintptr_t)fn_llock2(lp_args);
+    CHECK(lptr2 != NULL && (uint64_t)(uintptr_t)lptr2 != hloc &&
+          lptr2[0] == 0U && lptr2[31] == 0U, 1431);
+    CHECK(fn_lunlock2(lp_args) == WIN32_FALSE &&
+          win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 1432);
+    CHECK(fn_lfree(lp_args) == 0ULL, 1433);
+
+
     /* ---- Batch #1: environment & Unicode bootstrap ---- */
     const win32_api_fn_t fn_env_strings = find_api(tbl, count, "GetEnvironmentStringsW");
     const win32_api_fn_t fn_free_env = find_api(tbl, count, "FreeEnvironmentStringsW");

@@ -61,8 +61,11 @@ typedef win32_lresult_t (*win32_wndproc_addr_t)(void);
 #define WIN32_PAGE_EXECUTE_READ      0x20U
 #define WIN32_PAGE_EXECUTE_READWRITE 0x40U
 
-/* HeapAlloc / HeapReAlloc */
-#define WIN32_HEAP_ZERO_MEMORY 0x00000008U
+/* HeapAlloc / HeapReAlloc / HeapFree */
+#define WIN32_HEAP_NO_SERIALIZE         0x00000001U
+#define WIN32_HEAP_GENERATE_EXCEPTIONS  0x00000004U
+#define WIN32_HEAP_ZERO_MEMORY          0x00000008U
+#define WIN32_HEAP_REALLOC_IN_PLACE_ONLY 0x00000010U
 
 /* CreateFileA */
 #define WIN32_GENERIC_READ          0x80000000U
@@ -121,6 +124,7 @@ typedef win32_lresult_t (*win32_wndproc_addr_t)(void);
 #define WIN32_ERROR_INVALID_PARAMETER 87U
 #define WIN32_ERROR_MOD_NOT_FOUND     126U
 #define WIN32_ERROR_PROC_NOT_FOUND    127U
+#define WIN32_ERROR_NOT_LOCKED        158U
 #define WIN32_ERROR_ALREADY_EXISTS    183U
 #define WIN32_ERROR_FILENAME_EXCED_RANGE 206U
 #define WIN32_ERROR_INVALID_ADDRESS   487U
