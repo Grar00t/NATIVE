@@ -152,8 +152,11 @@ int main(void)
         "GetEnvironmentStringsW", "FreeEnvironmentStringsW", "GetEnvironmentVariableA",
         "GetEnvironmentVariableW", "GetModuleHandleW", "GetFileType", "GetConsoleMode",
         "SetConsoleMode", "WriteConsoleA", "WriteConsoleW", "ReadConsoleA",
-        "ReadConsoleW", "VirtualProtect",
-        "VirtualQuery"
+        "ReadConsoleW", "VirtualProtect", "VirtualQuery", "AddAtomA",
+        "AddAtomW", "DeleteAtom", "FindAtomA", "FindAtomW", "GetAtomNameA",
+        "GetAtomNameW", "GlobalAddAtomA", "GlobalAddAtomW", "GlobalDeleteAtom",
+        "GlobalFindAtomA", "GlobalFindAtomW", "GlobalGetAtomNameA",
+        "GlobalGetAtomNameW"
     };
     mem_pool_t pool;
     win32_runtime_t rt;
@@ -1715,6 +1718,127 @@ int main(void)
         CHECK(fn_fclose(fc_args) == 0ULL, 314);
         uint64_t rm_args[1] = { (uint64_t)(uintptr_t)"t6.txt" };
         CHECK(fn_remove(rm_args) == 0ULL, 315);
+    }
+
+
+    {
+        const win32_api_fn_t fn_add_a = find_api(tbl, count, "AddAtomA");
+        const win32_api_fn_t fn_add_w = find_api(tbl, count, "AddAtomW");
+        const win32_api_fn_t fn_del = find_api(tbl, count, "DeleteAtom");
+        const win32_api_fn_t fn_find_a = find_api(tbl, count, "FindAtomA");
+        const win32_api_fn_t fn_find_w = find_api(tbl, count, "FindAtomW");
+        const win32_api_fn_t fn_name_a = find_api(tbl, count, "GetAtomNameA");
+        const win32_api_fn_t fn_name_w = find_api(tbl, count, "GetAtomNameW");
+        const win32_api_fn_t fn_gadd_a = find_api(tbl, count, "GlobalAddAtomA");
+        const win32_api_fn_t fn_gadd_w = find_api(tbl, count, "GlobalAddAtomW");
+        const win32_api_fn_t fn_gdel = find_api(tbl, count, "GlobalDeleteAtom");
+        const win32_api_fn_t fn_gfind_a = find_api(tbl, count, "GlobalFindAtomA");
+        const win32_api_fn_t fn_gfind_w = find_api(tbl, count, "GlobalFindAtomW");
+        const win32_api_fn_t fn_gname_a = find_api(tbl, count, "GlobalGetAtomNameA");
+        const win32_api_fn_t fn_gname_w = find_api(tbl, count, "GlobalGetAtomNameW");
+        CHECK(fn_add_a != NULL && fn_add_w != NULL && fn_del != NULL &&
+              fn_find_a != NULL && fn_find_w != NULL && fn_name_a != NULL &&
+              fn_name_w != NULL && fn_gadd_a != NULL && fn_gadd_w != NULL &&
+              fn_gdel != NULL && fn_gfind_a != NULL && fn_gfind_w != NULL &&
+              fn_gname_a != NULL && fn_gname_w != NULL, 1600);
+
+        uint64_t one[1] = { (uint64_t)(uintptr_t)"HadeedAtom" };
+        const uint64_t atom1 = fn_add_a(one);
+        CHECK(atom1 >= 0xC000ULL && atom1 <= 0xFFFFULL, 1601);
+        one[0] = (uint64_t)(uintptr_t)"hadeedatom";
+        CHECK(fn_add_a(one) == atom1, 1602);          /* ref 2, same atom */
+        one[0] = (uint64_t)(uintptr_t)"HADEEDATOM";
+        CHECK(fn_find_a(one) == atom1, 1603);
+
+        char buf[64] = { 0 };
+        uint64_t gn[3] = { atom1, (uint64_t)(uintptr_t)buf, 64ULL };
+        CHECK(fn_name_a(gn) == 10ULL && strcmp(buf, "HadeedAtom") == 0, 1604);
+        gn[2] = 5ULL;
+        CHECK(fn_name_a(gn) == 4ULL && strcmp(buf, "Hade") == 0 &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INSUFFICIENT_BUFFER, 1605);
+
+        uint16_t wname[64] = { 0 };
+        widen_ascii("HadeedAtom", wname, 64U);
+        one[0] = (uint64_t)(uintptr_t)wname;
+        CHECK(fn_add_w(one) == atom1, 1606);          /* ref 3 */
+        CHECK(fn_find_w(one) == atom1, 1607);
+        uint16_t wbuf[64] = { 0 };
+        uint64_t gw[3] = { atom1, (uint64_t)(uintptr_t)wbuf, 64ULL };
+        CHECK(fn_name_w(gw) == 10ULL && wide_equals_ascii(wbuf, "HadeedAtom"), 1608);
+
+        one[0] = (uint64_t)(uintptr_t)"HadeedAtom";
+        CHECK(fn_gfind_a(one) == 0ULL &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_NAME, 1609);
+        const uint64_t gatom = fn_gadd_a(one);
+        CHECK(gatom >= 0xC000ULL && gatom <= 0xFFFFULL, 1610);
+        widen_ascii("hadeedatom", wname, 64U);
+        one[0] = (uint64_t)(uintptr_t)wname;
+        CHECK(fn_gfind_w(one) == gatom && fn_gadd_w(one) == gatom, 1611);
+        uint64_t gg[3] = { gatom, (uint64_t)(uintptr_t)buf, 64ULL };
+        CHECK(fn_gname_a(gg) == 10ULL && strcmp(buf, "HadeedAtom") == 0, 1612);
+        uint64_t ggw[3] = { gatom, (uint64_t)(uintptr_t)wbuf, 64ULL };
+        CHECK(fn_gname_w(ggw) == 10ULL && wide_equals_ascii(wbuf, "HadeedAtom"), 1613);
+
+        one[0] = (uint64_t)(uintptr_t)"#1234";
+        CHECK(fn_add_a(one) == 1234ULL, 1614);
+        one[0] = 1234ULL;                              /* MAKEINTATOM */
+        CHECK(fn_find_a(one) == 1234ULL, 1615);
+        uint64_t gi[3] = { 1234ULL, (uint64_t)(uintptr_t)buf, 64ULL };
+        CHECK(fn_name_a(gi) == 5ULL && strcmp(buf, "#1234") == 0, 1616);
+        one[0] = 1234ULL;
+        CHECK(fn_del(one) == 0ULL && fn_gdel(one) == 0ULL, 1617);
+
+        one[0] = (uint64_t)(uintptr_t)"#0";
+        CHECK(fn_add_a(one) == 0ULL &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_PARAMETER, 1618);
+        one[0] = (uint64_t)(uintptr_t)"#49152";
+        CHECK(fn_add_a(one) == 0ULL, 1619);
+        one[0] = 0ULL;
+        CHECK(fn_add_a(one) == 0ULL, 1620);
+        one[0] = (uint64_t)(uintptr_t)"";
+        CHECK(fn_add_a(one) == 0ULL, 1621);
+
+        char long_name[257];
+        memset(long_name, 'a', 256U);
+        long_name[256] = '\0';
+        one[0] = (uint64_t)(uintptr_t)long_name;
+        CHECK(fn_add_a(one) == 0ULL, 1622);            /* 256 bytes: too long */
+        long_name[255] = '\0';
+        const uint64_t atom_long = fn_add_a(one);
+        CHECK(atom_long >= 0xC000ULL, 1623);           /* 255 bytes: ok */
+        one[0] = atom_long;
+        CHECK(fn_del(one) == 0ULL, 1624);
+
+        one[0] = atom1;
+        CHECK(fn_del(one) == 0ULL, 1625);              /* ref 2 */
+        one[0] = (uint64_t)(uintptr_t)"HadeedAtom";
+        CHECK(fn_find_a(one) == atom1, 1626);
+        one[0] = atom1;
+        CHECK(fn_del(one) == 0ULL && fn_del(one) == 0ULL, 1627); /* ref 0 */
+        one[0] = (uint64_t)(uintptr_t)"HadeedAtom";
+        CHECK(fn_find_a(one) == 0ULL &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_NAME, 1628);
+        one[0] = atom1;
+        CHECK(fn_del(one) == atom1 &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_PARAMETER, 1629);
+
+        one[0] = gatom;
+        CHECK(fn_gdel(one) == 0ULL && fn_gdel(one) == 0ULL, 1630);
+        one[0] = (uint64_t)(uintptr_t)"HadeedAtom";
+        CHECK(fn_gfind_a(one) == 0ULL, 1631);
+        one[0] = gatom;
+        CHECK(fn_gdel(one) == 0ULL &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_PARAMETER, 1632);
+
+        uint64_t bad[3] = { 0xC064ULL, (uint64_t)(uintptr_t)buf, 64ULL };
+        CHECK(fn_name_a(bad) == 0ULL &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_NAME, 1633);
+        bad[0] = 1234ULL;
+        bad[1] = 0ULL;
+        CHECK(fn_name_a(bad) == 0ULL, 1634);
+        bad[1] = (uint64_t)(uintptr_t)buf;
+        bad[2] = 0ULL;
+        CHECK(fn_name_a(bad) == 0ULL, 1635);
     }
 
     printf("KERNEL32_EXTRA_TEST=PASS apis=%zu\n", count);

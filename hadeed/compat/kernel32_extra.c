@@ -1429,6 +1429,293 @@ static uint64_t k32x_TlsSetValue(const uint64_t *args)
     return WIN32_TRUE;
 }
 
+
+/* ---- Atom tables -------------------------------------------------------
+ * Local and global tables are separate. String atoms live in
+ * 0xC000..0xFFFF, names are at most 255 bytes, lookup is case-insensitive
+ * and the first-added case is preserved. Integer atoms (1..0xBFFF, via
+ * MAKEINTATOM or "#1234") are never stored and have no reference count.
+ * Fixed capacity: a full table fails with NOT_ENOUGH_MEMORY instead of
+ * inventing an atom. Wide names go through the same ASCII/'?' narrowing
+ * as the rest of this file. */
+#define K32X_ATOM_NAME_MAX    255U
+#define K32X_ATOM_TABLE_CAP   128U
+#define K32X_ATOM_STRING_BASE 0xC000U
+#define K32X_ATOM_INT_MAX     0xBFFFU
+
+typedef struct {
+    char     name[K32X_ATOM_NAME_MAX + 1U];
+    uint32_t ref_count;
+    uint8_t  active;
+} k32x_atom_entry_t;
+
+static k32x_atom_entry_t g_local_atoms[K32X_ATOM_TABLE_CAP];
+static k32x_atom_entry_t g_global_atoms[K32X_ATOM_TABLE_CAP];
+
+static char k32x_atom_fold(char c)
+{
+    return (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
+}
+
+static int k32x_atom_name_eq(const char *a, const char *b)
+{
+    size_t i = 0U;
+    for (;;) {
+        if (k32x_atom_fold(a[i]) != k32x_atom_fold(b[i])) {
+            return 0;
+        }
+        if (a[i] == '\0') {
+            return 1;
+        }
+        ++i;
+    }
+}
+
+static int k32x_atom_find_slot(const k32x_atom_entry_t *table, const char *name)
+{
+    for (uint32_t i = 0U; i < K32X_ATOM_TABLE_CAP; ++i) {
+        if (table[i].active != 0U && k32x_atom_name_eq(table[i].name, name)) {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+/* "#1234" form: 1 = integer atom, -1 = integer form out of range,
+ * 0 = ordinary string. */
+static int k32x_atom_int_form(const char *name, uint32_t *out_atom)
+{
+    uint32_t value = 0U;
+
+    if (name[0] != '#' || name[1] == '\0') {
+        return 0;
+    }
+    for (size_t i = 1U; name[i] != '\0'; ++i) {
+        if (name[i] < '0' || name[i] > '9') {
+            return 0;
+        }
+        if (value <= 100000U) {
+            value = value * 10U + (uint32_t)(name[i] - '0');
+        }
+    }
+    if (value == 0U || value > K32X_ATOM_INT_MAX) {
+        return -1;
+    }
+    *out_atom = value;
+    return 1;
+}
+
+/* Normalize an Add/Find argument. Returns 1 with a string in name,
+ * 2 with an integer atom, 0 when invalid. Scans are bounded at the
+ * 255-byte limit so an unterminated guest string cannot run away. */
+static int k32x_atom_normalize(uint64_t arg, int wide, char *name,
+                               uint32_t *out_atom)
+{
+    size_t len = 0U;
+
+    if (arg == 0ULL) {
+        return 0;
+    }
+    if (arg <= (uint64_t)K32X_ATOM_INT_MAX) {
+        *out_atom = (uint32_t)arg;   /* MAKEINTATOM */
+        return 2;
+    }
+    if (arg <= 0xFFFFULL) {
+        return 0;                    /* MAKEINTATOM out of range */
+    }
+    if (wide) {
+        const uint16_t *src = (const uint16_t *)(uintptr_t)arg;
+        while (len <= K32X_ATOM_NAME_MAX && src[len] != 0U) {
+            ++len;
+        }
+        if (len == 0U || len > K32X_ATOM_NAME_MAX) {
+            return 0;
+        }
+        for (size_t i = 0U; i < len; ++i) {
+            name[i] = (src[i] <= 0x7FU) ? (char)src[i] : '?';
+        }
+    } else {
+        const char *src = (const char *)(uintptr_t)arg;
+        while (len <= K32X_ATOM_NAME_MAX && src[len] != '\0') {
+            ++len;
+        }
+        if (len == 0U || len > K32X_ATOM_NAME_MAX) {
+            return 0;
+        }
+        memcpy(name, src, len);
+    }
+    name[len] = '\0';
+    const int form = k32x_atom_int_form(name, out_atom);
+    if (form < 0) {
+        return 0;
+    }
+    return (form == 1) ? 2 : 1;
+}
+
+static uint64_t k32x_atom_add(k32x_atom_entry_t *table, const uint64_t *args,
+                              int wide)
+{
+    win32_runtime_t *rt = win32_runtime_active();
+    char name[K32X_ATOM_NAME_MAX + 1U];
+    uint32_t int_atom = 0U;
+    const int kind = k32x_atom_normalize(args[0], wide, name, &int_atom);
+
+    if (kind == 0) {
+        win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
+        return 0ULL;
+    }
+    if (kind == 2) {
+        win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+        return (uint64_t)int_atom;
+    }
+    int idx = k32x_atom_find_slot(table, name);
+    if (idx >= 0) {
+        if (table[idx].ref_count == 0xFFFFFFFFU) {
+            win32_set_last_error(rt, WIN32_ERROR_NOT_ENOUGH_MEMORY);
+            return 0ULL;
+        }
+        table[idx].ref_count += 1U;
+        win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+        return (uint64_t)(K32X_ATOM_STRING_BASE + (uint32_t)idx);
+    }
+    for (uint32_t i = 0U; i < K32X_ATOM_TABLE_CAP; ++i) {
+        if (table[i].active == 0U) {
+            memcpy(table[i].name, name, w32_strlen(name) + 1U);
+            table[i].ref_count = 1U;
+            table[i].active = 1U;
+            win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+            return (uint64_t)(K32X_ATOM_STRING_BASE + i);
+        }
+    }
+    win32_set_last_error(rt, WIN32_ERROR_NOT_ENOUGH_MEMORY);
+    return 0ULL;
+}
+
+static uint64_t k32x_atom_find(const k32x_atom_entry_t *table,
+                               const uint64_t *args, int wide)
+{
+    win32_runtime_t *rt = win32_runtime_active();
+    char name[K32X_ATOM_NAME_MAX + 1U];
+    uint32_t int_atom = 0U;
+    const int kind = k32x_atom_normalize(args[0], wide, name, &int_atom);
+
+    if (kind == 0) {
+        win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
+        return 0ULL;
+    }
+    if (kind == 2) {
+        win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+        return (uint64_t)int_atom;
+    }
+    const int idx = k32x_atom_find_slot(table, name);
+    if (idx < 0) {
+        win32_set_last_error(rt, WIN32_ERROR_INVALID_NAME);
+        return 0ULL;
+    }
+    win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+    return (uint64_t)(K32X_ATOM_STRING_BASE + (uint32_t)idx);
+}
+
+static uint64_t k32x_atom_delete(k32x_atom_entry_t *table,
+                                 const uint64_t *args, int is_global)
+{
+    win32_runtime_t *rt = win32_runtime_active();
+    const uint32_t atom = (uint32_t)args[0] & 0xFFFFU;
+
+    if (atom >= 1U && atom <= K32X_ATOM_INT_MAX) {
+        win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+        return 0ULL;   /* integer atom: no effect */
+    }
+    if (atom >= K32X_ATOM_STRING_BASE) {
+        const uint32_t idx = atom - K32X_ATOM_STRING_BASE;
+        if (idx < K32X_ATOM_TABLE_CAP && table[idx].active != 0U) {
+            if (table[idx].ref_count > 0U) {
+                table[idx].ref_count -= 1U;
+            }
+            if (table[idx].ref_count == 0U) {
+                table[idx].active = 0U;
+                table[idx].name[0] = '\0';
+            }
+            win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+            return 0ULL;
+        }
+    }
+    win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
+    /* DeleteAtom returns the atom on failure; GlobalDeleteAtom always 0. */
+    return is_global ? 0ULL : (uint64_t)atom;
+}
+
+static uint64_t k32x_atom_get_name(const k32x_atom_entry_t *table,
+                                   const uint64_t *args, int wide)
+{
+    win32_runtime_t *rt = win32_runtime_active();
+    const uint32_t atom = (uint32_t)args[0] & 0xFFFFU;
+    const int32_t size = (int32_t)args[2];
+    char int_name[8];
+    const char *src = NULL;
+
+    if (args[1] == 0ULL || size <= 0) {
+        win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
+        return 0ULL;
+    }
+    if (atom >= 1U && atom <= K32X_ATOM_INT_MAX) {
+        char digits[6];
+        size_t n = 0U;
+        uint32_t v = atom;
+        while (v != 0U) {
+            digits[n++] = (char)('0' + (v % 10U));
+            v /= 10U;
+        }
+        int_name[0] = '#';
+        for (size_t i = 0U; i < n; ++i) {
+            int_name[1U + i] = digits[n - 1U - i];
+        }
+        int_name[1U + n] = '\0';
+        src = int_name;
+    } else if (atom >= K32X_ATOM_STRING_BASE) {
+        const uint32_t idx = atom - K32X_ATOM_STRING_BASE;
+        if (idx < K32X_ATOM_TABLE_CAP && table[idx].active != 0U) {
+            src = table[idx].name;
+        }
+    }
+    if (src == NULL) {
+        win32_set_last_error(rt, WIN32_ERROR_INVALID_NAME);
+        return 0ULL;
+    }
+    const size_t len = w32_strlen(src);
+    const size_t cap = (size_t)size;
+    const size_t copy_len = (len >= cap) ? (cap - 1U) : len;
+    if (wide) {
+        uint16_t *dst = (uint16_t *)(uintptr_t)args[1];
+        for (size_t i = 0U; i < copy_len; ++i) {
+            dst[i] = (uint16_t)(uint8_t)src[i];
+        }
+        dst[copy_len] = 0U;
+    } else {
+        char *dst = (char *)(uintptr_t)args[1];
+        memcpy(dst, src, copy_len);
+        dst[copy_len] = '\0';
+    }
+    win32_set_last_error(rt, (len >= cap) ? WIN32_ERROR_INSUFFICIENT_BUFFER
+                                          : WIN32_ERROR_SUCCESS);
+    return (uint64_t)copy_len;
+}
+
+static uint64_t k32x_AddAtomA(const uint64_t *args) { return k32x_atom_add(g_local_atoms, args, 0); }
+static uint64_t k32x_AddAtomW(const uint64_t *args) { return k32x_atom_add(g_local_atoms, args, 1); }
+static uint64_t k32x_DeleteAtom(const uint64_t *args) { return k32x_atom_delete(g_local_atoms, args, 0); }
+static uint64_t k32x_FindAtomA(const uint64_t *args) { return k32x_atom_find(g_local_atoms, args, 0); }
+static uint64_t k32x_FindAtomW(const uint64_t *args) { return k32x_atom_find(g_local_atoms, args, 1); }
+static uint64_t k32x_GetAtomNameA(const uint64_t *args) { return k32x_atom_get_name(g_local_atoms, args, 0); }
+static uint64_t k32x_GetAtomNameW(const uint64_t *args) { return k32x_atom_get_name(g_local_atoms, args, 1); }
+static uint64_t k32x_GlobalAddAtomA(const uint64_t *args) { return k32x_atom_add(g_global_atoms, args, 0); }
+static uint64_t k32x_GlobalAddAtomW(const uint64_t *args) { return k32x_atom_add(g_global_atoms, args, 1); }
+static uint64_t k32x_GlobalDeleteAtom(const uint64_t *args) { return k32x_atom_delete(g_global_atoms, args, 1); }
+static uint64_t k32x_GlobalFindAtomA(const uint64_t *args) { return k32x_atom_find(g_global_atoms, args, 0); }
+static uint64_t k32x_GlobalFindAtomW(const uint64_t *args) { return k32x_atom_find(g_global_atoms, args, 1); }
+static uint64_t k32x_GlobalGetAtomNameA(const uint64_t *args) { return k32x_atom_get_name(g_global_atoms, args, 0); }
+static uint64_t k32x_GlobalGetAtomNameW(const uint64_t *args) { return k32x_atom_get_name(g_global_atoms, args, 1); }
+
 /* ---- Batch #1: dynamic loading, environment, console and handle type ---- */
 
 static uint64_t k32x_LoadLibraryA(const uint64_t *args)
@@ -2140,7 +2427,21 @@ static const win32_export_entry_t g_kernel32_extra_exports[] = {
     { "kernel32.dll", "ReadConsoleA", 0U, 5U, k32x_ReadConsoleA },
     { "kernel32.dll", "ReadConsoleW", 0U, 5U, k32x_ReadConsoleW },
     { "kernel32.dll", "VirtualProtect", 0U, 4U, k32x_VirtualProtect },
-    { "kernel32.dll", "VirtualQuery", 0U, 3U, k32x_VirtualQuery }
+    { "kernel32.dll", "VirtualQuery", 0U, 3U, k32x_VirtualQuery },
+    { "kernel32.dll", "AddAtomA", 0U, 1U, k32x_AddAtomA },
+    { "kernel32.dll", "AddAtomW", 0U, 1U, k32x_AddAtomW },
+    { "kernel32.dll", "DeleteAtom", 0U, 1U, k32x_DeleteAtom },
+    { "kernel32.dll", "FindAtomA", 0U, 1U, k32x_FindAtomA },
+    { "kernel32.dll", "FindAtomW", 0U, 1U, k32x_FindAtomW },
+    { "kernel32.dll", "GetAtomNameA", 0U, 3U, k32x_GetAtomNameA },
+    { "kernel32.dll", "GetAtomNameW", 0U, 3U, k32x_GetAtomNameW },
+    { "kernel32.dll", "GlobalAddAtomA", 0U, 1U, k32x_GlobalAddAtomA },
+    { "kernel32.dll", "GlobalAddAtomW", 0U, 1U, k32x_GlobalAddAtomW },
+    { "kernel32.dll", "GlobalDeleteAtom", 0U, 1U, k32x_GlobalDeleteAtom },
+    { "kernel32.dll", "GlobalFindAtomA", 0U, 1U, k32x_GlobalFindAtomA },
+    { "kernel32.dll", "GlobalFindAtomW", 0U, 1U, k32x_GlobalFindAtomW },
+    { "kernel32.dll", "GlobalGetAtomNameA", 0U, 3U, k32x_GlobalGetAtomNameA },
+    { "kernel32.dll", "GlobalGetAtomNameW", 0U, 3U, k32x_GlobalGetAtomNameW }
 };
 
 const win32_export_entry_t *win32_kernel32_extra_exports(size_t *out_count)
@@ -2159,6 +2460,8 @@ void win32_kernel32_extra_reset(void)
     g_unhandled_filter = 0ULL;
     memset(g_global_blocks, 0, sizeof(g_global_blocks));
     g_pointer_cookie = 0ULL;
+    memset(g_local_atoms, 0, sizeof(g_local_atoms));
+    memset(g_global_atoms, 0, sizeof(g_global_atoms));
     for (size_t i = 0U; i < K32X_MODULE_COUNT; ++i) {
         g_modules[i].load_count = 0U;
         g_modules[i].import_ref = 0U;
