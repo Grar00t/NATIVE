@@ -37,6 +37,7 @@ static int screen_w = 1024, screen_h = 768;
 #include "pci.h"
 #include "document.h"
 #include "wm.h"
+#include "window_manager.h"
 #include "pe_info.h"
 #include "media.h"
 #include "user_mode.h"
@@ -77,13 +78,17 @@ static usize framebuffer_stride;
 static u64 usable_pages;
 static u32 backbuffer_order;
 
-enum window_id { WIN_MEMORY, WIN_TERMINAL, WIN_DOCUMENT, WIN_COUNT, WIN_NONE = WIN_COUNT };
+enum window_id {
+    WIN_MEMORY, WIN_TERMINAL, WIN_DOCUMENT, WIN_SETTINGS, WIN_FILES, WIN_COUNT, WIN_NONE = WIN_COUNT
+};
 /* Bounds of each window: its current bounds while it is open, and where it
  * reopens while it is closed. */
 static struct { struct box r; } windows[WIN_COUNT] = {
     [WIN_MEMORY] = {{WINDOW_X, WINDOW_Y, WINDOW_W, WINDOW_H}},
     [WIN_TERMINAL] = {{TERM_X, TERM_Y, TERM_W, TERM_H}},
     [WIN_DOCUMENT] = {{DOC_X, DOC_Y, DOC_W, DOC_H}},
+    [WIN_SETTINGS] = {{SET_X, SET_Y, SET_W, SET_H}},
+    [WIN_FILES] = {{FILES_X, FILES_Y, FILES_W, FILES_H}},
 };
 static int dragging, drag_dx, drag_dy, drag_window;
 /* wm.c owns which windows are open, their stacking order (shell_wm.windows,
@@ -119,10 +124,28 @@ static u32 picture_pixels[PICTURE_W * PICTURE_H];
 static struct media_surface picture = {
     (unsigned char *)picture_pixels, sizeof picture_pixels, PICTURE_W * sizeof(u32), 0, 0};
 
-/* The test disk, when one is attached and holds a FAT32 volume. */
+/* The FAT32 volumes. D: is the test disk (the IDE slave after a BIOS boot)
+ * or the first volume found; C: is the next volume found on another disk or
+ * partition. Each records its source so one volume never gets two letters. */
 static struct ata_device disk_device;
-static struct fat32_fs disk;
-static int disk_ready;
+static struct fat32_fs disk, disk_c;
+static int disk_ready, disk_c_ready;
+static const void *volume_dev[2];
+static u64 volume_first[2];
+
+/* The volume a drive letter names, or NULL when it is not mounted. */
+static const struct fat32_fs *volume_of(char letter)
+{
+    if (letter == 'D' || letter == 'd') return disk_ready ? &disk : 0;
+    if (letter == 'C' || letter == 'c') return disk_c_ready ? &disk_c : 0;
+    return 0;
+}
+
+/* Hardware the settings window reports: PCI is scanned once at boot. */
+static struct pci_device wifi_adapter, bluetooth_adapter;
+static int wifi_found, bluetooth_found;
+/* Win32 programs that ended in a trap; the desktop kept running each time. */
+static u64 guest_traps;
 
 /* The pointer is not part of the finished frame: it is added while copying to
  * the framebuffer, so moving it repaints only the pixels it covers. */
@@ -406,6 +429,13 @@ static u64 free_page_count(void)
 static void set_window(int value);
 static void open_file(const char *name);
 static void run_win32_file(const char *name);
+static void cursor_move(int cx, int cy);
+static void set_settings(int value);
+static void set_files(int value);
+static void files_open_drive(char letter);
+static void repair_system(void);
+static void mount_volumes(void);
+static int window_open(int id);
 static void open_document(void);
 static void set_theme(int theme);
 static void set_language(int rtl);
@@ -587,22 +617,17 @@ static void native_get_child_item(const char *path)
     native_directory_context_t ctx = {0};
     const char *target = path;
 
-    if (!disk_ready) {
-        term_print("D: no mounted FAT32 volume");
-        return;
-    }
-
     if (!target || !*target)
         target = "D:\\";
 
-    if (!(target[0] == 'D' || target[0] == 'd') ||
-        target[1] != ':') {
-        term_print("Only D: is currently supported");
+    const struct fat32_fs *fs = target[1] == ':' ? volume_of(target[0]) : 0;
+    if (!fs) {
+        term_print("Get-ChildItem: give C:\\ or D:\\ with a mounted volume");
         return;
     }
 
     const int rc = fat32_list_dir(
-        &disk,
+        fs,
         target,
         native_directory_callback,
         &ctx
@@ -617,17 +642,17 @@ static void native_get_child_item(const char *path)
         term_print("Directory is empty");
 }
 
-/* Builds "D:\NAME" from a terminal argument; an argument that already names
- * drive D keeps it. Returns 0 for a path on another drive. */
-static int disk_d_path(const char *arg, char *path, usize size)
+/* Builds a full path from a terminal argument: "NAME" is on D:, "C:\NAME"
+ * keeps its drive. Returns the volume, or NULL when that drive is not
+ * mounted. */
+static const struct fat32_fs *drive_path(const char *arg, char *path, usize size)
 {
     if (arg[0] && arg[1] == ':') {
-        if (arg[0] != 'D' && arg[0] != 'd') return 0;
         append(path, 0, size, arg);
-        return 1;
+        return volume_of(arg[0]);
     }
     append(path, append(path, 0, size, "D:\\"), size, arg);
-    return 1;
+    return volume_of('D');
 }
 
 struct ls_context { u64 entries; };
@@ -657,9 +682,9 @@ static void term_ls(const char *arg)
     char path[TERM_COLS + 4];
     char out[TERM_COLS + 16];
     struct ls_context ctx = {0};
-    if (!disk_ready) { term_print("ls: no FAT32 volume is mounted on D:"); return; }
-    if (!disk_d_path(arg, path, sizeof path)) { term_print("ls: only drive D: is available"); return; }
-    if (fat32_list_dir(&disk, path, ls_entry, &ctx) != FAT32_OK) {
+    const struct fat32_fs *fs = drive_path(arg, path, sizeof path);
+    if (!fs) { term_print("ls: that drive has no mounted FAT32 volume"); return; }
+    if (fat32_list_dir(fs, path, ls_entry, &ctx) != FAT32_OK) {
         usize used = append(out, 0, sizeof out, "ls: cannot list ");
         append(out, used, sizeof out, path);
         term_print(out);
@@ -680,13 +705,13 @@ static void term_peinfo(const char *arg)
     size_t size = 0;
     struct pe_info info;
     if (!*arg) { term_print("usage: peinfo <file.exe>"); return; }
-    if (!disk_ready) { term_print("peinfo: no FAT32 volume is mounted on D:"); return; }
-    if (!disk_d_path(arg, path, sizeof path)) { term_print("peinfo: only drive D: is available"); return; }
+    const struct fat32_fs *fs = drive_path(arg, path, sizeof path);
+    if (!fs) { term_print("peinfo: that drive has no mounted FAT32 volume"); return; }
     /* The same 64 KiB limit as win32, from the page allocator. */
     const u64 phys = page_alloc(4U);
     if (!phys) { term_print("peinfo: out of memory"); return; }
     u8 *const bytes = (u8 *)(usize)phys;
-    if (fat32_read_file(&disk, path, bytes, DOC_FILE_BYTES, &size) != FAT32_OK) {
+    if (fat32_read_file(fs, path, bytes, DOC_FILE_BYTES, &size) != FAT32_OK) {
         page_free(phys, 4U);
         used = append(out, 0, sizeof out, "peinfo: cannot read ");
         used = append(out, used, sizeof out, path);
@@ -1075,10 +1100,13 @@ static void term_run(const char *cmd)
                    "theme    switch theme: theme [light|dark]\n"
                    "lang     switch language: lang [en|ar]\n"
                    "memwin   open or close the memory window\n"
-                   "open X   show text or picture X from disk D\n"
-                   "win32 X  run PE32+ X from disk D\n"
-                   "ls [P]   list directory P of disk D (dir, Get-ChildItem)\n"
-                   "peinfo X PE32+ headers of file X on disk D\n"
+                   "open X   show text or picture X (D: unless X names C:)\n"
+                   "win32 X  run PE32+ X (D: unless X names C:)\n"
+                   "ls [P]   list directory P, C:\\ or D:\\ (dir, Get-ChildItem)\n"
+                   "peinfo X PE32+ headers of file X\n"
+                   "files [C:|D:] open the file browser\n"
+                   "settings open settings: theme, language, network, devices\n"
+                   "repair   mount missing volumes, renew the network address\n"
                    "ring3    run the ring 3 test programs\n"
                    "net      network card, address and counters\n"
                    "dhcp     lease an address (dhcp release: give it back)\n"
@@ -1154,6 +1182,16 @@ static void term_run(const char *cmd)
         else term_print("usage: lang [en|ar]");
     } else if (str_eq(cmd, "memwin")) {
         set_window(!window_visible(WIN_MEMORY));
+    } else if ((arg = after_word(cmd, "settings"))) {
+        set_settings(1);
+    } else if ((arg = after_word(cmd, "repair"))) {
+        repair_system();
+        term_print("repair: see settings for the result");
+    } else if ((arg = after_word(cmd, "files"))) {
+        if (arg[0] && arg[1] == ':') {
+            files_open_drive(arg[0] >= 'a' ? (char)(arg[0] - 'a' + 'A') : arg[0]);
+            if (!window_open(WIN_FILES)) set_files(1);
+        } else set_files(1);
     } else if ((arg = after_word(cmd, "open"))) {
         if (*arg) open_file(arg);
         else open_document();
@@ -1449,9 +1487,9 @@ static void open_file(const char *name)
     static u8 bytes[DOC_FILE_BYTES];
     char path[TERM_COLS + 4];
     size_t size = 0;
-    append(path, append(path, 0, sizeof path, "D:\\"), sizeof path, name);
-    if (!disk_ready) { term_print("no FAT32 disk is attached"); return; }
-    const int result = fat32_read_file(&disk, path, bytes, sizeof bytes, &size);
+    const struct fat32_fs *fs = drive_path(name, path, sizeof path);
+    if (!fs) { term_print("that drive has no mounted FAT32 volume"); return; }
+    const int result = fat32_read_file(fs, path, bytes, sizeof bytes, &size);
     if (result != FAT32_OK) {
         term_print(result == FAT32_ERR_NOT_FOUND ? "file not found"
                    : result == FAT32_ERR_IS_DIR ? "that is a directory"
@@ -1507,8 +1545,9 @@ static void win32_hook_console(void *ctx, int is_stderr, const char *data, size_
 static uint32_t win32_hook_file_read(void *ctx, const char *path, uint8_t *buf, size_t cap, size_t *out_size)
 {
     (void)ctx;
-    if (!disk_ready) return WIN32_ERROR_NOT_READY;
-    const int rc = fat32_read_file(&disk, path, buf, cap, out_size);
+    const struct fat32_fs *fs = path[0] && path[1] == ':' ? volume_of(path[0]) : volume_of('D');
+    if (!fs) return WIN32_ERROR_NOT_READY;
+    const int rc = fat32_read_file(fs, path, buf, cap, out_size);
     if (rc == FAT32_OK) return WIN32_ERROR_SUCCESS;
     if (rc == FAT32_ERR_NOT_FOUND) return WIN32_ERROR_FILE_NOT_FOUND;
     if (rc == FAT32_ERR_NOT_DIR) return WIN32_ERROR_PATH_NOT_FOUND;
@@ -1621,27 +1660,46 @@ static void win32_guest_input_ready(void)
 }
 
 /* The guest's window messages: each desktop poll is translated into a batch
- * (win32_input.c) and handed out one message per call. Never blocks; with no
- * wait_input hook, GetMessage ends the loop once the queue runs dry. */
+ * (win32_input.c) and handed out one message per call. poll_input never
+ * blocks; wait_input is where GetMessage sleeps while the queue is empty. */
 static struct win32_input_state guest_msg_state;
 static struct win32_input_event guest_msgs[WIN32_INPUT_MAX_EVENTS];
 static unsigned guest_msg_count, guest_msg_next;
+
+static void guest_msgs_refill(void)
+{
+    win32_guest_input_ready();
+    desktop_input_poll(&guest);
+    guest_msg_next = 0U;
+    guest_msg_count = win32_input_translate(&guest_msg_state, &guest, guest_msgs,
+                                            WIN32_INPUT_MAX_EVENTS, NULL);
+}
 
 static int win32_hook_poll_input(void *ctx, uint32_t *out_msg, uint64_t *out_wp, int64_t *out_lp)
 {
     (void)ctx;
     if (guest_msg_next >= guest_msg_count) {
-        win32_guest_input_ready();
-        desktop_input_poll(&guest);
-        guest_msg_next = 0U;
-        guest_msg_count = win32_input_translate(&guest_msg_state, &guest, guest_msgs,
-                                                WIN32_INPUT_MAX_EVENTS, NULL);
+        guest_msgs_refill();
         if (guest_msg_count == 0U) return 0;
     }
     const struct win32_input_event *e = &guest_msgs[guest_msg_next++];
     *out_msg = e->msg;
     *out_wp = e->wparam;
     *out_lp = e->lparam;
+    return 1;
+}
+
+/* GetMessage with nothing queued: halts until the next interrupt and polls
+ * again, moving the pointer as it goes, until a poll yields a message. Like
+ * Windows, it waits for as long as that takes. */
+static int win32_hook_wait_input(void *ctx)
+{
+    (void)ctx;
+    while (guest_msg_next >= guest_msg_count) {
+        __asm__ volatile ("sti; hlt" ::: "memory");
+        guest_msgs_refill();
+        if (guest.x != cursor_x || guest.y != cursor_y) cursor_move(guest.x, guest.y);
+    }
     return 1;
 }
 
@@ -1714,14 +1772,14 @@ static void run_win32_file(const char *name)
         win32_hook_fill_rect, win32_hook_blit_pixels, win32_hook_text_out,
         win32_hook_fb_w, win32_hook_fb_h, win32_hook_poll_input, 0,
         win32_hook_tick_ms, win32_hook_unix_ms, win32_hook_sleep_ms,
-        win32_hook_console_read, win32_hook_protect_memory, 0
+        win32_hook_console_read, win32_hook_protect_memory, win32_hook_wait_input
     };
     char path[TERM_COLS + 4];
     size_t size = 0U;
     guest_msg_state.have_position = 0;
     guest_msg_count = guest_msg_next = 0U;
-    append(path, append(path, 0, sizeof path, "D:\\"), sizeof path, name);
-    if (!disk_ready) { term_print("no FAT32 disk is attached"); return; }
+    const struct fat32_fs *fs = drive_path(name, path, sizeof path);
+    if (!fs) { term_print("that drive has no mounted FAT32 volume"); return; }
 
     const u64 exe_phys = page_alloc(4U);  /* 64 KiB */
     const u64 pool_phys = page_alloc(7U); /* 512 KiB */
@@ -1733,7 +1791,7 @@ static void run_win32_file(const char *name)
     }
     u8 *const exe_bytes = (u8 *)(usize)exe_phys;
     u8 *const pool_mem = (u8 *)(usize)pool_phys;
-    if (fat32_read_file(&disk, path, exe_bytes, DOC_FILE_BYTES, &size) != FAT32_OK) {
+    if (fat32_read_file(fs, path, exe_bytes, DOC_FILE_BYTES, &size) != FAT32_OK) {
         page_free(pool_phys, 7U);
         page_free(exe_phys, 4U);
         term_print("win32: cannot read PE32+ image");
@@ -1753,6 +1811,7 @@ static void run_win32_file(const char *name)
     const int rc = win32_run_pe_image(&rt, &exit_code);
     page_free(pool_phys, 7U);
     page_free(exe_phys, 4U);
+    if (rc != ERR_OK) ++guest_traps;
     blit_rect(0, 0, SCREEN_W, SCREEN_H);
     char msg[64];
     usize u = append(msg, 0, sizeof msg, rc == ERR_OK ? "win32 exit=" : "win32 trap=");
@@ -1817,12 +1876,15 @@ static void run_action(int action)
     case ACTION_THEME: set_theme(ui.theme == THEME_DARK ? THEME_LIGHT : THEME_DARK); break;
     case ACTION_LANGUAGE: set_language(!ui.rtl); break;
     case ACTION_DOCUMENT: open_document(); break;
+    case ACTION_FILES: set_files(1); break;
+    case ACTION_SETTINGS: set_settings(1); break;
     default: break;
     }
 }
 
 static const int launcher_actions[LAUNCHER_ROWS] = {
     ACTION_MEMORY, ACTION_TERMINAL, ACTION_THEME, ACTION_LANGUAGE, ACTION_DOCUMENT,
+    ACTION_FILES, ACTION_SETTINGS,
 };
 
 static struct box memory_rect(void) { return windows[WIN_MEMORY].r; }
@@ -1835,6 +1897,8 @@ static void close_window(int id)
     case WIN_MEMORY: set_window(0); break;
     case WIN_TERMINAL: set_terminal(0); break;
     case WIN_DOCUMENT: set_document(0); break;
+    case WIN_SETTINGS: set_settings(0); break;
+    case WIN_FILES: set_files(0); break;
     default: break;
     }
 }
@@ -1889,6 +1953,180 @@ static void click_document(int x, int y)
     debug_value("DESKTOP_DOCUMENT_CURSOR ", (u64)doc.cursor);
 }
 
+/* The settings window: every row reads the live subsystem when drawn. */
+static void set_settings(int value)
+{
+    if (!show_window(WIN_SETTINGS, value)) return;
+    debug_text(value ? "DESKTOP_SETTINGS_OPEN\n" : "DESKTOP_SETTINGS_CLOSE\n");
+}
+
+/* The files window lists one directory of C: or D:. A directory longer than
+ * FILES_MAX shows its first FILES_MAX entries and says how many it left out. */
+#define FILES_MAX 128
+#define FILES_PATH_CHARS TERM_COLS
+static struct {
+    char name[FAT32_MAX_NAME];
+    u8 directory;
+    u32 size;
+} files_entry[FILES_MAX];
+static int files_count, files_skipped, files_page, files_failed, files_loaded;
+static char files_path[FILES_PATH_CHARS + 1] = "D:\\";
+
+static int files_entry_cb(const struct fat32_dirent *entry, void *user)
+{
+    (void)user;
+    if (entry->attr & FAT32_ATTR_VOLUME_ID) return 0;
+    if (str_eq(entry->name, ".") || str_eq(entry->name, "..")) return 0;
+    if (files_count == FILES_MAX) { ++files_skipped; return 0; }
+    append(files_entry[files_count].name, 0, FAT32_MAX_NAME, entry->name);
+    files_entry[files_count].directory = (entry->attr & FAT32_ATTR_DIRECTORY) != 0;
+    files_entry[files_count].size = entry->size;
+    ++files_count;
+    return 0;
+}
+
+static void files_load(void)
+{
+    files_count = files_skipped = files_page = 0;
+    files_loaded = 1;
+    const struct fat32_fs *fs = volume_of(files_path[0]);
+    files_failed = !fs || fat32_list_dir(fs, files_path, files_entry_cb, 0) != FAT32_OK;
+    debug_text("DESKTOP_FILES_LIST ");
+    debug_text(files_path);
+    debug_value(files_failed ? " failed entries=" : " entries=", (u64)files_count);
+}
+
+static void files_open_drive(char letter)
+{
+    const char root[4] = {letter, ':', '\\', '\0'};
+    append(files_path, 0, sizeof files_path, root);
+    files_load();
+}
+
+/* "D:\SUB\INNER\" becomes "D:\SUB\"; a drive root stays. */
+static void files_up(void)
+{
+    usize n = 0;
+    while (files_path[n]) ++n;
+    if (n <= 3) return;
+    n -= 1; /* the trailing separator */
+    while (n > 3 && files_path[n - 1] != '\\') --n;
+    files_path[n] = '\0';
+    files_load();
+}
+
+static int has_extension(const char *name, const char *upper)
+{
+    usize n = 0, k = 0;
+    while (name[n]) ++n;
+    while (upper[k]) ++k;
+    if (n < k) return 0;
+    for (usize i = 0; i < k; ++i) {
+        char c = name[n - k + i];
+        if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+        if (c != upper[i]) return 0;
+    }
+    return 1;
+}
+
+/* A directory opens in place; a program runs; anything else opens in the
+ * document window, which decides between a picture and a text. */
+static void files_activate(int index)
+{
+    if (index < 0 || index >= files_count) return;
+    char path[FILES_PATH_CHARS + 1];
+    usize used = append(path, 0, sizeof path, files_path);
+    used = append(path, used, sizeof path, files_entry[index].name);
+    if (files_entry[index].directory) used = append(path, used, sizeof path, "\\");
+    if (used >= FILES_PATH_CHARS) {
+        debug_text("DESKTOP_FILES_PATH_TOO_LONG\n");
+        return;
+    }
+    if (files_entry[index].directory) {
+        append(files_path, 0, sizeof files_path, path);
+        files_load();
+    } else if (has_extension(path, ".EXE")) {
+        open_terminal();
+        run_win32_file(path);
+    } else {
+        open_file(path);
+    }
+}
+
+static void set_files(int value)
+{
+    if (!show_window(WIN_FILES, value)) return;
+    if (value && !files_loaded) files_open_drive(disk_ready || !disk_c_ready ? 'D' : 'C');
+    debug_text(value ? "DESKTOP_FILES_OPEN\n" : "DESKTOP_FILES_CLOSE\n");
+}
+
+/* Repair: mounts any volume that is missing, and asks for a network address
+ * when the card has none. What is already working is left alone. */
+static void repair_system(void)
+{
+    const int volumes_before = disk_ready + disk_c_ready;
+    mount_volumes();
+    const int volumes = disk_ready + disk_c_ready;
+    int network = 0;
+    if (net_dev_iface() && !net_dev_iface()->ip) network = net_dev_dhcp() == 0 ? 1 : -1;
+    if (window_open(WIN_FILES) && volumes != volumes_before) files_load();
+    debug_value("DESKTOP_REPAIR volumes_added=", (u64)(volumes - volumes_before));
+    debug_text(network > 0 ? "DESKTOP_REPAIR network=leased\n"
+               : network < 0 ? "DESKTOP_REPAIR network=no_lease\n"
+                             : "DESKTOP_REPAIR network=unchanged\n");
+}
+
+enum settings_row {
+    SET_ROW_THEME, SET_ROW_LANGUAGE, SET_ROW_NETWORK, SET_ROW_WIFI,
+    SET_ROW_BLUETOOTH, SET_ROW_STORAGE, SET_ROW_SOUND, SET_ROW_HEALTH
+};
+_Static_assert(SET_ROW_HEALTH + 1 == SET_ROWS, "one settings row per subsystem");
+
+/* Rows with a button: theme, language, sound (when there is a device) and
+ * health. */
+static int settings_row_has_button(int row)
+{
+    return row == SET_ROW_THEME || row == SET_ROW_LANGUAGE || row == SET_ROW_HEALTH ||
+           (row == SET_ROW_SOUND && audio_dev_backend() != AUDIO_BACKEND_SILENT);
+}
+
+static void click_settings(int x, int y)
+{
+    const struct box r = windows[WIN_SETTINGS].r;
+    for (int row = 0; row < SET_ROWS; ++row) {
+        if (!settings_row_has_button(row) || !box_has(settings_button_box(r, row, ui.rtl), x, y))
+            continue;
+        if (row == SET_ROW_THEME) set_theme(ui.theme == THEME_DARK ? THEME_LIGHT : THEME_DARK);
+        else if (row == SET_ROW_LANGUAGE) set_language(!ui.rtl);
+        else if (row == SET_ROW_SOUND) {
+            audio_dev_set_muted(!audio_dev_muted());
+            debug_text(audio_dev_muted() ? "DESKTOP_SOUND muted\n" : "DESKTOP_SOUND on\n");
+        } else if (row == SET_ROW_HEALTH) repair_system();
+        return;
+    }
+}
+
+static void click_files(int x, int y)
+{
+    const struct box r = windows[WIN_FILES].r;
+    if (box_has(files_button_box(r, 0, ui.rtl), x, y)) { if (disk_c_ready) files_open_drive('C'); return; }
+    if (box_has(files_button_box(r, 1, ui.rtl), x, y)) { if (disk_ready) files_open_drive('D'); return; }
+    if (box_has(files_button_box(r, 2, ui.rtl), x, y)) { files_up(); return; }
+    if (box_has(files_footer_box(r), x, y)) {
+        const int pages = (files_count + FILES_ROWS - 1) / FILES_ROWS;
+        if (pages > 1) {
+            files_page = (files_page + 1) % pages;
+            debug_value("DESKTOP_FILES_PAGE ", (u64)files_page);
+        }
+        return;
+    }
+    for (int row = 0; row < FILES_ROWS; ++row)
+        if (box_has(files_row_box(r, row), x, y)) {
+            files_activate(files_page * FILES_ROWS + row);
+            return;
+        }
+}
+
 /* A click inside an open window: close it, start a drag, or only raise it. */
 static void click_window(int id, int x, int y)
 {
@@ -1917,6 +2155,8 @@ static void click_window(int id, int x, int y)
         drag_dx = x - r.x;
         drag_dy = y - r.y;
     } else if (id == WIN_DOCUMENT) click_document(x, y);
+    else if (id == WIN_SETTINGS) click_settings(x, y);
+    else if (id == WIN_FILES) click_files(x, y);
 }
 
 static void click_taskbar(int x, int y)
@@ -1932,6 +2172,12 @@ static void click_taskbar(int x, int y)
                box_has(task_box(TASK_DOCUMENT, ui.rtl), x, y)) {
         if (top_window() == WIN_DOCUMENT) set_document(0);
         else open_document();
+    } else if (window_open(WIN_FILES) && box_has(task_box(TASK_FILES, ui.rtl), x, y)) {
+        if (top_window() == WIN_FILES) set_files(0);
+        else set_files(1);
+    } else if (window_open(WIN_SETTINGS) && box_has(task_box(TASK_SETTINGS, ui.rtl), x, y)) {
+        if (top_window() == WIN_SETTINGS) set_settings(0);
+        else set_settings(1);
     } else if (box_has(task_box(TASK_THEME, ui.rtl), x, y)) {
         run_action(ACTION_THEME);
     } else if (box_has(task_box(TASK_LANGUAGE, ui.rtl), x, y)) {
@@ -2022,9 +2268,11 @@ static void draw_background(void)
         }
         wallpaper_theme = ui.theme;
     }
-    for (int y = 0; y < TASK_Y; ++y) {
+    const int x0 = theme_clip_x0(), x1 = theme_clip_x1(canvas);
+    const int y1 = theme_clip_y1(canvas) < TASK_Y ? theme_clip_y1(canvas) : TASK_Y;
+    for (int y = theme_clip_y0(); y < y1; ++y) {
         const u32 *row = y % GRID_PITCH == 0 ? wallpaper_line_row : wallpaper_plain_row;
-        for (int x = 0; x < SCREEN_W; ++x) OLIVEC_PIXEL(canvas, x, y) = row[x];
+        for (int x = x0; x < x1; ++x) OLIVEC_PIXEL(canvas, x, y) = row[x];
     }
 }
 
@@ -2160,6 +2408,207 @@ static void draw_document(const struct desktop_input *input)
     }
 }
 
+static void settings_value(struct box row, const char *text, u32 color)
+{
+    text_leading(row, 16 + SET_LABEL_W, row.y + SET_BASELINE, text, color);
+}
+
+static usize append_pci_id(char *out, usize used, usize size, const struct pci_device *d)
+{
+    used = append(out, used, size, UTF8_LRI);
+    used = append_hex(out, used, size, d->vendor, 4U);
+    used = append(out, used, size, ":");
+    used = append_hex(out, used, size, d->device, 4U);
+    return append(out, used, size, UTF8_PDI);
+}
+
+static void draw_settings(const struct desktop_input *input)
+{
+    const struct box r = windows[WIN_SETTINGS].r;
+    draw_window_frame(r, top_window() == WIN_SETTINGS, tr("Settings", "الإعدادات"), input);
+    static const char *const labels[SET_ROWS][2] = {
+        {"Appearance", "المظهر"}, {"Language", "اللغة"},   {"Network", "الشبكة"},
+        {"Wi-Fi", "الشبكة اللاسلكية"}, {"Bluetooth", "بلوتوث"}, {"Storage", "التخزين"},
+        {"Sound", "الصوت"},      {"Health", "السلامة"},
+    };
+    char text[160];
+    for (int row = 0; row < SET_ROWS; ++row) {
+        const struct box b = settings_row_box(r, row);
+        if (row) fill(canvas, (struct box){b.x + 8, b.y, b.w - 16, 1}, PAL->border_subtle);
+        text_leading(b, 16, b.y + SET_BASELINE, tr(labels[row][0], labels[row][1]), PAL->text_muted);
+        usize used = 0;
+        const char *button = 0;
+        u32 ink = PAL->text_primary;
+        text[0] = '\0';
+        switch (row) {
+        case SET_ROW_THEME:
+            append(text, 0, sizeof text,
+                   ui.theme == THEME_DARK ? tr("Dark", "داكن") : tr("Light", "فاتح"));
+            button = tr("Switch", "تبديل");
+            break;
+        case SET_ROW_LANGUAGE:
+            append(text, 0, sizeof text, ui.rtl ? "العربية" : "English");
+            button = ui.rtl ? "English" : "العربية";
+            break;
+        case SET_ROW_NETWORK:
+            if (!net_dev_iface()) {
+                append(text, 0, sizeof text, tr("No supported adapter", "لا يوجد محول مدعوم"));
+                ink = PAL->text_muted;
+                break;
+            }
+            used = append(text, 0, sizeof text, UTF8_LRI);
+            used = append(text, used, sizeof text, net_dev_driver_name());
+            used = append(text, used, sizeof text, UTF8_PDI " ");
+            if (!net_dev_iface()->link_up) {
+                append(text, used, sizeof text, tr("cable unplugged", "الكابل غير موصول"));
+            } else if (!net_dev_iface()->ip) {
+                append(text, used, sizeof text, tr("no address", "بلا عنوان"));
+            } else {
+                used = append(text, used, sizeof text, UTF8_LRI);
+                used = append_ipv4(text, used, sizeof text, net_dev_iface()->ip);
+                append(text, used, sizeof text, UTF8_PDI);
+            }
+            break;
+        case SET_ROW_WIFI:
+        case SET_ROW_BLUETOOTH: {
+            const int found = row == SET_ROW_WIFI ? wifi_found : bluetooth_found;
+            if (!found) {
+                append(text, 0, sizeof text, tr("No adapter found", "لم يُعثر على محول"));
+                ink = PAL->text_muted;
+                break;
+            }
+            used = append(text, 0, sizeof text, tr("Found ", "عُثر على "));
+            used = append_pci_id(text, used, sizeof text,
+                                 row == SET_ROW_WIFI ? &wifi_adapter : &bluetooth_adapter);
+            append(text, used, sizeof text, tr(", no driver", "، بلا مشغّل"));
+            break;
+        }
+        case SET_ROW_STORAGE:
+            for (int k = 0; k < 2; ++k) {
+                const int ready = k ? disk_ready : disk_c_ready;
+                used = append(text, used, sizeof text, k ? "   " UTF8_LRI "D:" UTF8_PDI " "
+                                                         : UTF8_LRI "C:" UTF8_PDI " ");
+                used = append(text, used, sizeof text, ready ? "FAT32" : tr("none", "لا يوجد"));
+            }
+            break;
+        case SET_ROW_SOUND:
+            if (audio_dev_backend() == AUDIO_BACKEND_SILENT) {
+                append(text, 0, sizeof text, tr("No audio device", "لا يوجد جهاز صوت"));
+                ink = PAL->text_muted;
+                break;
+            }
+            used = append(text, 0, sizeof text, UTF8_LRI);
+            used = append(text, used, sizeof text,
+                          audio_dev_backend() == AUDIO_BACKEND_HDA ? "HDA " : "virtio ");
+            used = append_number(text, used, sizeof text, audio_dev_volume());
+            used = append(text, used, sizeof text, "%" UTF8_PDI);
+            if (audio_dev_muted()) append(text, used, sizeof text, tr(" muted", " مكتوم"));
+            button = audio_dev_muted() ? tr("Unmute", "إلغاء الكتم") : tr("Mute", "كتم");
+            break;
+        case SET_ROW_HEALTH:
+            used = append(text, 0, sizeof text, tr("Win32 traps handled: ", "أعطال Win32 المعالجة: "));
+            used = append(text, used, sizeof text, UTF8_LRI);
+            used = append_number(text, used, sizeof text, guest_traps);
+            append(text, used, sizeof text, UTF8_PDI);
+            button = tr("Repair", "إصلاح");
+            break;
+        default:
+            break;
+        }
+        settings_value(b, text, ink);
+        if (button) {
+            const struct box k = settings_button_box(r, row, ui.rtl);
+            fill(canvas, k, box_has(k, input->x, input->y) ? PAL->bg_panel : PAL->bg_surface);
+            frame(canvas, k, PAL->border_control);
+            text_centered(k, k.y + 19, button, PAL->text_primary);
+        }
+    }
+}
+
+static void draw_files_button(struct box b, const char *label, int enabled, int current,
+                              const struct desktop_input *input)
+{
+    fill(canvas, b, enabled && box_has(b, input->x, input->y) ? PAL->bg_panel : PAL->bg_surface);
+    frame(canvas, b, PAL->border_control);
+    if (current) fill(canvas, (struct box){b.x, b.y + b.h - TAB_INDICATOR_H, b.w, TAB_INDICATOR_H}, PAL->accent);
+    text_centered(b, b.y + 19, label, enabled ? PAL->text_primary : PAL->text_muted);
+}
+
+/* Names and sizes are left-to-right runs in both languages. */
+static void draw_files(const struct desktop_input *input)
+{
+    const struct box r = windows[WIN_FILES].r;
+    draw_window_frame(r, top_window() == WIN_FILES, tr("Files", "الملفات"), input);
+    const struct box bar = {r.x + 1, r.y + TITLE_H, r.w - 2, FILES_BAR_H};
+    fill(canvas, bar, PAL->bg_panel);
+    fill(canvas, (struct box){bar.x, bar.y + bar.h - 1, bar.w, 1}, PAL->border_subtle);
+    const char drive = files_path[0];
+    draw_files_button(files_button_box(r, 0, ui.rtl), UTF8_LRI "C:" UTF8_PDI, disk_c_ready,
+                      drive == 'C', input);
+    draw_files_button(files_button_box(r, 1, ui.rtl), UTF8_LRI "D:" UTF8_PDI, disk_ready,
+                      drive == 'D', input);
+    draw_files_button(files_button_box(r, 2, ui.rtl), tr("Up", "أعلى"), files_path[3] != '\0', 0, input);
+    char text[FAT32_MAX_NAME + 16];
+    usize used = append(text, 0, sizeof text, UTF8_LRI);
+    used = append(text, used, sizeof text, files_path);
+    append(text, used, sizeof text, UTF8_PDI);
+    text_leading(bar, 3 * (FILES_BUTTON_W + 6) + 16, bar.y + 25, text, PAL->text_primary);
+
+    const struct box list = {r.x + 1, bar.y + bar.h, r.w - 2, FILES_ROWS * FILES_ROW_H};
+    if (files_failed || !files_count) {
+        text_leading(list, 16, list.y + 30,
+                     files_failed ? tr("This drive has no mounted FAT32 volume.",
+                                       "لا يوجد مجلد FAT32 مركّب على هذا القرص.")
+                                  : tr("This folder is empty.", "هذا المجلد فارغ."),
+                     PAL->text_muted);
+    }
+    for (int row = 0; row < FILES_ROWS; ++row) {
+        const int index = files_page * FILES_ROWS + row;
+        if (index >= files_count) break;
+        const struct box b = files_row_box(r, row);
+        if (box_has(b, input->x, input->y)) fill(canvas, b, PAL->bg_panel);
+        const struct box mark = {ui.rtl ? b.x + b.w - 26 : b.x + 14, b.y + 8, 10, 10};
+        if (files_entry[index].directory) fill(canvas, mark, PAL->accent);
+        else frame(canvas, mark, PAL->border_control);
+        used = append(text, 0, sizeof text, UTF8_LRI);
+        used = append(text, used, sizeof text, files_entry[index].name);
+        append(text, used, sizeof text, UTF8_PDI);
+        text_leading(b, 34, b.y + FILES_BASELINE, text, PAL->text_primary);
+        if (!files_entry[index].directory) {
+            used = append(text, 0, sizeof text, UTF8_LRI);
+            used = append_number(text, used, sizeof text, files_entry[index].size);
+            append(text, used, sizeof text, " B" UTF8_PDI);
+            write_text(&face_ui, ui.rtl ? b.x + 16 : b.x + b.w - 16, b.y + FILES_BASELINE,
+                       ui.rtl ? ALIGN_LEFT : ALIGN_RIGHT, text, PAL->text_muted);
+        }
+    }
+
+    const struct box footer = files_footer_box(r);
+    fill(canvas, footer, PAL->bg_panel);
+    fill(canvas, (struct box){footer.x, footer.y, footer.w, 1}, PAL->border_subtle);
+    const int pages = files_count ? (files_count + FILES_ROWS - 1) / FILES_ROWS : 1;
+    used = append(text, 0, sizeof text, UTF8_LRI);
+    used = append_number(text, used, sizeof text, (u64)files_count);
+    used = append(text, used, sizeof text, UTF8_PDI);
+    used = append(text, used, sizeof text, tr(" items", " عنصر"));
+    if (files_skipped) {
+        used = append(text, used, sizeof text, tr(", not shown: ", "، غير معروض: "));
+        used = append(text, used, sizeof text, UTF8_LRI);
+        used = append_number(text, used, sizeof text, (u64)files_skipped);
+        used = append(text, used, sizeof text, UTF8_PDI);
+    }
+    if (pages > 1) {
+        used = append(text, used, sizeof text, tr("   page ", "   صفحة "));
+        used = append(text, used, sizeof text, UTF8_LRI);
+        used = append_number(text, used, sizeof text, (u64)files_page + 1U);
+        used = append(text, used, sizeof text, "/");
+        used = append_number(text, used, sizeof text, (u64)pages);
+        used = append(text, used, sizeof text, UTF8_PDI);
+        append(text, used, sizeof text, tr("  (click for next)", "  (انقر للتالية)"));
+    }
+    text_leading(footer, 16, footer.y + 21, text, PAL->text_muted);
+}
+
 static void draw_task_item(const struct desktop_input *input, int slot,
                            const char *label, int active)
 {
@@ -2187,6 +2636,11 @@ static void draw_taskbar(const struct desktop_input *input)
     if (window_open(WIN_DOCUMENT))
         draw_task_item(input, TASK_DOCUMENT, tr("Document", "المستند"),
                        top_window() == WIN_DOCUMENT);
+    if (window_open(WIN_FILES))
+        draw_task_item(input, TASK_FILES, tr("Files", "الملفات"), top_window() == WIN_FILES);
+    if (window_open(WIN_SETTINGS))
+        draw_task_item(input, TASK_SETTINGS, tr("Settings", "الإعدادات"),
+                       top_window() == WIN_SETTINGS);
     draw_task_item(input, TASK_LANGUAGE, ui.rtl ? "AR" : "EN", 0);
     draw_task_item(input, TASK_THEME,
                    ui.theme == THEME_DARK ? tr("Dark", "داكن") : tr("Light", "فاتح"), 0);
@@ -2206,6 +2660,7 @@ static void draw_launcher(const struct desktop_input *input)
     const char *labels[LAUNCHER_ROWS] = {
         tr("Memory", "الذاكرة"), tr("Terminal", "الطرفية"),
         tr("Theme", "المظهر"), tr("Language", "اللغة"), tr("Document", "المستند"),
+        tr("Files", "الملفات"), tr("Settings", "الإعدادات"),
     };
     for (int row = 0; row < LAUNCHER_ROWS; ++row) {
         const struct box b = launcher_row_box(row, ui.rtl);
@@ -2279,12 +2734,30 @@ static int hover_id(int x, int y)
         if (box_has(task_box(TASK_DOCUMENT, ui.rtl), x, y)) return id + 1;
     }
     id += 2;
+    if (window_visible(WIN_SETTINGS))
+        for (int row = 0; row < SET_ROWS; ++row)
+            if (settings_row_has_button(row) &&
+                box_has(settings_button_box(windows[WIN_SETTINGS].r, row, ui.rtl), x, y))
+                return id + row;
+    id += SET_ROWS;
+    if (window_visible(WIN_FILES)) {
+        const struct box r = windows[WIN_FILES].r;
+        for (int k = 0; k < 3; ++k)
+            if (box_has(files_button_box(r, k, ui.rtl), x, y)) return id + k;
+        for (int row = 0; row < FILES_ROWS; ++row)
+            if (box_has(files_row_box(r, row), x, y)) return id + 3 + row;
+    }
+    id += 3 + FILES_ROWS;
+    if (window_open(WIN_FILES) && box_has(task_box(TASK_FILES, ui.rtl), x, y)) return id;
+    if (window_open(WIN_SETTINGS) && box_has(task_box(TASK_SETTINGS, ui.rtl), x, y)) return id + 1;
+    id += 2;
     for (int action = 0; action < ICON_COUNT; ++action, ++id)
         if (box_has(icon_tile_box(action, ui.rtl), x, y)) return id;
     return 0;
 }
 
-static void draw(const struct desktop_input *input)
+/* The desktop layer: wallpaper, build stamp and icons, behind every window. */
+static void draw_desktop(const struct desktop_input *input)
 {
     draw_background();
     const struct box stamp = layout_build_stamp(SCREEN_W, SCREEN_H, ui.rtl);
@@ -2293,18 +2766,71 @@ static void draw(const struct desktop_input *input)
     for (int action = 0; action < ICON_COUNT; ++action)
         icon_draw(canvas, action, ui.rtl, PAL,
                   box_has(icon_tile_box(action, ui.rtl), input->x, input->y));
-    for (uint32_t i = 0; i < shell_wm.count; ++i) {
-        const int id = stacked_window(i);
-        if (!window_visible(id)) continue;
-        if (id == WIN_MEMORY) draw_window(input);
-        else if (id == WIN_TERMINAL) draw_terminal(input);
-        else if (id == WIN_DOCUMENT) draw_document(input);
+}
+
+static void draw_window_id(int id, const struct desktop_input *input)
+{
+    if (id == WIN_MEMORY) draw_window(input);
+    else if (id == WIN_TERMINAL) draw_terminal(input);
+    else if (id == WIN_DOCUMENT) draw_document(input);
+    else if (id == WIN_SETTINGS) draw_settings(input);
+    else if (id == WIN_FILES) draw_files(input);
+}
+
+static void paint_layer(void *ctx, const struct wm_paint *paint)
+{
+    const struct desktop_input *input = ctx;
+    theme_clip_set((struct box){paint->clip.x, paint->clip.y, paint->clip.w, paint->clip.h});
+    if (paint->layer == WM_LAYER_DESKTOP) draw_desktop(input);
+    else if (paint->layer == WM_LAYER_WINDOW) draw_window_id((int)paint->window_id, input);
+    else draw_taskbar(input);
+}
+
+/* Redraws one damaged area of the screen and copies it out. The compositor
+ * gives each pixel of it to the one layer that shows there, so a window
+ * hidden under another is not drawn at all. A plan too large for its table
+ * falls back to drawing every layer back to front, clipped to the area. */
+static struct wm_paint_plan paint_plan;
+
+static void draw_area(const struct desktop_input *input, struct box damage)
+{
+    const struct wm_rect area = {damage.x, damage.y, damage.w, damage.h};
+    if (wm_composite_plan(&shell_wm, area, &paint_plan) == 0) {
+        wm_composite_run(&paint_plan, paint_layer, (void *)input);
+    } else {
+        debug_text("COMPOSITOR_PLAN_FULL\n");
+        theme_clip_set(damage);
+        draw_desktop(input);
+        for (uint32_t i = 0; i < shell_wm.count; ++i)
+            if (window_visible(stacked_window(i))) draw_window_id(stacked_window(i), input);
+        draw_taskbar(input);
     }
-    draw_taskbar(input);
+    /* The launcher opens over windows and taskbar alike. */
+    theme_clip_set(damage);
     if (launcher_open) draw_launcher(input);
+    theme_clip_open();
+    const int old_x = cursor_x, old_y = cursor_y;
     cursor_x = input->x;
     cursor_y = input->y;
-    blit_rect(0, 0, SCREEN_W, SCREEN_H);
+    blit_rect(damage.x, damage.y, damage.w, damage.h);
+    if (old_x != cursor_x || old_y != cursor_y) {
+        if (old_x >= 0) blit_rect(old_x, old_y, icon_cursor.width, icon_cursor.height);
+        blit_rect(cursor_x, cursor_y, icon_cursor.width, icon_cursor.height);
+    }
+}
+
+static void draw(const struct desktop_input *input)
+{
+    draw_area(input, (struct box){0, 0, SCREEN_W, SCREEN_H});
+}
+
+/* The half-second step: only the clock, the terminal caret and the memory
+ * counts change with time, so only the taskbar and those windows redraw. */
+static void draw_tick(const struct desktop_input *input)
+{
+    draw_area(input, layout_taskbar(SCREEN_W, SCREEN_H));
+    if (window_visible(WIN_TERMINAL)) draw_area(input, terminal_rect());
+    if (window_visible(WIN_MEMORY)) draw_area(input, memory_rect());
 }
 
 /* Reads the screen back and compares every pixel with the finished frame and
@@ -2359,6 +2885,8 @@ static void find_storage_fat32(void)
         if (!dev || dev->sector_size != 512U) continue;
         if (fat32_mount(&disk, blk_fat32_read, dev, dev->sectors) == FAT32_OK) {
             disk_ready = 1;
+            volume_dev[0] = dev;
+            volume_first[0] = 0U;
             debug_text("DISK_UEFI ");
             debug_text(dev->name);
             debug_text(" whole\n");
@@ -2373,6 +2901,8 @@ static void find_storage_fat32(void)
             disk_partition.sectors = p->last_lba - p->first_lba + 1U;
             if (fat32_mount(&disk, partition_fat32_read, &disk_partition, disk_partition.sectors) == FAT32_OK) {
                 disk_ready = 1;
+                volume_dev[0] = dev;
+                volume_first[0] = p->first_lba;
                 debug_text("DISK_UEFI ");
                 debug_text(dev->name);
                 debug_value(" partition ", p->index);
@@ -2439,25 +2969,120 @@ static void check_storage_fat32(void)
         uint8_t buf[64];
         size_t sz = 0U;
         if (!dev || dev->sector_size != 512U) continue;
-        if (fat32_mount(&bfs, blk_fat32_read, dev, dev->sectors) != FAT32_OK)
-            fail("blkdev_fat32_mount");
-        if (fat32_read_file(&bfs, "D:\\HELLO.TXT", buf, sizeof(buf), &sz) != FAT32_OK ||
-            sz != 16U)
-            fail("blkdev_fat32_hello");
+        /* A disk that is not the storage test's own is still a volume: it
+         * only does not report PASS. mount_volumes finds partitions. */
+        if (fat32_mount(&bfs, blk_fat32_read, dev, dev->sectors) != FAT32_OK) {
+            debug_text("BLKDEV_FAT32 ");
+            debug_text(dev->name);
+            debug_text(" whole disk is not FAT32\n");
+            continue;
+        }
         static const char want[] = "HADEED FAT32 OK\n";
-        for (size_t k = 0U; k < 16U; ++k)
-            if (buf[k] != (uint8_t)want[k]) fail("blkdev_fat32_bytes");
-        debug_text("BLKDEV_FAT32 ");
-        debug_text(dev->name);
-        debug_text("=PASS\n");
+        int same = fat32_read_file(&bfs, "D:\\HELLO.TXT", buf, sizeof(buf), &sz) == FAT32_OK &&
+                   sz == 16U;
+        for (size_t k = 0U; same && k < 16U; ++k)
+            if (buf[k] != (uint8_t)want[k]) same = 0;
+        if (same) {
+            debug_text("BLKDEV_FAT32 ");
+            debug_text(dev->name);
+            debug_text("=PASS\n");
+        }
         if (!disk_ready) {
             disk = bfs;
             disk_ready = 1;
+            volume_dev[0] = dev;
+            volume_first[0] = 0U;
             debug_text("DISK_FALLBACK ");
             debug_text(dev->name);
             debug_text("\n");
         }
     }
+}
+
+static struct partition_reader disk_c_partition;
+
+static int volume_source_used(const struct blkdev *dev, u64 first)
+{
+    return (disk_ready && volume_dev[0] == dev && volume_first[0] == first) ||
+           (disk_c_ready && volume_dev[1] == dev && volume_first[1] == first);
+}
+
+/* Mounts one source in the first free letter, D: then C:. */
+static int mount_source(struct blkdev *dev, u64 first, u64 sectors, int whole)
+{
+    if (volume_source_used(dev, first)) return 0;
+    const int slot = !disk_ready ? 0 : !disk_c_ready ? 1 : -1;
+    if (slot < 0) return 0;
+    struct fat32_fs *fs = slot ? &disk_c : &disk;
+    struct partition_reader *part = slot ? &disk_c_partition : &disk_partition;
+    int mounted;
+    if (whole) {
+        mounted = fat32_mount(fs, blk_fat32_read, dev, dev->sectors) == FAT32_OK;
+    } else {
+        part->dev = dev;
+        part->first = first;
+        part->sectors = sectors;
+        mounted = fat32_mount(fs, partition_fat32_read, part, sectors) == FAT32_OK;
+    }
+    if (!mounted) return 0;
+    volume_dev[slot] = dev;
+    volume_first[slot] = first;
+    if (slot) disk_c_ready = 1;
+    else disk_ready = 1;
+    debug_text(slot ? "DISK_C " : "DISK_D ");
+    debug_text(dev->name);
+    debug_value(" lba ", first);
+    return 1;
+}
+
+/* Fills the free drive letters from every block device: a whole-disk FAT32
+ * volume, else each GPT or MBR partition. Mounted letters stay as they are,
+ * so running it again (the settings Repair button) only adds what is new. */
+static void mount_volumes(void)
+{
+    static struct partition parts[PARTITION_SCAN_MAX];
+    if (*(const volatile u64 *)BOOT_INFO_ADDR != BOOT_INFO_UEFI && !disk_ready &&
+        ata_identify(ATA_DRIVE_SLAVE, &disk_device) == 0 && disk_device.present &&
+        fat32_mount(&disk, ata_fat32_read, &disk_device, disk_device.sectors) == FAT32_OK) {
+        disk_ready = 1;
+        volume_dev[0] = &disk_device;
+        volume_first[0] = 0U;
+        debug_text("DISK_D ide slave\n");
+    }
+    for (int i = 0; i < disk_count() && !(disk_ready && disk_c_ready); ++i) {
+        struct blkdev *dev = disk_get(i);
+        if (!dev || dev->sector_size != 512U) continue;
+        if (volume_source_used(dev, 0U) || mount_source(dev, 0U, dev->sectors, 1)) continue;
+        const int n = partition_scan(dev, parts, PARTITION_SCAN_MAX);
+        for (int k = 0; k < n && k < PARTITION_SCAN_MAX; ++k) {
+            const struct partition *p = &parts[k];
+            if (p->first_lba == 0U || p->last_lba < p->first_lba || p->last_lba >= dev->sectors) continue;
+            (void)mount_source(dev, p->first_lba, p->last_lba - p->first_lba + 1U, 0);
+        }
+    }
+}
+
+/* Wi-Fi is a PCI network controller of the "other" kind or a wireless
+ * controller (class 0x0D, 802.11); Bluetooth is wireless subclass 0x11.
+ * A USB adapter is not on PCI and is not seen here. */
+static void scan_wireless(void)
+{
+    static struct pci_device devs[32];
+    const int n = pci_scan(pci_cfg_read32, 0, devs, 32);
+    for (int i = 0; i < n && i < 32; ++i) {
+        const struct pci_device *d = &devs[i];
+        if (!wifi_found && (pci_kind_of(d) == PCI_WIFI ||
+                            (d->class_code == 0x0D && (d->subclass == 0x20 || d->subclass == 0x21)))) {
+            wifi_adapter = *d;
+            wifi_found = 1;
+        }
+        if (!bluetooth_found && d->class_code == 0x0D && d->subclass == 0x11) {
+            bluetooth_adapter = *d;
+            bluetooth_found = 1;
+        }
+    }
+    debug_value("DESKTOP_WIFI_ADAPTERS ", (u64)wifi_found);
+    debug_value("DESKTOP_BLUETOOTH_ADAPTERS ", (u64)bluetooth_found);
 }
 
 static void check_high_paging(void)
@@ -2517,6 +3142,8 @@ void kmain(void)
     boot_stage_mark(13);
     if (*(const volatile u64 *)BOOT_INFO_ADDR == BOOT_INFO_UEFI) find_storage_fat32();
     else check_storage_fat32();
+    mount_volumes();
+    scan_wireless();
     boot_stage_mark(14);
     wm_init(&shell_wm, SCREEN_W, SCREEN_H, TASK_Y);
     boot_substage_mark(1);
@@ -2668,9 +3295,11 @@ void kmain(void)
         /* Half-second steps: the clock and the terminal caret. */
         const u64 second = g_ticks / 50UL;
         const int moved = input.x != old_x || input.y != old_y;
-        if (changed || second != last_second ||
-            (moved && hover_id(input.x, input.y) != hover_id(old_x, old_y))) {
+        if (changed || (moved && hover_id(input.x, input.y) != hover_id(old_x, old_y))) {
             draw(&input);
+            last_second = second;
+        } else if (second != last_second) {
+            draw_tick(&input);
             last_second = second;
         } else if (moved) {
             cursor_move(input.x, input.y);

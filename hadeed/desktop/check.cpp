@@ -216,10 +216,12 @@ class Desktop {
     struct Box {int x,y,w,h;};
     Box placed(Box ltr) const {return rtl?Box{1024-(ltr.x+ltr.w),ltr.y,ltr.w,ltr.h}:ltr;}
     static constexpr Box start_button{4,734,104,30},memory_tab{112,734,144,30},terminal_tab{260,734,144,30},document_tab{408,734,144,30},
-        language_toggle{784,734,44,30},theme_toggle{832,734,88,30},clock_box{924,734,96,30},launcher{0,554,220,176};
-    static constexpr Box document{232,120,560,424};
+        language_toggle{784,734,44,30},theme_toggle{832,734,88,30},clock_box{924,734,96,30},launcher{0,490,220,240};
+    static constexpr Box document{232,120,560,424},settings{222,72,580,420},
+        settings_theme{682,120,104,28},files_tab{556,734,108,30},
+        files_first_row{141,108,558,26},files_up{256,74,48,28};
     static Box icon(int action) {return {16+action%3*60,16+action/3*60,48,48};}
-    static Box launcher_row(int row) {return {8,562+row*32,204,32};}
+    static Box launcher_row(int row) {return {8,498+row*32,204,32};}
     static Box close_of(Box window,bool right_to_left) {
         return {window.x+(right_to_left?3:window.w-25),window.y+3,22,22};
     }
@@ -281,7 +283,7 @@ class Desktop {
         struct G {const char *name,*expected;};
         static const G recorded[]={
             {"ar-light-desktop","e048aa22cb23995c"},{"ar-light-memory","6d9ce426d58a0efd"},
-            {"en-light-memory","f5cf427fa4b083e5"},{"en-dark-launcher","f016344d454c51d9"},{"ar-light-document","c41312886112e0a8"}};
+            {"en-light-memory","f5cf427fa4b083e5"},{"en-dark-launcher","0a8846136c7977f5"},{"ar-light-document","c41312886112e0a8"}};
         Bytes bytes=f.data;const Box clock=placed(clock_box);
         for(int y=clock.y;y<clock.y+clock.h;++y)
             std::fill_n(bytes.begin()+3*(y*1024+clock.x),3*clock.w,0);
@@ -403,6 +405,14 @@ public:
         open_launcher();tap_ltr(launcher_row(3),to_other_language());
         open_launcher();tap_ltr(launcher_row(4),"DESKTOP_DOCUMENT_OPEN");tap_ltr(document_tab,"DESKTOP_DOCUMENT_CLOSE");
         open_launcher();tap_ltr(launcher_row(4),"DESKTOP_DOCUMENT_OPEN");tap(close_of(document,rtl),"DESKTOP_DOCUMENT_CLOSE");
+        /* Settings: its appearance toggle; files: its taskbar tab. */
+        open_launcher();tap_ltr(launcher_row(6),"DESKTOP_SETTINGS_OPEN");
+        tap_ltr(settings_theme,to_dark());tap_ltr(settings_theme,to_dark());
+        tap(close_of(settings,rtl),"DESKTOP_SETTINGS_CLOSE");
+        open_launcher();tap_ltr(launcher_row(5),"DESKTOP_FILES_OPEN");
+        tap_ltr(files_first_row,"DESKTOP_FILES_LIST D:\\SUB\\ entries=");
+        tap_ltr(files_up,"DESKTOP_FILES_LIST D:\\ entries=6");
+        tap_ltr(files_tab,"DESKTOP_FILES_CLOSE");
         open_launcher();tap_ltr(start_button,"DESKTOP_LAUNCHER_CLOSE");
         tap_ltr(memory_tab,"DESKTOP_WINDOW_OPEN");tap_ltr(memory_tab,"DESKTOP_WINDOW_CLOSE");
         tap_ltr(terminal_tab,"DESKTOP_TERMINAL_OPEN");tap_ltr(terminal_tab,"DESKTOP_TERMINAL_CLOSE");
@@ -533,7 +543,7 @@ public:
         change([this]{key("esc");},"DESKTOP_WINDOW_CLOSE");
         tap_ltr(theme_toggle,"DESKTOP_THEME dark");
         tap_ltr(start_button,"DESKTOP_LAUNCHER_OPEN");park();
-        golden(settle("golden",[&](const Frame &f){return solid(f,{2,556,4,4},now().surface);}),"en-dark-launcher");
+        golden(settle("golden",[&](const Frame &f){return solid(f,{2,492,4,4},now().surface);}),"en-dark-launcher");
         tap_ltr(start_button,"DESKTOP_LAUNCHER_CLOSE");
         tap_ltr(terminal_tab,"DESKTOP_TERMINAL_OPEN");
         type("win32 test.exe","DESKTOP_WIN32_EXIT 42");

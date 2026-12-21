@@ -17,20 +17,58 @@
 #include "c11_tokens.h"
 #include "box.h"
 
+/* Every pixel these primitives write is inside the canvas and inside this
+ * clip, as edges x0 <= x < x1 and y0 <= y < y1. The compositor narrows it to
+ * one layer's rectangle while that layer paints; it is otherwise open. */
+#define THEME_CLIP_OPEN (1 << 30)
+static struct { int x0, y0, x1, y1; } theme_clip = {0, 0, THEME_CLIP_OPEN, THEME_CLIP_OPEN};
+
+static inline void theme_clip_set(struct box b)
+{
+    theme_clip.x0 = b.x;
+    theme_clip.y0 = b.y;
+    theme_clip.x1 = b.x + b.w;
+    theme_clip.y1 = b.y + b.h;
+}
+
+static inline void theme_clip_open(void)
+{
+    theme_clip.x0 = 0;
+    theme_clip.y0 = 0;
+    theme_clip.x1 = THEME_CLIP_OPEN;
+    theme_clip.y1 = THEME_CLIP_OPEN;
+}
+
+/* The rows and columns of the canvas inside the clip, as half-open edges. */
+static inline int theme_clip_x0(void) { return theme_clip.x0 > 0 ? theme_clip.x0 : 0; }
+static inline int theme_clip_y0(void) { return theme_clip.y0 > 0 ? theme_clip.y0 : 0; }
+static inline int theme_clip_x1(Olivec_Canvas c)
+{
+    return theme_clip.x1 < (int)c.width ? theme_clip.x1 : (int)c.width;
+}
+static inline int theme_clip_y1(Olivec_Canvas c)
+{
+    return theme_clip.y1 < (int)c.height ? theme_clip.y1 : (int)c.height;
+}
+
 /* Blends color over one pixel by coverage 0..THEME_CHANNEL_MAX. */
 static void put(Olivec_Canvas c, int x, int y, u32 color, unsigned coverage)
 {
-    if (x >= 0 && y >= 0 && x < (int)c.width && y < (int)c.height)
+    if (x >= theme_clip_x0() && y >= theme_clip_y0() && x < theme_clip_x1(c) &&
+        y < theme_clip_y1(c))
         olivec_blend_color(&OLIVEC_PIXEL(c, x, y),
                            (color & THEME_RGBA(255, 255, 255, 0)) | THEME_RGBA(0, 0, 0, coverage));
 }
 
-/* Opaque fill, clipped to the canvas. */
+/* Opaque fill, clipped to the canvas and the clip. */
 static void fill(Olivec_Canvas c, struct box b, u32 color)
 {
-    for (int y = b.y < 0 ? 0 : b.y; y < b.y + b.h && y < (int)c.height; ++y)
-        for (int x = b.x < 0 ? 0 : b.x; x < b.x + b.w && x < (int)c.width; ++x)
-            OLIVEC_PIXEL(c, x, y) = color;
+    const int x0 = b.x > theme_clip_x0() ? b.x : theme_clip_x0();
+    const int y0 = b.y > theme_clip_y0() ? b.y : theme_clip_y0();
+    const int x1 = b.x + b.w < theme_clip_x1(c) ? b.x + b.w : theme_clip_x1(c);
+    const int y1 = b.y + b.h < theme_clip_y1(c) ? b.y + b.h : theme_clip_y1(c);
+    for (int y = y0; y < y1; ++y)
+        for (int x = x0; x < x1; ++x) OLIVEC_PIXEL(c, x, y) = color;
 }
 
 /* A 1 px border on the inside edge of b. */

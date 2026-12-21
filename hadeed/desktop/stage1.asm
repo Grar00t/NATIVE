@@ -144,8 +144,10 @@ load_chunk:
 
     lgdt gdt_descriptor
 
+    /* PAE, and SSE for guest code (OSFXSR, OSXMMEXCPT): Win32 programs a
+     * compiler built use XMM registers. The kernel itself never does. */
     movl %cr4, %eax
-    orl $0x20, %eax
+    orl $0x620, %eax
     movl %eax, %cr4
 
     movl $PML4_ADDR, %eax
@@ -157,7 +159,8 @@ load_chunk:
     wrmsr
 
     movl %cr0, %eax
-    orl $0x80000001, %eax
+    andl $0xfffffffb, %eax /* EM off: x87 and SSE run, not trap */
+    orl $0x80000003, %eax  /* PG, MP, PE */
     movl %eax, %cr0
 
     ljmpl $0x18, $long_mode

@@ -11,7 +11,9 @@ enum desktop_action {
     ACTION_VERSION, ACTION_THEME, ACTION_LANGUAGE,
     ICON_COUNT,
     /* Reached from the launcher only. */
-    ACTION_DOCUMENT = ICON_COUNT
+    ACTION_DOCUMENT = ICON_COUNT,
+    ACTION_FILES,
+    ACTION_SETTINGS
 };
 
 #define ICON_ART 24

@@ -349,14 +349,15 @@ static void layout_test(void)
     static const struct box boot_slots[TASK_SLOT_COUNT] = {
         {4, 734, 104, 30}, {112, 734, 144, 30}, {260, 734, 144, 30}, {408, 734, 144, 30},
         {784, 734, 44, 30}, {832, 734, 88, 30}, {924, 734, 96, 30},
+        {556, 734, 108, 30}, {668, 734, 108, 30},
     };
     for (int slot = 0; slot < TASK_SLOT_COUNT; ++slot) {
         CHECK(same_box(task_box(slot, 0), boot_slots[slot]));
         CHECK(same_box(task_box(slot, 1), box_mirror_rtl(boot_slots[slot], SCREEN_W, 1)));
     }
-    CHECK(same_box(layout_launcher_menu(SCREEN_W, SCREEN_H, 0), (struct box){0, 554, 220, 176}));
-    CHECK(same_box(launcher_row_box(0, 0), (struct box){8, 562, 204, 32}));
-    CHECK(same_box(launcher_row_box(4, 1), (struct box){1024 - 8 - 204, 690, 204, 32}));
+    CHECK(same_box(layout_launcher_menu(SCREEN_W, SCREEN_H, 0), (struct box){0, 490, 220, 240}));
+    CHECK(same_box(launcher_row_box(0, 0), (struct box){8, 498, 204, 32}));
+    CHECK(same_box(launcher_row_box(4, 1), (struct box){1024 - 8 - 204, 626, 204, 32}));
     CHECK(same_box(layout_build_stamp(SCREEN_W, SCREEN_H, 0), (struct box){812, 702, 200, 16}));
     CHECK(same_box(layout_task_box(TASK_SLOT_COUNT, SCREEN_W, SCREEN_H, 0), (struct box){0, 0, 0, 0}));
 
