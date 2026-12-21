@@ -202,7 +202,10 @@ static const win32_platform_hooks_t g_e2e_hooks = {
     hook_fb_width,
     hook_fb_height,
     NULL,
-    NULL
+    NULL,
+    NULL,  /* tick_ms: virtual clock, deterministic guest timing */
+    NULL,  /* unix_ms */
+    NULL   /* sleep_ms */
 };
 
 static int str_contains(const char *haystack, const char *needle) {

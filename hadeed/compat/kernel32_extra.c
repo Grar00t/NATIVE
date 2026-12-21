@@ -17,8 +17,7 @@
 static uint64_t g_tls_used_mask;
 static uint64_t g_tls_values[K32X_TLS_SLOTS];
 static uint16_t g_cmdline_w[K32X_CMDLINE_W_CAP];
-static uint64_t g_tick_ms;
-static uint64_t g_qpc_ticks;
+static uint64_t g_tick_ms;  /* virtual fallback clock, see k32x_now_ms */
 
 static win32_api_fn_t g_heap_alloc_fn;
 static win32_api_fn_t g_heap_realloc_fn;
@@ -51,14 +50,11 @@ static const k32x_env_entry_t g_env_entries[] = {
 static uint16_t g_env_block[K32X_ENV_BLOCK_CAP];
 static uint64_t g_console_mode = K32X_DEFAULT_CONSOLE_MODE;
 
-/* Provided by the linker wrap of the original kernel32 export table/reset. */
-extern const win32_export_entry_t *__real_win32_kernel32_exports(size_t *out_count);
-extern void __real_win32_kernel32_reset(win32_runtime_t *rt);
 
 static win32_api_fn_t k32x_base_export(const char *name)
 {
     size_t count = 0U;
-    const win32_export_entry_t *tbl = __real_win32_kernel32_exports(&count);
+    const win32_export_entry_t *tbl = win32_kernel32_exports(&count);
 
     for (size_t i = 0U; i < count; ++i) {
         if (w32_streq(tbl[i].proc_name, name)) {
@@ -482,25 +478,45 @@ static uint64_t k32x_GetStartupInfoW(const uint64_t *args)
     return k32x_GetStartupInfoA(args);
 }
 
+/* Monotonic milliseconds. With a platform clock this is real time and
+ * consecutive reads may return the same value, as on Windows. Without one
+ * (host tests) each read advances the virtual clock by 1 ms so delay loops
+ * still terminate deterministically. */
+static uint64_t k32x_now_ms(void)
+{
+    win32_runtime_t *rt = win32_runtime_active();
+    if (rt != NULL && rt->hooks != NULL && rt->hooks->tick_ms != NULL)
+        return rt->hooks->tick_ms(rt->hooks->ctx);
+    return ++g_tick_ms;
+}
+
 static uint64_t k32x_GetTickCount(const uint64_t *args)
 {
     (void)args;
-    ++g_tick_ms;
-    return (uint64_t)(uint32_t)g_tick_ms;
+    return (uint64_t)(uint32_t)k32x_now_ms();
 }
 
 static uint64_t k32x_GetTickCount64(const uint64_t *args)
 {
     (void)args;
-    ++g_tick_ms;
-    return g_tick_ms;
+    return k32x_now_ms();
 }
 
-/* There is one thread and no scheduler: sleeping moves the virtual clock
- * that GetTickCount reads, so timeouts and delay loops end. */
+/* One thread, no scheduler. With a platform clock, Sleep really blocks:
+ * through the sleep hook when present, else by waiting for the tick clock
+ * to reach the deadline. Without a clock it moves the virtual clock. */
 static uint64_t k32x_Sleep(const uint64_t *args)
 {
-    g_tick_ms += (uint32_t)args[0];
+    const uint32_t ms = (uint32_t)args[0];
+    win32_runtime_t *rt = win32_runtime_active();
+    if (rt != NULL && rt->hooks != NULL && rt->hooks->sleep_ms != NULL) {
+        rt->hooks->sleep_ms(rt->hooks->ctx, ms);
+    } else if (rt != NULL && rt->hooks != NULL && rt->hooks->tick_ms != NULL) {
+        const uint64_t deadline = k32x_now_ms() + ms;
+        while (k32x_now_ms() < deadline) { }
+    } else {
+        g_tick_ms += ms;
+    }
     return 0ULL;
 }
 
@@ -703,9 +719,14 @@ static uint64_t k32x_GetSystemTimeAsFileTime(const uint64_t *args)
         win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
         return 0ULL;
     }
-    ++g_tick_ms;
-    /* 100 ns intervals from 1601-01-01 to the Unix epoch plus our tick base. */
-    const uint64_t value = 116444736000000000ULL + (g_tick_ms * 10000ULL);
+    /* 100 ns intervals from 1601-01-01. Wall clock when the platform has
+     * one; otherwise the Unix epoch plus monotonic time, which is wrong as
+     * a date but still moves forward at the right rate. */
+    uint64_t unix_ms = 0ULL;
+    if (rt != NULL && rt->hooks != NULL && rt->hooks->unix_ms != NULL)
+        unix_ms = rt->hooks->unix_ms(rt->hooks->ctx);
+    if (unix_ms == 0ULL) unix_ms = k32x_now_ms();
+    const uint64_t value = 116444736000000000ULL + (unix_ms * 10000ULL);
     ft->dwLowDateTime = (uint32_t)(value & 0xFFFFFFFFULL);
     ft->dwHighDateTime = (uint32_t)(value >> 32U);
     return 0ULL;
@@ -719,8 +740,9 @@ static uint64_t k32x_QueryPerformanceCounter(const uint64_t *args)
         win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
         return WIN32_FALSE;
     }
-    g_qpc_ticks += 1000U;
-    *out_value = g_qpc_ticks;
+    /* Same monotonic clock as GetTickCount, scaled to the 10 MHz frequency
+     * QueryPerformanceFrequency reports. Resolution is the platform tick. */
+    *out_value = k32x_now_ms() * 10000ULL;
     win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
     return WIN32_TRUE;
 }
@@ -1607,12 +1629,12 @@ void win32_kernel32_extra_reset(void)
 static win32_export_entry_t g_merged_exports[192];
 static size_t g_merged_count;
 
-const win32_export_entry_t *__wrap_win32_kernel32_exports(size_t *out_count)
+const win32_export_entry_t *win32_kernel32_all_exports(size_t *out_count)
 {
     if (g_merged_count == 0U) {
         size_t base_count = 0U;
         size_t extra_count = 0U;
-        const win32_export_entry_t *base = __real_win32_kernel32_exports(&base_count);
+        const win32_export_entry_t *base = win32_kernel32_exports(&base_count);
         const win32_export_entry_t *extra = win32_kernel32_extra_exports(&extra_count);
 
         if (base_count > (sizeof(g_merged_exports) / sizeof(g_merged_exports[0]))) {
@@ -1633,10 +1655,4 @@ const win32_export_entry_t *__wrap_win32_kernel32_exports(size_t *out_count)
         *out_count = g_merged_count;
     }
     return g_merged_exports;
-}
-
-void __wrap_win32_kernel32_reset(win32_runtime_t *rt)
-{
-    __real_win32_kernel32_reset(rt);
-    win32_kernel32_extra_reset();
 }

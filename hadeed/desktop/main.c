@@ -1062,7 +1062,8 @@ static void term_run(const char *cmd)
     const char *arg;
     while (*cmd == ' ') ++cmd;
     if (!*cmd) return;
-    if (str_eq(cmd, "help")) {
+    if (str_eq(cmd, "help") || str_eq(cmd, "Get-Help") ||
+        str_eq(cmd, "get-help") || str_eq(cmd, "?")) {
         term_print("help     this list\n"
                    "mem      physical memory from the Hadeed page allocator\n"
                    "uptime   time since boot, from the PIT at 100 Hz\n"
@@ -1075,7 +1076,7 @@ static void term_run(const char *cmd)
                    "memwin   open or close the memory window\n"
                    "open X   show text or picture X from disk D\n"
                    "win32 X  run PE32+ X from disk D\n"
-                   "ls [P]   list directory P of disk D\n"
+                   "ls [P]   list directory P of disk D (dir, Get-ChildItem)\n"
                    "peinfo X PE32+ headers of file X on disk D\n"
                    "ring3    run the ring 3 test programs\n"
                    "net      network card, address and counters\n"
@@ -1084,7 +1085,7 @@ static void term_run(const char *cmd)
                    "resolve N  IPv4 address of DNS name N\n"
                    "fetch H[:P] [/path]  HTTP GET, plain HTTP only\n"
                    "audio    sound: audio | volume N|mute|unmute | tone\n"
-                   "clear    clear the screen\n"
+                   "clear    clear the screen (cls, Clear-Host)\n"
                    "reboot   restart the machine");
     } else if (str_eq(cmd, "Get-Memory") ||
                str_eq(cmd, "get-memory")) {
@@ -1093,9 +1094,10 @@ static void term_run(const char *cmd)
                str_eq(cmd, "get-volume")) {
         native_get_volume();
     } else if ((arg = after_word(cmd, "Get-ChildItem")) ||
-               (arg = after_word(cmd, "get-childitem"))) {
+               (arg = after_word(cmd, "get-childitem")) ||
+               (arg = after_word(cmd, "dir"))) {
         native_get_child_item(arg);
-    } else if (str_eq(cmd, "mem")) {
+    } else if (str_eq(cmd, "mem") || str_eq(cmd, "free")) {
         const u64 freep = free_page_count();
         used = append(out, 0, sizeof out, "usable ");
         used = append_number(out, used, sizeof out, usable_pages);
@@ -1107,7 +1109,8 @@ static void term_run(const char *cmd)
         used = append_number(out, used, sizeof out, freep * 4UL / 1024UL);
         append(out, used, sizeof out, " MiB)");
         term_print(out);
-    } else if (str_eq(cmd, "uptime")) {
+    } else if (str_eq(cmd, "uptime") || str_eq(cmd, "Get-Uptime") ||
+               str_eq(cmd, "get-uptime")) {
         const u64 t = g_ticks;
         used = append(out, 0, sizeof out, "up ");
         used = append_number(out, used, sizeof out, t / 100UL);
@@ -1117,7 +1120,8 @@ static void term_run(const char *cmd)
         used = append_number(out, used, sizeof out, t);
         append(out, used, sizeof out, " timer ticks)");
         term_print(out);
-    } else if (str_eq(cmd, "date")) {
+    } else if (str_eq(cmd, "date") || str_eq(cmd, "Get-Date") ||
+               str_eq(cmd, "get-date")) {
         struct rtc_time now;
         char day[RTC_DATE_CHARS], hms[RTC_TIME_CHARS];
         if (rtc_read(&now)) {
@@ -1130,10 +1134,12 @@ static void term_run(const char *cmd)
         } else {
             term_print("CMOS clock not readable");
         }
-    } else if (str_eq(cmd, "ver")) {
+    } else if (str_eq(cmd, "ver") || str_eq(cmd, "uname")) {
         term_print("Hadeed x86-64, freestanding C and assembly, no libc\n"
                    "desktop: flat shell, VBE 1024x768x32, PS/2 input");
-    } else if ((arg = after_word(cmd, "echo"))) {
+    } else if ((arg = after_word(cmd, "echo")) ||
+               (arg = after_word(cmd, "Write-Output")) ||
+               (arg = after_word(cmd, "write-output"))) {
         term_print(arg);
     } else if ((arg = after_word(cmd, "theme"))) {
         if (!*arg) set_theme(ui.theme == THEME_DARK ? THEME_LIGHT : THEME_DARK);
@@ -1156,14 +1162,21 @@ static void term_run(const char *cmd)
     } else if ((arg = after_word(cmd, "ring3"))) {
         if (*arg) term_print("usage: ring3");
         else if (user_self_test(term_ring3_line) != 0) term_print("ring3: a program did not end as expected");
-    } else if ((arg = after_word(cmd, "net"))) {
+    } else if ((arg = after_word(cmd, "net")) ||
+               (arg = after_word(cmd, "ipconfig")) ||
+               (arg = after_word(cmd, "ifconfig"))) {
         if (*arg) term_print("usage: net");
         else term_net();
     } else if ((arg = after_word(cmd, "dhcp"))) {
         term_dhcp(arg);
-    } else if ((arg = after_word(cmd, "ping"))) {
+    } else if ((arg = after_word(cmd, "ping")) ||
+               (arg = after_word(cmd, "Test-Connection")) ||
+               (arg = after_word(cmd, "test-connection"))) {
         term_ping(arg);
-    } else if ((arg = after_word(cmd, "resolve"))) {
+    } else if ((arg = after_word(cmd, "resolve")) ||
+               (arg = after_word(cmd, "nslookup")) ||
+               (arg = after_word(cmd, "Resolve-DnsName")) ||
+               (arg = after_word(cmd, "resolve-dnsname"))) {
         term_resolve(arg);
     } else if ((arg = after_word(cmd, "fetch"))) {
         term_fetch(arg);
@@ -1208,9 +1221,12 @@ static void term_run(const char *cmd)
         else if (audio_dev_backend() == AUDIO_BACKEND_SILENT) term_print("tone: no audio device");
         else if (audio_dev_self_test() != 0) term_print("tone: playback failed");
         else term_print("tone: 441 Hz played");
-    } else if (str_eq(cmd, "clear")) {
+    } else if (str_eq(cmd, "clear") || str_eq(cmd, "cls") ||
+               str_eq(cmd, "Clear-Host") || str_eq(cmd, "clear-host")) {
         term_count = 0;
-    } else if (str_eq(cmd, "reboot")) {
+    } else if (str_eq(cmd, "reboot") ||
+               str_eq(cmd, "Restart-Computer") ||
+               str_eq(cmd, "restart-computer")) {
         term_print("rebooting");
         __asm__ volatile ("outb %0, $0x64" : : "a" ((u8)0xfe));
     } else {
@@ -1557,12 +1573,42 @@ static int win32_hook_fb_h(void *ctx) { (void)ctx; return SCREEN_H; }
 
 static void blit_rect(int x0, int y0, int w, int h);
 
+static uint64_t win32_hook_tick_ms(void *ctx)
+{
+    (void)ctx;
+    return g_ticks * MS_PER_TICK;
+}
+
+/* Wall clock from the CMOS RTC, one-second resolution. 0 when the RTC does
+ * not hold a real date; kernel32_extra then falls back to monotonic time. */
+static uint64_t win32_hook_unix_ms(void *ctx)
+{
+    struct rtc_time now;
+    u64 days = 0;
+    (void)ctx;
+    if (!rtc_read(&now)) return 0ULL;
+    for (unsigned y = 1970U; y < now.year; ++y)
+        days += rtc_leap(y) ? 366U : 365U;
+    for (unsigned m = 1U; m < now.month; ++m)
+        days += rtc_days_in_month(now.year, m);
+    days += now.day - 1U;
+    return (((days * 24U + now.hour) * 60U + now.minute) * 60U + now.second) * 1000ULL;
+}
+
+static void win32_hook_sleep_ms(void *ctx, uint32_t ms)
+{
+    const u64 deadline = g_ticks + (ms + MS_PER_TICK - 1U) / MS_PER_TICK;
+    (void)ctx;
+    while (g_ticks < deadline) __asm__ volatile ("sti; hlt" ::: "memory");
+}
+
 static void run_win32_file(const char *name)
 {
     static const win32_platform_hooks_t hooks = {
         0, win32_hook_log, win32_hook_console, win32_hook_file_read,
         win32_hook_fill_rect, win32_hook_blit_pixels, win32_hook_text_out,
-        win32_hook_fb_w, win32_hook_fb_h, 0, 0
+        win32_hook_fb_w, win32_hook_fb_h, 0, 0,
+        win32_hook_tick_ms, win32_hook_unix_ms, win32_hook_sleep_ms
     };
     char path[TERM_COLS + 4];
     size_t size = 0U;

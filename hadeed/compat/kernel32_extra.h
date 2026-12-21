@@ -108,6 +108,7 @@ _Static_assert(offsetof(WIN32_STARTUPINFOA, hStdInput) == 80U,
                "WIN32_STARTUPINFOA.hStdInput x64 offset");
 
 const win32_export_entry_t *win32_kernel32_extra_exports(size_t *out_count);
+const win32_export_entry_t *win32_kernel32_all_exports(size_t *out_count);
 void win32_kernel32_extra_reset(void);
 
 /* Resolve an already-registered export and bind a callable Win64 thunk for it.

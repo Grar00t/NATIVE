@@ -51,6 +51,15 @@ typedef struct {
     int  (*fb_height)(void *ctx);
     int  (*poll_input)(void *ctx, uint32_t *out_msg, uint64_t *out_wp, int64_t *out_lp);
     void (*abort_trap)(void *ctx, const char *reason);
+    /* Time source. tick_ms is monotonic milliseconds since boot/process
+     * start; unix_ms is wall-clock milliseconds since 1970, or 0 when the
+     * platform has no wall clock; sleep_ms blocks the guest. Any of them
+     * may be NULL: kernel32_extra then falls back to a virtual clock that
+     * only Sleep and reads advance, which is what host tests without a
+     * clock want. A platform with a real clock must provide all three. */
+    uint64_t (*tick_ms)(void *ctx);
+    uint64_t (*unix_ms)(void *ctx);
+    void (*sleep_ms)(void *ctx, uint32_t ms);
 } win32_platform_hooks_t;
 
 typedef struct {

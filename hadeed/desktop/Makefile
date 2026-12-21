@@ -28,7 +28,7 @@ C_SOURCES := kernel/idt.c kernel/pic.c kernel/pit.c kernel/memory.c \
              kernel/audio_ring.c kernel/audio_dev.c kernel/hda.c
 ASM_SOURCES := kernel/entry.asm kernel/isr.asm desktop/ps2_irq.asm kernel/user_entry.asm desktop/user_programs.asm
 COMPAT_C_SOURCES := compat/mem_pool.c compat/pe_loader.c compat/pe_page_permissions.c compat/test_pe_loader.c \
-                    compat/win32_dispatch.c compat/kernel32_stubs.c compat/user32_gdi_bridge.c compat/msvcrt_stubs.c
+                    compat/win32_dispatch.c compat/kernel32_stubs.c compat/kernel32_extra.c compat/user32_gdi_bridge.c compat/msvcrt_stubs.c
 COMPAT_OBJS := $(addprefix $(BUILD)/,$(COMPAT_C_SOURCES:.c=.o)) \
                $(BUILD)/compat/scrub_avx512.o $(BUILD)/compat/win32_trampoline.o
 OBJECTS := $(addprefix $(BUILD)/,$(C_SOURCES:.c=.o) $(ASM_SOURCES:.asm=.o)) $(COMPAT_OBJS)

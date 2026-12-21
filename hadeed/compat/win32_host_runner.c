@@ -12,10 +12,12 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/time.h>
+#include <time.h>
 #include <ucontext.h>
 #include <unistd.h>
 
 #include "win32_dispatch.h"
+#include "kernel32_extra.h"
 
 #define RUNNER_POOL_BYTES (64U * 1024U * 1024U)
 #define RUNNER_FB_W 1024
@@ -202,6 +204,7 @@ static const win32_export_entry_t *lookup_export_local(
 ) {
     static const exports_fn_t fns[] = {
         win32_kernel32_exports,
+        win32_kernel32_extra_exports,
         win32_user32_exports,
         win32_gdi32_exports,
         win32_msvcrt_exports
@@ -572,6 +575,28 @@ static void hook_log_text(void *ctx, const char *s) {
     }
 }
 
+static uint64_t hook_tick_ms(void *ctx) {
+    struct timespec ts;
+    (void)ctx;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)ts.tv_nsec / 1000000ULL;
+}
+
+static uint64_t hook_unix_ms(void *ctx) {
+    struct timespec ts;
+    (void)ctx;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)ts.tv_nsec / 1000000ULL;
+}
+
+static void hook_sleep_ms(void *ctx, uint32_t ms) {
+    struct timespec req;
+    (void)ctx;
+    req.tv_sec = (time_t)(ms / 1000U);
+    req.tv_nsec = (long)(ms % 1000U) * 1000000L;
+    while (nanosleep(&req, &req) != 0 && errno == EINTR) { }
+}
+
 static void hook_console_write(void *ctx, int is_stderr, const char *data, size_t len) {
     runner_state_t *state = (runner_state_t *)ctx;
     buffer_append(is_stderr ? &state->err : &state->out, data, len);
@@ -908,6 +933,9 @@ int main(int argc, char **argv) {
     hooks.fb_height = hook_fb_height;
     hooks.poll_input = hook_poll_input;
     hooks.abort_trap = hook_abort_trap;
+    hooks.tick_ms = hook_tick_ms;
+    hooks.unix_ms = hook_unix_ms;
+    hooks.sleep_ms = hook_sleep_ms;
 
     char *cmdline = build_cmdline(module_name, argc, argv, argi + 1);
     if (cmdline == NULL) {

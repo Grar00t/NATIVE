@@ -1,5 +1,6 @@
 /* Copyright (c) 2026 Sulaiman Alshammari. MIT; see ../LICENSE. */
 #include "win32_internal.h"
+#include "kernel32_extra.h"
 
 typedef struct {
     const win32_export_entry_t *entry;
@@ -158,6 +159,12 @@ static const win32_export_entry_t *win32_lookup_export(
         return hit;
     }
 
+    tbl = win32_kernel32_extra_exports(&n);
+    hit = lookup_in_table(tbl, n, dll_name, func_name, ordinal);
+    if (hit != NULL) {
+        return hit;
+    }
+
     tbl = win32_user32_exports(&n);
     hit = lookup_in_table(tbl, n, dll_name, func_name, ordinal);
     if (hit != NULL) {
@@ -266,6 +273,7 @@ int win32_runtime_init(
 
     g_active_rt = rt;
     win32_kernel32_reset(rt);
+    win32_kernel32_extra_reset();
     win32_user32_gdi_reset(rt);
     win32_msvcrt_reset(rt);
     return ERR_OK;

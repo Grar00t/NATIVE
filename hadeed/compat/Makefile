@@ -42,7 +42,7 @@ SHEEN_FREE_OBJS := $(addprefix $(BUILD)/sheenbidi-free/,$(SHEEN_SRCS:.c=.o))
 
 WIN32_SRCS := win32_dispatch.c kernel32_stubs.c kernel32_extra.c user32_gdi_bridge.c msvcrt_stubs.c
 WIN32_HDRS := win32_abi.h win32_dispatch.h win32_internal.h kernel32_extra.h
-WIN32_WRAP_LDFLAGS := -Wl,--wrap=win32_kernel32_exports -Wl,--wrap=win32_kernel32_reset
+WIN32_WRAP_LDFLAGS :=
 
 # Module set and unwinder. Their test runs real PE files built by clang and lld-link.
 MOD_SRCS := mem_pool.c pe_loader.c pe_page_permissions.c pe_modules.c pe_unwind.c test_pe_modules.c
@@ -263,7 +263,6 @@ WIN32_FREE_OBJS := $(BUILD)/free_mem_pool.o $(BUILD)/free_pe_loader.o $(BUILD)/f
 
 $(BUILD)/test_win32.elf: $(BUILD)/win32_elf_entry.o $(WIN32_FREE_OBJS) linker.ld Makefile
 	$(LD) -m elf_x86_64 -nostdlib -static -z noexecstack -z max-page-size=4096 --fatal-warnings \
-	    --wrap=win32_kernel32_exports --wrap=win32_kernel32_reset \
 	    -T linker.ld $(BUILD)/win32_elf_entry.o $(WIN32_FREE_OBJS) -o $@
 
 test-win32-host: $(BUILD)/win32_e2e_test $(BUILD)/test_cli.exe $(BUILD)/test_gui.exe $(BUILD)/test_unresolved.exe

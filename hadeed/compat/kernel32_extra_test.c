@@ -89,9 +89,20 @@ static uint32_t test_file_read(void *ctx, const char *path, uint8_t *buf, size_t
     return WIN32_ERROR_SUCCESS;
 }
 
+/* Controllable clock: each tick read advances 1 ms, Sleep advances by the
+ * amount asked, wall clock is fixed. Proves the hook path, not the virtual
+ * fallback. */
+static uint64_t g_fake_tick_ms = 1000ULL;
+static uint64_t test_tick_ms(void *ctx) { (void)ctx; return g_fake_tick_ms++; }
+static uint64_t test_unix_ms(void *ctx) { (void)ctx; return 1700000000000ULL; }
+static void test_sleep_ms(void *ctx, uint32_t ms) { (void)ctx; g_fake_tick_ms += ms; }
+
 static win32_platform_hooks_t g_test_hooks = {
     .console_write = test_console_write,
-    .file_read = test_file_read
+    .file_read = test_file_read,
+    .tick_ms = test_tick_ms,
+    .unix_ms = test_unix_ms,
+    .sleep_ms = test_sleep_ms
 };
 
 static int __attribute__((ms_abi)) test_cmp_int(const void *a, const void *b)
@@ -130,7 +141,7 @@ int main(void)
     CHECK(win32_runtime_init(&rt, &pool, &g_test_hooks, "extra.exe", "extra.exe arg", 1) == ERR_OK, 2);
     rt.peb->ImageBaseAddress = 0x140000000ULL;
 
-    const win32_export_entry_t *tbl = win32_kernel32_exports(&count);
+    const win32_export_entry_t *tbl = win32_kernel32_all_exports(&count);
     CHECK(tbl != NULL && count >= 16U + (sizeof(required) / sizeof(required[0])), 3);
     for (size_t i = 0U; i < sizeof(required) / sizeof(required[0]); ++i) {
         CHECK(find_api(tbl, count, required[i]) != NULL, 4);
@@ -206,7 +217,8 @@ int main(void)
     memset(&ft, 0, sizeof(ft));
     uint64_t ft_args[1] = { (uint64_t)(uintptr_t)&ft };
     CHECK(find_api(tbl, count, "GetSystemTimeAsFileTime")(ft_args) == 0ULL, 29);
-    CHECK(ft.dwHighDateTime != 0U, 30);
+    CHECK((((uint64_t)ft.dwHighDateTime << 32U) | ft.dwLowDateTime) ==
+          116444736000000000ULL + 1700000000000ULL * 10000ULL, 30);
 
     uint64_t qpc0 = 0ULL, qpc1 = 0ULL, qpf = 0ULL;
     uint64_t qpc_args[1] = { (uint64_t)(uintptr_t)&qpc0 };
@@ -577,7 +589,7 @@ int main(void)
         const win32_api_fn_t fn_w2mb = find_api(tbl, count, "WideCharToMultiByte");
         CHECK(fn_sleep != NULL && fn_seh != NULL && fn_dbcs != NULL && fn_mb2w != NULL && fn_w2mb != NULL, 151);
 
-        /* Sleep moves the virtual clock by at least the time asked. */
+        /* Sleep moves the platform clock by at least the time asked. */
         const uint64_t before = fn_tick64(NULL);
         uint64_t sleep_args[1] = { 50ULL };
         fn_sleep(sleep_args);
