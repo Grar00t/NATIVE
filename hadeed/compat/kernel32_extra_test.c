@@ -559,6 +559,77 @@ int main(void)
     written = 7U;
     CHECK(fn_wcw(wc_args) == WIN32_TRUE && written == 0U, 150);
 
+    /* Imports a stock MinGW program makes before main(): found by building
+     * one and listing what the shim lacked. */
+    {
+        const win32_api_fn_t fn_sleep = find_api(tbl, count, "Sleep");
+        const win32_api_fn_t fn_seh = find_api(tbl, count, "SetUnhandledExceptionFilter");
+        const win32_api_fn_t fn_dbcs = find_api(tbl, count, "IsDBCSLeadByteEx");
+        const win32_api_fn_t fn_mb2w = find_api(tbl, count, "MultiByteToWideChar");
+        const win32_api_fn_t fn_w2mb = find_api(tbl, count, "WideCharToMultiByte");
+        CHECK(fn_sleep != NULL && fn_seh != NULL && fn_dbcs != NULL && fn_mb2w != NULL && fn_w2mb != NULL, 151);
+
+        /* Sleep moves the virtual clock by at least the time asked. */
+        const uint64_t before = fn_tick64(NULL);
+        uint64_t sleep_args[1] = { 50ULL };
+        fn_sleep(sleep_args);
+        CHECK(fn_tick64(NULL) - before >= 50ULL, 152);
+
+        /* The filter is remembered and the previous one returned. */
+        uint64_t seh_args[1] = { 0x1234ULL };
+        CHECK(fn_seh(seh_args) == 0ULL, 153);
+        seh_args[0] = 0ULL;
+        CHECK(fn_seh(seh_args) == 0x1234ULL, 154);
+
+        /* No double-byte code page is supported, so no byte leads one. */
+        uint64_t dbcs_args[2] = { 932ULL, 0x81ULL };
+        CHECK(fn_dbcs(dbcs_args) == 0ULL, 155);
+
+        /* UTF-8 to UTF-16: "h", e-acute, "llo", then U+1F600 as a surrogate pair. */
+        static const char utf8[] = { 'h', (char)0xC3, (char)0xA9, 'l', 'l', 'o',
+                                     (char)0xF0, (char)0x9F, (char)0x98, (char)0x80, '\0' };
+        uint16_t wide[16];
+        uint64_t m_args[6] = { 65001ULL, 0ULL, (uint64_t)(uintptr_t)utf8, (uint64_t)-1LL, 0ULL, 0ULL };
+        CHECK(fn_mb2w(m_args) == 8ULL, 156);   /* 7 characters, one a pair, plus the NUL */
+        m_args[4] = (uint64_t)(uintptr_t)wide;
+        m_args[5] = 16ULL;
+        CHECK(fn_mb2w(m_args) == 8ULL, 157);
+        CHECK(wide[0] == 'h' && wide[1] == 0x00E9U && wide[2] == 'l' && wide[3] == 'l' && wide[4] == 'o', 158);
+        CHECK(wide[5] == 0xD83DU && wide[6] == 0xDE00U && wide[7] == 0U, 159);
+        m_args[5] = 4ULL;   /* too small: nothing is claimed to be written */
+        CHECK(fn_mb2w(m_args) == 0ULL, 160);
+
+        /* An exact byte count, not NUL-terminated, converts no terminator. */
+        m_args[3] = 3ULL;
+        m_args[5] = 16ULL;
+        CHECK(fn_mb2w(m_args) == 2ULL && wide[0] == 'h' && wide[1] == 0x00E9U, 161);
+
+        /* UTF-16 back to UTF-8, with the size query first. */
+        char back[16];
+        uint64_t w_args[8] = { 65001ULL, 0ULL, (uint64_t)(uintptr_t)wide, 7ULL, 0ULL, 0ULL, 0ULL, 0ULL };
+        wide[0] = 'h'; wide[1] = 0x00E9U; wide[2] = 'l'; wide[3] = 'l'; wide[4] = 'o';
+        wide[5] = 0xD83DU; wide[6] = 0xDE00U;
+        CHECK(fn_w2mb(w_args) == 10ULL, 162);   /* 1 + 2 + 1 + 1 + 1 + 4 */
+        w_args[4] = (uint64_t)(uintptr_t)back;
+        w_args[5] = 16ULL;
+        CHECK(fn_w2mb(w_args) == 10ULL && memcmp(back, utf8, 10U) == 0, 163);
+        w_args[5] = 5ULL;
+        CHECK(fn_w2mb(w_args) == 0ULL, 164);
+
+        /* Other code pages are treated as Latin-1: E9 is U+00E9, and U+0100 has no byte. */
+        static const char latin[] = { (char)0xE9, '\0' };
+        m_args[0] = 1252ULL;
+        m_args[2] = (uint64_t)(uintptr_t)latin;
+        m_args[3] = (uint64_t)-1LL;
+        CHECK(fn_mb2w(m_args) == 2ULL && wide[0] == 0x00E9U, 165);
+        wide[0] = 0x0100U;
+        wide[1] = 0U;
+        w_args[0] = 1252ULL;
+        w_args[3] = 1ULL;
+        w_args[5] = 16ULL;
+        CHECK(fn_w2mb(w_args) == 1ULL && back[0] == '?', 166);
+    }
+
     printf("KERNEL32_EXTRA_TEST=PASS apis=%zu\n", count);
     return 0;
 }

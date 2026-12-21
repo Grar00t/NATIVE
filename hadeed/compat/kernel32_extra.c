@@ -496,6 +496,205 @@ static uint64_t k32x_GetTickCount64(const uint64_t *args)
     return g_tick_ms;
 }
 
+/* There is one thread and no scheduler: sleeping moves the virtual clock
+ * that GetTickCount reads, so timeouts and delay loops end. */
+static uint64_t k32x_Sleep(const uint64_t *args)
+{
+    g_tick_ms += (uint32_t)args[0];
+    return 0ULL;
+}
+
+static uint64_t g_unhandled_filter;
+
+/* Remembered and returned to the next caller; no exception is ever routed to it. */
+static uint64_t k32x_SetUnhandledExceptionFilter(const uint64_t *args)
+{
+    const uint64_t previous = g_unhandled_filter;
+    g_unhandled_filter = args[0];
+    return previous;
+}
+
+/* No double-byte code page is supported, so no byte starts a pair. */
+static uint64_t k32x_IsDBCSLeadByteEx(const uint64_t *args)
+{
+    (void)args;
+    return 0ULL;
+}
+
+#define K32X_CP_UTF8 65001U
+
+/* Decodes one UTF-8 sequence from the len bytes at s into *cp and returns its
+ * length. A byte that does not begin a valid sequence (a stray continuation, an
+ * overlong form, a surrogate, above U+10FFFF, or a cut-off tail) is U+FFFD and
+ * counts as one byte, so decoding always advances. */
+static size_t k32x_utf8_decode(const uint8_t *s, size_t len, uint32_t *cp)
+{
+    const uint8_t b = s[0];
+    size_t need;
+    uint32_t value, minimum;
+
+    if (b < 0x80U) {
+        *cp = b;
+        return 1U;
+    }
+    if (b >= 0xC2U && b <= 0xDFU) { need = 1U; value = b & 0x1FU; minimum = 0x80U; }
+    else if (b >= 0xE0U && b <= 0xEFU) { need = 2U; value = b & 0x0FU; minimum = 0x800U; }
+    else if (b >= 0xF0U && b <= 0xF4U) { need = 3U; value = b & 0x07U; minimum = 0x10000U; }
+    else { *cp = 0xFFFDU; return 1U; }
+    if (len < need + 1U) {
+        *cp = 0xFFFDU;
+        return 1U;
+    }
+    for (size_t i = 1U; i <= need; ++i) {
+        if ((s[i] & 0xC0U) != 0x80U) {
+            *cp = 0xFFFDU;
+            return 1U;
+        }
+        value = (value << 6) | (uint32_t)(s[i] & 0x3FU);
+    }
+    if (value < minimum || value > 0x10FFFFU || (value >= 0xD800U && value <= 0xDFFFU)) {
+        *cp = 0xFFFDU;
+        return 1U;
+    }
+    *cp = value;
+    return need + 1U;
+}
+
+/* MultiByteToWideChar(codepage, flags, src, src_bytes, dst, dst_units).
+ * UTF-8 is decoded properly; every other code page is read as Latin-1. A
+ * negative src_bytes means "up to and including the NUL". With dst_units 0 it
+ * returns the size needed; a buffer that is too small returns 0 and writes
+ * nothing past it. */
+static uint64_t k32x_MultiByteToWideChar(const uint64_t *args)
+{
+    win32_runtime_t *rt = win32_runtime_active();
+    const uint32_t codepage = (uint32_t)args[0];
+    const uint8_t *src = (const uint8_t *)(uintptr_t)args[2];
+    int32_t src_bytes = (int32_t)args[3];
+    uint16_t *dst = (uint16_t *)(uintptr_t)args[4];
+    const int32_t dst_units = (int32_t)args[5];
+    size_t used = 0U, pos = 0U;
+
+    if (src == NULL || src_bytes == 0 || dst_units < 0 || (dst_units > 0 && dst == NULL)) {
+        win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
+        return 0ULL;
+    }
+    if (src_bytes < 0) {
+        src_bytes = (int32_t)(w32_strlen((const char *)src) + 1U);
+    }
+    while (pos < (size_t)src_bytes) {
+        uint32_t cp;
+        size_t units;
+
+        if (codepage == K32X_CP_UTF8) {
+            pos += k32x_utf8_decode(src + pos, (size_t)src_bytes - pos, &cp);
+        } else {
+            cp = src[pos++];
+        }
+        units = cp >= 0x10000U ? 2U : 1U;
+        if (dst_units > 0) {
+            if (used + units > (size_t)dst_units) {
+                win32_set_last_error(rt, WIN32_ERROR_INSUFFICIENT_BUFFER);
+                return 0ULL;
+            }
+            if (units == 2U) {
+                dst[used] = (uint16_t)(0xD800U + ((cp - 0x10000U) >> 10));
+                dst[used + 1U] = (uint16_t)(0xDC00U + ((cp - 0x10000U) & 0x3FFU));
+            } else {
+                dst[used] = (uint16_t)cp;
+            }
+        }
+        used += units;
+    }
+    win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+    return (uint64_t)used;
+}
+
+/* WideCharToMultiByte(codepage, flags, src, src_units, dst, dst_bytes,
+ * default_char, used_default). UTF-8 is encoded properly (a lone surrogate
+ * becomes U+FFFD); other code pages are Latin-1, and a character above U+00FF
+ * becomes the default character, '?' unless one is given. */
+static uint64_t k32x_WideCharToMultiByte(const uint64_t *args)
+{
+    win32_runtime_t *rt = win32_runtime_active();
+    const uint32_t codepage = (uint32_t)args[0];
+    const uint16_t *src = (const uint16_t *)(uintptr_t)args[2];
+    int32_t src_units = (int32_t)args[3];
+    uint8_t *dst = (uint8_t *)(uintptr_t)args[4];
+    const int32_t dst_bytes = (int32_t)args[5];
+    const char *default_char = (const char *)(uintptr_t)args[6];
+    uint32_t *used_default = (uint32_t *)(uintptr_t)args[7];
+    size_t used = 0U, pos = 0U;
+
+    if (src == NULL || src_units == 0 || dst_bytes < 0 || (dst_bytes > 0 && dst == NULL)) {
+        win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
+        return 0ULL;
+    }
+    if (used_default != NULL) {
+        *used_default = 0U;
+    }
+    if (src_units < 0) {
+        src_units = 0;
+        while (src[src_units] != 0U) {
+            ++src_units;
+        }
+        ++src_units;
+    }
+    while (pos < (size_t)src_units) {
+        uint8_t bytes[4];
+        size_t n;
+        uint32_t cp = src[pos++];
+
+        if (cp >= 0xD800U && cp <= 0xDBFFU && pos < (size_t)src_units &&
+            src[pos] >= 0xDC00U && src[pos] <= 0xDFFFU) {
+            cp = 0x10000U + ((cp - 0xD800U) << 10) + ((uint32_t)src[pos] - 0xDC00U);
+            ++pos;
+        } else if (cp >= 0xD800U && cp <= 0xDFFFU) {
+            cp = 0xFFFDU;
+        }
+        if (codepage == K32X_CP_UTF8) {
+            if (cp < 0x80U) {
+                bytes[0] = (uint8_t)cp;
+                n = 1U;
+            } else if (cp < 0x800U) {
+                bytes[0] = (uint8_t)(0xC0U | (cp >> 6));
+                bytes[1] = (uint8_t)(0x80U | (cp & 0x3FU));
+                n = 2U;
+            } else if (cp < 0x10000U) {
+                bytes[0] = (uint8_t)(0xE0U | (cp >> 12));
+                bytes[1] = (uint8_t)(0x80U | ((cp >> 6) & 0x3FU));
+                bytes[2] = (uint8_t)(0x80U | (cp & 0x3FU));
+                n = 3U;
+            } else {
+                bytes[0] = (uint8_t)(0xF0U | (cp >> 18));
+                bytes[1] = (uint8_t)(0x80U | ((cp >> 12) & 0x3FU));
+                bytes[2] = (uint8_t)(0x80U | ((cp >> 6) & 0x3FU));
+                bytes[3] = (uint8_t)(0x80U | (cp & 0x3FU));
+                n = 4U;
+            }
+        } else if (cp < 0x100U) {
+            bytes[0] = (uint8_t)cp;
+            n = 1U;
+        } else {
+            bytes[0] = default_char != NULL ? (uint8_t)default_char[0] : (uint8_t)'?';
+            n = 1U;
+            if (used_default != NULL) {
+                *used_default = 1U;
+            }
+        }
+        if (dst_bytes > 0) {
+            if (used + n > (size_t)dst_bytes) {
+                win32_set_last_error(rt, WIN32_ERROR_INSUFFICIENT_BUFFER);
+                return 0ULL;
+            }
+            memcpy(dst + used, bytes, n);
+        }
+        used += n;
+    }
+    win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+    return (uint64_t)used;
+}
+
 static uint64_t k32x_GetSystemTimeAsFileTime(const uint64_t *args)
 {
     win32_runtime_t *rt = win32_runtime_active();
@@ -1206,6 +1405,11 @@ static const win32_export_entry_t g_kernel32_extra_exports[] = {
     { "kernel32.dll", "GetStartupInfoW", 0U, 1U, k32x_GetStartupInfoW },
     { "kernel32.dll", "GetTickCount", 0U, 0U, k32x_GetTickCount },
     { "kernel32.dll", "GetTickCount64", 0U, 0U, k32x_GetTickCount64 },
+    { "kernel32.dll", "Sleep", 0U, 1U, k32x_Sleep },
+    { "kernel32.dll", "SetUnhandledExceptionFilter", 0U, 1U, k32x_SetUnhandledExceptionFilter },
+    { "kernel32.dll", "IsDBCSLeadByteEx", 0U, 2U, k32x_IsDBCSLeadByteEx },
+    { "kernel32.dll", "MultiByteToWideChar", 0U, 6U, k32x_MultiByteToWideChar },
+    { "kernel32.dll", "WideCharToMultiByte", 0U, 8U, k32x_WideCharToMultiByte },
     { "kernel32.dll", "GetSystemTimeAsFileTime", 0U, 1U, k32x_GetSystemTimeAsFileTime },
     { "kernel32.dll", "QueryPerformanceCounter", 0U, 1U, k32x_QueryPerformanceCounter },
     { "kernel32.dll", "QueryPerformanceFrequency", 0U, 1U, k32x_QueryPerformanceFrequency },
@@ -1267,13 +1471,14 @@ void win32_kernel32_extra_reset(void)
     g_tls_used_mask = 0ULL;
     memset(g_tls_values, 0, sizeof(g_tls_values));
     g_console_mode = K32X_DEFAULT_CONSOLE_MODE;
+    g_unhandled_filter = 0ULL;
     for (size_t i = 0U; i < K32X_MODULE_COUNT; ++i) {
         g_modules[i].load_count = 0U;
     }
     k32x_build_environment();
 }
 
-static win32_export_entry_t g_merged_exports[96];
+static win32_export_entry_t g_merged_exports[192];
 static size_t g_merged_count;
 
 const win32_export_entry_t *__wrap_win32_kernel32_exports(size_t *out_count)
