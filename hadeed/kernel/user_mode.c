@@ -444,6 +444,26 @@ int user_spawn(user_process_t *p, const uint8_t *image, uint32_t len, uint32_t p
         return -1;
     }
 
+
+    /* Validate every mapped code page and reject invalid user ranges. */
+    for (uint32_t at = 0; at < len; at += PAGE_BYTES) {
+        const uint64_t va = USER_CODE + at;
+        if (!user_range_ok(p, va, 1U) ||
+            user_range_writable(p, va, 1U)) {
+            free_process_pages(p);
+            return -1;
+        }
+    }
+
+    if (user_range_ok(p, 0ULL, 1U) ||
+        user_range_ok(p, UINT64_MAX, 2U) ||
+        user_range_ok(p, USER_BASE + USER_SPAN - 1U, 2U) ||
+        user_range_ok(p, USER_DATA + PAGE_BYTES - 1U, 2U) ||
+        user_range_writable(p, USER_CODE, 1U)) {
+        free_process_pages(p);
+        return -1;
+    }
+
     put16(p->fx + FX_FCW, FCW_DEFAULT);
     put32(p->fx + FX_MXCSR, MXCSR_DEFAULT);
     p->regs.rip = USER_CODE;
