@@ -623,9 +623,8 @@ static uint64_t k32x_GetTickCount64(const uint64_t *args)
 /* One thread, no scheduler. With a platform clock, Sleep really blocks:
  * through the sleep hook when present, else by waiting for the tick clock
  * to reach the deadline. Without a clock it moves the virtual clock. */
-static uint64_t k32x_Sleep(const uint64_t *args)
+void win32_guest_sleep_ms(uint32_t ms)
 {
-    const uint32_t ms = (uint32_t)args[0];
     win32_runtime_t *rt = win32_runtime_active();
     if (rt != NULL && rt->hooks != NULL && rt->hooks->sleep_ms != NULL) {
         rt->hooks->sleep_ms(rt->hooks->ctx, ms);
@@ -635,6 +634,11 @@ static uint64_t k32x_Sleep(const uint64_t *args)
     } else {
         g_tick_ms += ms;
     }
+}
+
+static uint64_t k32x_Sleep(const uint64_t *args)
+{
+    win32_guest_sleep_ms((uint32_t)args[0]);
     return 0ULL;
 }
 

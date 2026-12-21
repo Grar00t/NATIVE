@@ -79,6 +79,10 @@ typedef win32_lresult_t (*win32_wndproc_addr_t)(void);
 #define WIN32_WRITE_DAC             0x00040000U
 #define WIN32_WRITE_OWNER           0x00080000U
 #define WIN32_SYNCHRONIZE           0x00100000U
+#define WIN32_MUTEX_MODIFY_STATE    0x0001U
+#define WIN32_EVENT_MODIFY_STATE    0x0002U
+#define WIN32_MUTEX_ALL_ACCESS      0x001F0001U
+#define WIN32_EVENT_ALL_ACCESS      0x001F0003U
 #define WIN32_FILE_READ_DATA        0x0001U
 #define WIN32_FILE_WRITE_DATA       0x0002U
 #define WIN32_FILE_APPEND_DATA      0x0004U
@@ -122,14 +126,23 @@ typedef win32_lresult_t (*win32_wndproc_addr_t)(void);
 #define WIN32_ERROR_NOT_SUPPORTED     50U
 #define WIN32_ERROR_FILE_EXISTS       80U
 #define WIN32_ERROR_INVALID_PARAMETER 87U
+#define WIN32_ERROR_INVALID_NAME      123U
 #define WIN32_ERROR_MOD_NOT_FOUND     126U
 #define WIN32_ERROR_PROC_NOT_FOUND    127U
 #define WIN32_ERROR_NOT_LOCKED        158U
 #define WIN32_ERROR_ALREADY_EXISTS    183U
 #define WIN32_ERROR_FILENAME_EXCED_RANGE 206U
+#define WIN32_ERROR_NOT_OWNER         288U
 #define WIN32_ERROR_INVALID_ADDRESS   487U
 #define WIN32_ERROR_CLASS_NOT_FOUND   1407U
 #define WIN32_ERROR_CLASS_EXISTS      1410U
+
+/* WaitForSingleObject results and the infinite timeout */
+#define WIN32_WAIT_OBJECT_0   0U
+#define WIN32_WAIT_ABANDONED  128U
+#define WIN32_WAIT_TIMEOUT    258U
+#define WIN32_WAIT_FAILED     0xFFFFFFFFU
+#define WIN32_INFINITE        0xFFFFFFFFU
 
 /* Window messages & styles */
 #define WIN32_WM_DESTROY     0x0002U

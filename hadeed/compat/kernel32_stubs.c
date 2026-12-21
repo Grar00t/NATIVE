@@ -11,7 +11,9 @@ typedef enum {
     HND_CONSOLE_IN,
     HND_CONSOLE_OUT,
     HND_CONSOLE_ERR,
-    HND_FILE_RO
+    HND_FILE_RO,
+    HND_MUTEX,
+    HND_EVENT
 } k32_handle_kind_t;
 
 #define K32_MAX_PATH_BYTES   260U
@@ -25,8 +27,29 @@ typedef struct {
     uint32_t          granted_access; /* normalized specific+standard rights */
     uint32_t          share_mode;
     uint8_t           inherit;
+    uint32_t          sync_idx;       /* g_sync index when kind is HND_MUTEX or HND_EVENT */
     char              path[K32_MAX_PATH_BYTES];
 } k32_handle_entry_t;
+
+/* Mutex and event objects. A handle points at one through sync_idx and the
+ * object counts its handles; named objects are found again by name. There is
+ * one thread, so a mutex is always held by the caller: it is signaled while
+ * recursion is 0 and no owner is recorded. */
+#define K32_MAX_SYNC         64U
+#define K32_SYNC_NAME_MAX    260U
+/* A key is the name's characters with each non-ASCII one (and each '%')
+ * written as %XXXX, so it is always ASCII: at most 5 bytes per character. */
+#define K32_SYNC_NAME_BYTES  (K32_SYNC_NAME_MAX * 5U + 1U)
+
+typedef struct {
+    uint8_t  active;
+    uint8_t  is_mutex;
+    uint8_t  manual_reset;   /* events only */
+    uint8_t  signaled;       /* events only; a mutex is signaled when recursion == 0 */
+    uint32_t refs;
+    uint32_t recursion;      /* mutexes only */
+    char     name[K32_SYNC_NAME_BYTES];  /* canonical key, empty when unnamed */
+} k32_sync_t;
 
 typedef struct {
     uint8_t *base;
@@ -44,6 +67,7 @@ typedef struct {
 } k32_heap_entry_t;
 
 static k32_handle_entry_t g_handles[K32_MAX_HANDLES];
+static k32_sync_t g_sync[K32_MAX_SYNC];
 #define K32_CONSOLE_PENDING_BYTES 1024U
 static char   g_console_pending[K32_CONSOLE_PENDING_BYTES];
 static size_t g_console_pending_len;
@@ -92,6 +116,7 @@ uint32_t win32_kernel32_handle_file_type(win32_handle_t h) {
 void win32_kernel32_reset(win32_runtime_t *rt) {
     (void)rt;
     memset(g_handles, 0, sizeof(g_handles));
+    memset(g_sync, 0, sizeof(g_sync));
     memset(g_vallocs, 0, sizeof(g_vallocs));
     memset(g_heap_blocks, 0, sizeof(g_heap_blocks));
     g_console_pending_len = 0U;
@@ -1042,6 +1067,16 @@ static uint64_t k32_CloseHandle(const uint64_t *args) {
         win32_set_last_error(rt, WIN32_ERROR_INVALID_HANDLE);
         return WIN32_FALSE;
     }
+    if (ent->kind == HND_MUTEX || ent->kind == HND_EVENT) {
+        /* The object goes with its last handle, and its name with it. */
+        k32_sync_t *obj = &g_sync[ent->sync_idx];
+        if (obj->active && obj->refs > 0U) {
+            --obj->refs;
+        }
+        if (obj->refs == 0U) {
+            memset(obj, 0, sizeof(*obj));
+        }
+    }
     ent->kind = HND_NONE;
     ent->data = NULL;
     ent->size = 0U;
@@ -1049,10 +1084,322 @@ static uint64_t k32_CloseHandle(const uint64_t *args) {
     ent->granted_access = 0U;
     ent->share_mode = 0U;
     ent->inherit = 0U;
+    ent->sync_idx = 0U;
     ent->path[0] = '\0';
     ++ent->gen;
     win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
     return WIN32_TRUE;
+}
+
+/* ---- Mutex and event objects ------------------------------------------ */
+
+static int k32_has_prefix(const char *s, const char *prefix) {
+    while (*prefix != '\0') {
+        if (*s != *prefix) {
+            return 0;
+        }
+        ++s;
+        ++prefix;
+    }
+    return 1;
+}
+
+/* Turns a guest object name (NULL, 8-bit or UTF-16) into the key objects are
+ * matched by. NULL is unnamed and sets *named to 0. The key is ASCII: a
+ * character above 0x7F, and '%' itself, is written as %XXXX (its UTF-16 code
+ * unit in hex), so different names never share a key and a typed "%00E9"
+ * cannot collide with the character it stands for. An 8-bit name is read as
+ * Latin-1, so it matches the wide name with the same code units. Case is
+ * kept. "Local\" is dropped because this is one session; "Global\" stays so
+ * the two spaces stay apart. Empty names, names over 260 characters and any
+ * other backslash fail with ERROR_INVALID_NAME. */
+static uint32_t k32_sync_key(const void *name, int wide, char key[K32_SYNC_NAME_BYTES], int *named) {
+    static const char hex[] = "0123456789ABCDEF";
+    char full[K32_SYNC_NAME_BYTES];
+    size_t chars = 0U;
+    size_t len = 0U;
+
+    *named = 0;
+    if (name == NULL) {
+        return WIN32_ERROR_SUCCESS;
+    }
+    for (;;) {
+        const uint32_t ch = wide ? (uint32_t)((const uint16_t *)name)[chars]
+                                 : (uint32_t)((const uint8_t *)name)[chars];
+        if (ch == 0U) {
+            break;
+        }
+        if (chars >= K32_SYNC_NAME_MAX) {
+            return WIN32_ERROR_INVALID_NAME;
+        }
+        ++chars;
+        if (ch >= 0x80U || ch == (uint32_t)'%') {
+            full[len++] = '%';
+            full[len++] = hex[(ch >> 12) & 15U];
+            full[len++] = hex[(ch >> 8) & 15U];
+            full[len++] = hex[(ch >> 4) & 15U];
+            full[len++] = hex[ch & 15U];
+        } else {
+            full[len++] = (char)ch;
+        }
+    }
+    if (chars == 0U) {
+        return WIN32_ERROR_INVALID_NAME;
+    }
+    full[len] = '\0';
+
+    const char *start = full;
+    if (k32_has_prefix(start, "Local\\")) {
+        start += 6;
+    }
+    const char *rest = start;
+    if (k32_has_prefix(start, "Global\\")) {
+        rest += 7;
+    }
+    if (*rest == '\0') {
+        return WIN32_ERROR_INVALID_NAME;
+    }
+    for (const char *q = rest; *q != '\0'; ++q) {
+        if (*q == '\\') {
+            return WIN32_ERROR_INVALID_NAME;
+        }
+    }
+    memcpy(key, start, w32_strlen(start) + 1U);
+    *named = 1;
+    return WIN32_ERROR_SUCCESS;
+}
+
+static uint32_t k32_sync_find(const char *key) {
+    for (uint32_t i = 0U; i < K32_MAX_SYNC; ++i) {
+        if (g_sync[i].active && g_sync[i].name[0] != '\0' && w32_streq(g_sync[i].name, key)) {
+            return i;
+        }
+    }
+    return K32_MAX_SYNC;
+}
+
+static uint32_t k32_handle_slot_free(void) {
+    for (uint32_t i = 3U; i < K32_MAX_HANDLES; ++i) {
+        if (g_handles[i].kind == HND_NONE) {
+            return i;
+        }
+    }
+    return K32_MAX_HANDLES;
+}
+
+static uint64_t k32_sync_handle_commit(uint32_t slot, uint32_t obj, int is_mutex, uint8_t inherit) {
+    k32_handle_entry_t *ent = &g_handles[slot];
+    ent->kind = is_mutex ? HND_MUTEX : HND_EVENT;
+    ent->data = NULL;
+    ent->size = 0U;
+    ent->pos = 0U;
+    ent->granted_access = is_mutex ? WIN32_MUTEX_ALL_ACCESS : WIN32_EVENT_ALL_ACCESS;
+    ent->share_mode = 0U;
+    ent->inherit = inherit;
+    ent->sync_idx = obj;
+    ent->path[0] = '\0';
+    return encode_handle(slot, ent->gen);
+}
+
+/* The shared body of CreateMutex and CreateEvent. An existing object of the
+ * same name and kind is opened again (a new handle, ERROR_ALREADY_EXISTS) and
+ * every other parameter is ignored; the same name with the
+ * other kind fails with ERROR_INVALID_HANDLE. A failed call changes nothing. */
+static uint64_t k32_create_sync(int is_mutex, uint64_t sa_arg, int manual, int initial,
+                                const void *name, int wide) {
+    win32_runtime_t *rt = win32_runtime_active();
+    const k32_security_attributes_t *sa = (const k32_security_attributes_t *)(uintptr_t)sa_arg;
+    char key[K32_SYNC_NAME_BYTES];
+    int named = 0;
+    uint8_t inherit = 0U;
+
+    if (sa != NULL) {
+        if (sa->n_length < sizeof(*sa)) {
+            win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
+            return 0ULL;
+        }
+        inherit = (sa->inherit_handle != 0) ? 1U : 0U;
+    }
+    const uint32_t key_err = k32_sync_key(name, wide, key, &named);
+    if (key_err != WIN32_ERROR_SUCCESS) {
+        win32_set_last_error(rt, key_err);
+        return 0ULL;
+    }
+
+    const uint32_t slot = k32_handle_slot_free();
+    const uint32_t existing = named ? k32_sync_find(key) : K32_MAX_SYNC;
+    if (existing != K32_MAX_SYNC) {
+        if ((g_sync[existing].is_mutex != 0U) != (is_mutex != 0)) {
+            win32_set_last_error(rt, WIN32_ERROR_INVALID_HANDLE);
+            return 0ULL;
+        }
+        if (slot == K32_MAX_HANDLES || g_sync[existing].refs == 0xFFFFFFFFU) {
+            win32_set_last_error(rt, WIN32_ERROR_NOT_ENOUGH_MEMORY);
+            return 0ULL;
+        }
+        ++g_sync[existing].refs;
+        const uint64_t handle = k32_sync_handle_commit(slot, existing, is_mutex, inherit);
+        win32_set_last_error(rt, WIN32_ERROR_ALREADY_EXISTS);
+        return handle;
+    }
+
+    if (sa != NULL && sa->security_descriptor != 0ULL) {
+        win32_set_last_error(rt, WIN32_ERROR_NOT_SUPPORTED);
+        return 0ULL;
+    }
+    uint32_t obj = K32_MAX_SYNC;
+    for (uint32_t i = 0U; i < K32_MAX_SYNC; ++i) {
+        if (!g_sync[i].active) {
+            obj = i;
+            break;
+        }
+    }
+    if (slot == K32_MAX_HANDLES || obj == K32_MAX_SYNC) {
+        win32_set_last_error(rt, WIN32_ERROR_NOT_ENOUGH_MEMORY);
+        return 0ULL;
+    }
+    memset(&g_sync[obj], 0, sizeof(g_sync[obj]));
+    g_sync[obj].active = 1U;
+    g_sync[obj].is_mutex = is_mutex ? 1U : 0U;
+    g_sync[obj].refs = 1U;
+    if (is_mutex) {
+        g_sync[obj].recursion = initial ? 1U : 0U;
+    } else {
+        g_sync[obj].manual_reset = manual ? 1U : 0U;
+        g_sync[obj].signaled = initial ? 1U : 0U;
+    }
+    if (named) {
+        memcpy(g_sync[obj].name, key, w32_strlen(key) + 1U);
+    }
+    const uint64_t handle = k32_sync_handle_commit(slot, obj, is_mutex, inherit);
+    win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+    return handle;
+}
+
+static uint64_t k32_CreateMutexA(const uint64_t *args) {
+    return k32_create_sync(1, args[0], 0, (uint32_t)args[1] != 0U, (const void *)(uintptr_t)args[2], 0);
+}
+
+static uint64_t k32_CreateMutexW(const uint64_t *args) {
+    return k32_create_sync(1, args[0], 0, (uint32_t)args[1] != 0U, (const void *)(uintptr_t)args[2], 1);
+}
+
+static uint64_t k32_CreateEventA(const uint64_t *args) {
+    return k32_create_sync(0, args[0], (uint32_t)args[1] != 0U, (uint32_t)args[2] != 0U,
+                           (const void *)(uintptr_t)args[3], 0);
+}
+
+static uint64_t k32_CreateEventW(const uint64_t *args) {
+    return k32_create_sync(0, args[0], (uint32_t)args[1] != 0U, (uint32_t)args[2] != 0U,
+                           (const void *)(uintptr_t)args[3], 1);
+}
+
+/* The handle's sync object when it is of the wanted kind and carries the
+ * right, else NULL with *err set. */
+static k32_sync_t *k32_sync_checked(win32_handle_t h, k32_handle_kind_t kind, uint32_t right,
+                                    uint32_t *err) {
+    k32_handle_entry_t *ent = resolve_handle(h);
+    if (ent == NULL || ent->kind != kind || !g_sync[ent->sync_idx].active) {
+        *err = WIN32_ERROR_INVALID_HANDLE;
+        return NULL;
+    }
+    if ((ent->granted_access & right) != right) {
+        *err = WIN32_ERROR_ACCESS_DENIED;
+        return NULL;
+    }
+    return &g_sync[ent->sync_idx];
+}
+
+static uint64_t k32_ReleaseMutex(const uint64_t *args) {
+    win32_runtime_t *rt = win32_runtime_active();
+    uint32_t err = WIN32_ERROR_SUCCESS;
+    k32_sync_t *obj = k32_sync_checked(args[0], HND_MUTEX, WIN32_MUTEX_MODIFY_STATE, &err);
+    if (obj == NULL) {
+        win32_set_last_error(rt, err);
+        return WIN32_FALSE;
+    }
+    if (obj->recursion == 0U) {
+        win32_set_last_error(rt, WIN32_ERROR_NOT_OWNER);
+        return WIN32_FALSE;
+    }
+    --obj->recursion;
+    win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+    return WIN32_TRUE;
+}
+
+static uint64_t k32_event_set(const uint64_t *args, uint8_t signaled) {
+    win32_runtime_t *rt = win32_runtime_active();
+    uint32_t err = WIN32_ERROR_SUCCESS;
+    k32_sync_t *obj = k32_sync_checked(args[0], HND_EVENT, WIN32_EVENT_MODIFY_STATE, &err);
+    if (obj == NULL) {
+        win32_set_last_error(rt, err);
+        return WIN32_FALSE;
+    }
+    obj->signaled = signaled;
+    win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+    return WIN32_TRUE;
+}
+
+static uint64_t k32_SetEvent(const uint64_t *args) {
+    return k32_event_set(args, 1U);
+}
+
+static uint64_t k32_ResetEvent(const uint64_t *args) {
+    return k32_event_set(args, 0U);
+}
+
+/* One thread: nothing else can signal an object while this call waits. A
+ * mutex is therefore always free to its only caller, a signaled event is
+ * taken at once, and an unsignaled one can only time out. A finite timeout
+ * passes the time on the guest clock; an infinite one would hang forever, so
+ * it fails instead of pretending to time out. */
+static uint64_t k32_WaitForSingleObject(const uint64_t *args) {
+    win32_runtime_t *rt = win32_runtime_active();
+    k32_handle_entry_t *ent = resolve_handle(args[0]);
+    const uint32_t timeout_ms = (uint32_t)args[1];
+
+    if (ent == NULL) {
+        win32_set_last_error(rt, WIN32_ERROR_INVALID_HANDLE);
+        return WIN32_WAIT_FAILED;
+    }
+    if (ent->kind != HND_MUTEX && ent->kind != HND_EVENT) {
+        win32_set_last_error(rt, WIN32_ERROR_NOT_SUPPORTED);
+        return WIN32_WAIT_FAILED;
+    }
+    if ((ent->granted_access & WIN32_SYNCHRONIZE) == 0U) {
+        win32_set_last_error(rt, WIN32_ERROR_ACCESS_DENIED);
+        return WIN32_WAIT_FAILED;
+    }
+    k32_sync_t *obj = &g_sync[ent->sync_idx];
+    if (!obj->active) {
+        win32_set_last_error(rt, WIN32_ERROR_INVALID_HANDLE);
+        return WIN32_WAIT_FAILED;
+    }
+    if (obj->is_mutex) {
+        if (obj->recursion == 0xFFFFFFFFU) {
+            win32_set_last_error(rt, WIN32_ERROR_NOT_ENOUGH_MEMORY);
+            return WIN32_WAIT_FAILED;
+        }
+        ++obj->recursion;
+        win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+        return WIN32_WAIT_OBJECT_0;
+    }
+    if (obj->signaled) {
+        if (!obj->manual_reset) {
+            obj->signaled = 0U;
+        }
+        win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+        return WIN32_WAIT_OBJECT_0;
+    }
+    if (timeout_ms == WIN32_INFINITE) {
+        win32_set_last_error(rt, WIN32_ERROR_NOT_SUPPORTED);
+        return WIN32_WAIT_FAILED;
+    }
+    if (timeout_ms != 0U) {
+        win32_guest_sleep_ms(timeout_ms);
+    }
+    win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+    return WIN32_WAIT_TIMEOUT;
 }
 
 static const win32_export_entry_t g_kernel32_exports[] = {
@@ -1071,7 +1418,15 @@ static const win32_export_entry_t g_kernel32_exports[] = {
     { "kernel32.dll", "CreateFileA",      0U, 7U, k32_CreateFileA },
     { "kernel32.dll", "ReadFile",         0U, 5U, k32_ReadFile },
     { "kernel32.dll", "WriteFile",        0U, 5U, k32_WriteFile },
-    { "kernel32.dll", "CloseHandle",      0U, 1U, k32_CloseHandle }
+    { "kernel32.dll", "CloseHandle",      0U, 1U, k32_CloseHandle },
+    { "kernel32.dll", "CreateMutexA",     0U, 3U, k32_CreateMutexA },
+    { "kernel32.dll", "CreateMutexW",     0U, 3U, k32_CreateMutexW },
+    { "kernel32.dll", "CreateEventA",     0U, 4U, k32_CreateEventA },
+    { "kernel32.dll", "CreateEventW",     0U, 4U, k32_CreateEventW },
+    { "kernel32.dll", "ReleaseMutex",     0U, 1U, k32_ReleaseMutex },
+    { "kernel32.dll", "SetEvent",         0U, 1U, k32_SetEvent },
+    { "kernel32.dll", "ResetEvent",       0U, 1U, k32_ResetEvent },
+    { "kernel32.dll", "WaitForSingleObject", 0U, 2U, k32_WaitForSingleObject }
 };
 
 const win32_export_entry_t *win32_kernel32_exports(size_t *out_count) {

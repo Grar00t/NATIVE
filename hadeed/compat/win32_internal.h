@@ -140,6 +140,11 @@ void win32_protect_track_reset(void);
 /* Internal kernel32 handle introspection (kernel32_stubs.c). */
 uint32_t win32_kernel32_handle_file_type(win32_handle_t h);
 
+/* Blocks the guest for ms milliseconds by the same means Sleep uses (the
+ * platform sleep hook, else the tick clock, else the virtual clock). Defined
+ * in kernel32_extra.c; used by waits that can only time out. */
+void win32_guest_sleep_ms(uint32_t ms);
+
 /* Module lifecycle (kernel32_extra.c): a registered system DLL is loaded
  * when pinned (kernel32), explicitly LoadLibrary'd, or bound through the
  * PE import table. win32_module_loaded_handle returns 0 for unknown or

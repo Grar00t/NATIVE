@@ -26,6 +26,52 @@ static win32_api_fn_t find_api(const win32_export_entry_t *tbl, size_t count, co
     return NULL;
 }
 
+/* Mutex and event calls with the arguments the Win32 prototypes take. */
+typedef struct {
+    uint32_t n_length;
+    uint32_t reserved0;
+    uint64_t security_descriptor;
+    int32_t  inherit_handle;
+    uint32_t reserved1;
+} test_security_attributes_t;
+
+static uint64_t t_mutex_a(win32_api_fn_t fn, const void *sa, int owner, const char *name)
+{
+    const uint64_t a[3] = { (uint64_t)(uintptr_t)sa, (uint64_t)owner, (uint64_t)(uintptr_t)name };
+    return fn(a);
+}
+
+static uint64_t t_mutex_w(win32_api_fn_t fn, int owner, const uint16_t *name)
+{
+    const uint64_t a[3] = { 0ULL, (uint64_t)owner, (uint64_t)(uintptr_t)name };
+    return fn(a);
+}
+
+static uint64_t t_event_a(win32_api_fn_t fn, const void *sa, int manual, int initial, const char *name)
+{
+    const uint64_t a[4] = { (uint64_t)(uintptr_t)sa, (uint64_t)manual, (uint64_t)initial,
+                            (uint64_t)(uintptr_t)name };
+    return fn(a);
+}
+
+static uint64_t t_event_w(win32_api_fn_t fn, int manual, int initial, const uint16_t *name)
+{
+    const uint64_t a[4] = { 0ULL, (uint64_t)manual, (uint64_t)initial, (uint64_t)(uintptr_t)name };
+    return fn(a);
+}
+
+static uint32_t t_wait(win32_api_fn_t fn, uint64_t h, uint32_t ms)
+{
+    const uint64_t a[2] = { h, (uint64_t)ms };
+    return (uint32_t)fn(a);
+}
+
+static uint64_t t_h1(win32_api_fn_t fn, uint64_t h)
+{
+    const uint64_t a[1] = { h };
+    return fn(a);
+}
+
 static int wide_equals_ascii(const uint16_t *w, const char *s)
 {
     size_t i = 0U;
@@ -2100,6 +2146,408 @@ int main(void)
         args2[1] = 128ULL;
         CHECK(fn_syswin_w(args2) == (uint64_t)strlen("C:\\Windows") &&
               wide_equals_ascii(wbuf, "C:\\Windows"), 1824);
+    }
+
+    /* Mutex and event objects. */
+    {
+        const win32_api_fn_t fn_cma = find_api(tbl, count, "CreateMutexA");
+        const win32_api_fn_t fn_cmw = find_api(tbl, count, "CreateMutexW");
+        const win32_api_fn_t fn_cea = find_api(tbl, count, "CreateEventA");
+        const win32_api_fn_t fn_cew = find_api(tbl, count, "CreateEventW");
+        const win32_api_fn_t fn_rel = find_api(tbl, count, "ReleaseMutex");
+        const win32_api_fn_t fn_set = find_api(tbl, count, "SetEvent");
+        const win32_api_fn_t fn_reset = find_api(tbl, count, "ResetEvent");
+        const win32_api_fn_t fn_wait = find_api(tbl, count, "WaitForSingleObject");
+        CHECK(fn_cma != NULL && fn_cmw != NULL && fn_cea != NULL && fn_cew != NULL &&
+              fn_rel != NULL && fn_set != NULL && fn_reset != NULL && fn_wait != NULL, 2001);
+
+        /* A named mutex created twice: two handles to one object. The second
+         * call's initial-owner flag is ignored, which the release count
+         * proves: nothing is held, so the first release fails. */
+        const uint64_t m1 = t_mutex_a(fn_cma, NULL, 0, "Foo");
+        CHECK(m1 != 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 2002);
+        const uint64_t m2 = t_mutex_a(fn_cma, NULL, 1, "Foo");
+        CHECK(m2 != 0ULL && m2 != m1 && win32_get_last_error(&rt) == WIN32_ERROR_ALREADY_EXISTS, 2003);
+        CHECK(t_h1(fn_rel, m1) == WIN32_FALSE && win32_get_last_error(&rt) == WIN32_ERROR_NOT_OWNER, 2004);
+        CHECK(t_h1(fn_close, m1) == WIN32_TRUE, 2005);
+        CHECK(t_wait(fn_wait, m2, 0U) == WIN32_WAIT_OBJECT_0, 2006);   /* still alive through m2 */
+        CHECK(t_h1(fn_rel, m2) == WIN32_TRUE, 2007);
+        CHECK(t_h1(fn_close, m2) == WIN32_TRUE, 2008);
+        const uint64_t m3 = t_mutex_a(fn_cma, NULL, 0, "Foo");   /* both closed: a new object */
+        CHECK(m3 != 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 2009);
+        CHECK(t_h1(fn_close, m3) == WIN32_TRUE, 2010);
+
+        /* One name, two kinds: refused both ways. */
+        uint64_t a = t_mutex_a(fn_cma, NULL, 0, "Kind");
+        CHECK(a != 0ULL, 2011);
+        CHECK(t_event_a(fn_cea, NULL, 1, 0, "Kind") == 0ULL &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_HANDLE, 2012);
+        CHECK(t_h1(fn_close, a) == WIN32_TRUE, 2013);
+        a = t_event_a(fn_cea, NULL, 1, 0, "Kind");
+        CHECK(a != 0ULL, 2014);
+        CHECK(t_mutex_a(fn_cma, NULL, 0, "Kind") == 0ULL &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_HANDLE, 2015);
+        CHECK(t_h1(fn_close, a) == WIN32_TRUE, 2016);
+
+        /* Names are case sensitive; Local\ is the same namespace, Global\ is not. */
+        a = t_mutex_a(fn_cma, NULL, 0, "Foo");
+        uint64_t b = t_mutex_a(fn_cma, NULL, 0, "foo");
+        CHECK(a != 0ULL && b != 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 2017);
+        uint64_t c = t_mutex_a(fn_cma, NULL, 0, "Local\\Foo");
+        CHECK(c != 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_ALREADY_EXISTS, 2018);
+        uint64_t d = t_mutex_a(fn_cma, NULL, 0, "Global\\Foo");
+        CHECK(d != 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 2019);
+        uint64_t d2 = t_mutex_a(fn_cma, NULL, 0, "Global\\Foo");
+        CHECK(d2 != 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_ALREADY_EXISTS, 2020);
+        /* The wide-character entry reaches the same names. */
+        uint16_t wname[300];
+        widen_ascii("Foo", wname, 300U);
+        uint64_t w = t_mutex_w(fn_cmw, 0, wname);
+        CHECK(w != 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_ALREADY_EXISTS, 2021);
+        uint64_t we = t_event_w(fn_cew, 1, 0, wname);   /* same name, other kind */
+        CHECK(we == 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_INVALID_HANDLE, 2022);
+        CHECK(t_h1(fn_close, a) == WIN32_TRUE && t_h1(fn_close, b) == WIN32_TRUE &&
+              t_h1(fn_close, c) == WIN32_TRUE && t_h1(fn_close, d) == WIN32_TRUE &&
+              t_h1(fn_close, d2) == WIN32_TRUE && t_h1(fn_close, w) == WIN32_TRUE, 2023);
+
+        /* Bad names fail and are never truncated or guessed at. */
+        CHECK(t_mutex_a(fn_cma, NULL, 0, "") == 0ULL &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_NAME, 2024);
+        CHECK(t_mutex_a(fn_cma, NULL, 0, "A\\B") == 0ULL &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_NAME, 2025);
+        CHECK(t_mutex_a(fn_cma, NULL, 0, "Local\\A\\B") == 0ULL &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_NAME, 2026);
+        CHECK(t_mutex_a(fn_cma, NULL, 0, "Local\\") == 0ULL &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_NAME, 2027);
+        char longname[270];
+        memset(longname, 'x', sizeof(longname));
+        longname[261] = '\0';
+        CHECK(t_mutex_a(fn_cma, NULL, 0, longname) == 0ULL &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_NAME, 2028);   /* 261 characters */
+        longname[260] = '\0';
+        a = t_mutex_a(fn_cma, NULL, 0, longname);   /* 260 characters is the limit */
+        CHECK(a != 0ULL, 2029);
+        CHECK(t_h1(fn_close, a) == WIN32_TRUE, 2030);
+        /* Names outside ASCII work: each is kept distinct, never mangled into
+         * another name, and the wide and 8-bit entries agree on them (an
+         * 8-bit name is read as Latin-1, as everywhere else in this shim). */
+        wname[0] = 'N'; wname[1] = 0x00E9U; wname[2] = 0U;
+        a = t_mutex_w(fn_cmw, 0, wname);
+        CHECK(a != 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 2031);
+        b = t_mutex_w(fn_cmw, 0, wname);
+        CHECK(b != 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_ALREADY_EXISTS, 2076);
+        static const char latin_name[] = { 'N', (char)0xE9, '\0' };
+        c = t_mutex_a(fn_cma, NULL, 0, latin_name);   /* the same name through the 8-bit entry */
+        CHECK(c != 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_ALREADY_EXISTS, 2077);
+        wname[1] = 0x00E8U;   /* one code unit different: a different object */
+        d = t_mutex_w(fn_cmw, 0, wname);
+        CHECK(d != 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 2078);
+        wname[1] = 0x20ACU;   /* beyond Latin-1 */
+        d2 = t_mutex_w(fn_cmw, 0, wname);
+        CHECK(d2 != 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 2079);
+        /* The text a non-ASCII unit is stored as cannot be typed to collide with it. */
+        const uint64_t lit = t_mutex_a(fn_cma, NULL, 0, "N%00E9");
+        CHECK(lit != 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 2080);
+        CHECK(t_h1(fn_close, a) == WIN32_TRUE && t_h1(fn_close, b) == WIN32_TRUE &&
+              t_h1(fn_close, c) == WIN32_TRUE && t_h1(fn_close, d) == WIN32_TRUE &&
+              t_h1(fn_close, d2) == WIN32_TRUE && t_h1(fn_close, lit) == WIN32_TRUE, 2081);
+        /* Units that differ in only one hex digit each stay distinct, so every
+         * digit of the stored form is exercised. */
+        {
+            static const uint16_t units[4] = { 0x00E9U, 0x01E9U, 0x10E9U, 0x80E9U };
+            uint64_t made[4];
+            for (size_t i = 0U; i < 4U; ++i) {
+                wname[0] = 'D';
+                wname[1] = units[i];
+                wname[2] = 0U;
+                made[i] = t_mutex_w(fn_cmw, 0, wname);
+                CHECK(made[i] != 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 2088);
+            }
+            for (size_t i = 0U; i < 4U; ++i) {
+                CHECK(t_h1(fn_close, made[i]) == WIN32_TRUE, 2089);
+            }
+        }
+        /* Local\ is still dropped, a backslash is still refused, and the
+         * length limit counts characters, not stored bytes. */
+        wname[0] = 'L'; wname[1] = 'o'; wname[2] = 'c'; wname[3] = 'a'; wname[4] = 'l'; wname[5] = '\\';
+        wname[6] = 0x00E9U; wname[7] = 0U;
+        a = t_mutex_w(fn_cmw, 0, wname);
+        wname[0] = 0x00E9U; wname[1] = 0U;
+        b = t_mutex_w(fn_cmw, 0, wname);
+        CHECK(a != 0ULL && b != 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_ALREADY_EXISTS, 2082);
+        wname[0] = 0x00E9U; wname[1] = '\\'; wname[2] = 0x00E9U; wname[3] = 0U;
+        CHECK(t_mutex_w(fn_cmw, 0, wname) == 0ULL &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_NAME, 2083);
+        CHECK(t_h1(fn_close, a) == WIN32_TRUE && t_h1(fn_close, b) == WIN32_TRUE, 2084);
+        for (size_t i = 0U; i < 260U; ++i) {
+            wname[i] = 0x00E9U;
+        }
+        wname[260] = 0U;
+        a = t_mutex_w(fn_cmw, 0, wname);   /* 260 characters, the limit */
+        CHECK(a != 0ULL, 2085);
+        wname[260] = 0x00E9U;
+        wname[261] = 0U;
+        CHECK(t_mutex_w(fn_cmw, 0, wname) == 0ULL &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_NAME, 2086);   /* 261 characters */
+        CHECK(t_h1(fn_close, a) == WIN32_TRUE, 2087);
+
+        /* Re-creating an event ignores the new parameters: it stays auto-reset
+         * and unsignaled, and a signal is consumed by one wait. */
+        const uint64_t e1 = t_event_a(fn_cea, NULL, 0, 0, "Ev");
+        const uint64_t e2 = t_event_a(fn_cea, NULL, 1, 1, "Ev");
+        CHECK(e1 != 0ULL && e2 != 0ULL && e1 != e2 && win32_get_last_error(&rt) == WIN32_ERROR_ALREADY_EXISTS, 2032);
+        CHECK(t_wait(fn_wait, e2, 0U) == WIN32_WAIT_TIMEOUT, 2033);
+        CHECK(t_h1(fn_set, e1) == WIN32_TRUE, 2034);
+        CHECK(t_wait(fn_wait, e2, 0U) == WIN32_WAIT_OBJECT_0, 2035);
+        CHECK(t_wait(fn_wait, e2, 0U) == WIN32_WAIT_TIMEOUT, 2036);
+        CHECK(t_h1(fn_close, e1) == WIN32_TRUE && t_h1(fn_close, e2) == WIN32_TRUE, 2037);
+
+        /* Manual reset stays signaled until reset. Unnamed objects never match. */
+        const uint64_t mr = t_event_a(fn_cea, NULL, 1, 1, NULL);
+        const uint64_t mr2 = t_event_a(fn_cea, NULL, 1, 0, NULL);
+        CHECK(mr != 0ULL && mr2 != 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 2038);
+        CHECK(t_wait(fn_wait, mr, 0U) == WIN32_WAIT_OBJECT_0 && t_wait(fn_wait, mr, 0U) == WIN32_WAIT_OBJECT_0, 2039);
+        CHECK(t_wait(fn_wait, mr2, 0U) == WIN32_WAIT_TIMEOUT, 2040);   /* a separate object */
+        CHECK(t_h1(fn_reset, mr) == WIN32_TRUE, 2041);
+        CHECK(t_wait(fn_wait, mr, 0U) == WIN32_WAIT_TIMEOUT, 2042);
+
+        /* A timeout that cannot end in a signal moves the guest clock. */
+        const uint64_t clock_before = g_fake_tick_ms;
+        CHECK(t_wait(fn_wait, mr, 100U) == WIN32_WAIT_TIMEOUT && g_fake_tick_ms - clock_before >= 100ULL, 2043);
+        /* Waiting forever on something nothing can signal is refused, never "timed out". */
+        CHECK(t_wait(fn_wait, mr, WIN32_INFINITE) == WIN32_WAIT_FAILED &&
+              win32_get_last_error(&rt) == WIN32_ERROR_NOT_SUPPORTED, 2044);
+        CHECK(t_h1(fn_close, mr) == WIN32_TRUE && t_h1(fn_close, mr2) == WIN32_TRUE, 2045);
+
+        /* Recursion: initial owner holds once, a wait takes it twice. */
+        const uint64_t rm = t_mutex_a(fn_cma, NULL, 1, NULL);
+        CHECK(rm != 0ULL, 2046);
+        CHECK(t_wait(fn_wait, rm, 0U) == WIN32_WAIT_OBJECT_0, 2047);
+        CHECK(t_h1(fn_rel, rm) == WIN32_TRUE && t_h1(fn_rel, rm) == WIN32_TRUE, 2048);
+        CHECK(t_h1(fn_rel, rm) == WIN32_FALSE && win32_get_last_error(&rt) == WIN32_ERROR_NOT_OWNER, 2049);
+        CHECK(t_wait(fn_wait, rm, WIN32_INFINITE) == WIN32_WAIT_OBJECT_0, 2050);   /* a free mutex never blocks */
+        CHECK(t_h1(fn_rel, rm) == WIN32_TRUE, 2051);
+
+        /* The wrong kind of handle, an invalid one, and one that is not a sync object. */
+        const uint64_t ev = t_event_a(fn_cea, NULL, 0, 0, NULL);
+        CHECK(t_h1(fn_rel, ev) == WIN32_FALSE && win32_get_last_error(&rt) == WIN32_ERROR_INVALID_HANDLE, 2052);
+        CHECK(t_h1(fn_set, rm) == WIN32_FALSE && win32_get_last_error(&rt) == WIN32_ERROR_INVALID_HANDLE, 2053);
+        CHECK(t_h1(fn_reset, rm) == WIN32_FALSE && win32_get_last_error(&rt) == WIN32_ERROR_INVALID_HANDLE, 2054);
+        CHECK(t_h1(fn_rel, 0x9999ULL) == WIN32_FALSE && win32_get_last_error(&rt) == WIN32_ERROR_INVALID_HANDLE, 2055);
+        CHECK(t_wait(fn_wait, 0x9999ULL, 0U) == WIN32_WAIT_FAILED &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_HANDLE, 2056);
+        CHECK(t_wait(fn_wait, h_stdout, 0U) == WIN32_WAIT_FAILED &&
+              win32_get_last_error(&rt) == WIN32_ERROR_NOT_SUPPORTED, 2057);
+
+        /* A closed handle stays dead after its slot is reused. */
+        CHECK(t_h1(fn_close, ev) == WIN32_TRUE, 2058);
+        const uint64_t ev2 = t_event_a(fn_cea, NULL, 1, 1, NULL);
+        CHECK(ev2 != 0ULL && ev2 != ev, 2059);
+        CHECK(t_wait(fn_wait, ev, 0U) == WIN32_WAIT_FAILED &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_HANDLE, 2060);
+        CHECK(t_wait(fn_wait, ev2, 0U) == WIN32_WAIT_OBJECT_0, 2061);
+        CHECK(t_h1(fn_close, ev2) == WIN32_TRUE && t_h1(fn_close, rm) == WIN32_TRUE, 2062);
+
+        /* Security attributes: a descriptor on a new object is refused, a bad
+         * length is refused, and on an existing object they change nothing. */
+        test_security_attributes_t sa = { sizeof(sa), 0U, 0ULL, 1, 0U };
+        a = t_mutex_a(fn_cma, &sa, 0, "Sec");
+        CHECK(a != 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 2063);
+        sa.security_descriptor = 1ULL;
+        CHECK(t_mutex_a(fn_cma, &sa, 0, "SecNew") == 0ULL &&
+              win32_get_last_error(&rt) == WIN32_ERROR_NOT_SUPPORTED, 2064);
+        CHECK(t_event_a(fn_cea, &sa, 0, 0, NULL) == 0ULL &&
+              win32_get_last_error(&rt) == WIN32_ERROR_NOT_SUPPORTED, 2065);
+        b = t_mutex_a(fn_cma, &sa, 0, "Sec");   /* existing: attributes ignored */
+        CHECK(b != 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_ALREADY_EXISTS, 2066);
+        sa.n_length = 4U;
+        CHECK(t_mutex_a(fn_cma, &sa, 0, "SecBad") == 0ULL &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_PARAMETER, 2067);
+        CHECK(t_h1(fn_close, a) == WIN32_TRUE && t_h1(fn_close, b) == WIN32_TRUE, 2068);
+
+        /* A full handle table fails cleanly and leaks nothing: the name's
+         * reference count is unchanged by the failed attempt. */
+        const uint64_t keep = t_mutex_a(fn_cma, NULL, 0, "Leak");
+        CHECK(keep != 0ULL, 2069);
+        uint64_t fill[80];
+        size_t filled = 0U;
+        while (filled < 80U) {
+            fill[filled] = t_event_a(fn_cea, NULL, 0, 0, NULL);
+            if (fill[filled] == 0ULL) {
+                break;
+            }
+            ++filled;
+        }
+        CHECK(filled > 0U && filled < 80U && win32_get_last_error(&rt) == WIN32_ERROR_NOT_ENOUGH_MEMORY, 2070);
+        CHECK(t_mutex_a(fn_cma, NULL, 0, "Leak") == 0ULL &&
+              win32_get_last_error(&rt) == WIN32_ERROR_NOT_ENOUGH_MEMORY, 2071);   /* existing name, no slot */
+        CHECK(t_h1(fn_close, keep) == WIN32_TRUE, 2072);
+        for (size_t i = 0U; i < filled; ++i) {
+            CHECK(t_h1(fn_close, fill[i]) == WIN32_TRUE, 2073);
+        }
+        a = t_mutex_a(fn_cma, NULL, 0, "Leak");   /* the failed call left no reference behind */
+        CHECK(a != 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 2074);
+        CHECK(t_h1(fn_close, a) == WIN32_TRUE, 2075);
+    }
+
+    /* C stdio on the console streams. A stock MinGW program turns
+     * fprintf(stderr, "text") into fwrite on stderr and reads input with
+     * fgets(stdin): found by running one, where both silently did nothing. */
+    {
+        size_t mcount = 0U;
+        const win32_export_entry_t *mtbl = win32_msvcrt_exports(&mcount);
+        const win32_api_fn_t fn_iob = find_api(mtbl, mcount, "__iob_func");
+        const win32_api_fn_t fn_fwrite = find_api(mtbl, mcount, "fwrite");
+        const win32_api_fn_t fn_fputs = find_api(mtbl, mcount, "fputs");
+        const win32_api_fn_t fn_fprintf = find_api(mtbl, mcount, "fprintf");
+        const win32_api_fn_t fn_fgets = find_api(mtbl, mcount, "fgets");
+        const win32_api_fn_t fn_fgetc = find_api(mtbl, mcount, "fgetc");
+        const win32_api_fn_t fn_getc = find_api(mtbl, mcount, "getc");
+        const win32_api_fn_t fn_ungetc = find_api(mtbl, mcount, "ungetc");
+        const win32_api_fn_t fn_fread = find_api(mtbl, mcount, "fread");
+        const win32_api_fn_t fn_feof = find_api(mtbl, mcount, "feof");
+        const win32_api_fn_t fn_ferror = find_api(mtbl, mcount, "ferror");
+        const win32_api_fn_t fn_clearerr = find_api(mtbl, mcount, "clearerr");
+        const win32_api_fn_t fn_errno2 = find_api(mtbl, mcount, "_errno");
+        CHECK(fn_iob != NULL && fn_fwrite != NULL && fn_fputs != NULL && fn_fprintf != NULL &&
+              fn_fgets != NULL && fn_fgetc != NULL && fn_getc != NULL && fn_ungetc != NULL &&
+              fn_fread != NULL && fn_feof != NULL && fn_ferror != NULL && fn_clearerr != NULL &&
+              fn_errno2 != NULL, 2100);
+        const uint64_t in_s = fn_iob(NULL);
+        const uint64_t out_s = in_s + 48ULL;
+        const uint64_t err_s = in_s + 96ULL;
+        int32_t *en = (int32_t *)(uintptr_t)fn_errno2(NULL);
+
+        /* Output: fwrite reaches the console on the right stream, whole. */
+        g_console_capture_len = 0U;
+        g_console_capture[0] = '\0';
+        g_console_capture_stderr = -1;
+        uint64_t fw[4] = { (uint64_t)(uintptr_t)"hello\n", 1ULL, 6ULL, out_s };
+        CHECK(fn_fwrite(fw) == 6ULL, 2101);
+        CHECK(g_console_capture_len == 6U && memcmp(g_console_capture, "hello\n", 6U) == 0 &&
+              g_console_capture_stderr == 0, 2102);
+        g_console_capture_len = 0U;
+        fw[0] = (uint64_t)(uintptr_t)"abcdef";
+        fw[1] = 2ULL;
+        fw[2] = 3ULL;
+        fw[3] = err_s;
+        CHECK(fn_fwrite(fw) == 3ULL, 2103);   /* three items of two bytes */
+        CHECK(g_console_capture_len == 6U && memcmp(g_console_capture, "abcdef", 6U) == 0 &&
+              g_console_capture_stderr == 1, 2104);
+        g_console_capture_len = 0U;
+        fw[2] = 0ULL;
+        CHECK(fn_fwrite(fw) == 0ULL && g_console_capture_len == 0U, 2105);   /* nothing asked, nothing written */
+        *en = 0;
+        fw[0] = (uint64_t)(uintptr_t)"x";
+        fw[1] = 1ULL;
+        fw[2] = 1ULL;
+        fw[3] = in_s;   /* stdin is not writable */
+        CHECK(fn_fwrite(fw) == 0ULL && *en == 9 && g_console_capture_len == 0U, 2106);
+        fw[3] = 0ULL;   /* not a stream */
+        CHECK(fn_fwrite(fw) == 0ULL && g_console_capture_len == 0U, 2107);
+        uint64_t fs[2] = { (uint64_t)(uintptr_t)"xyz", err_s };
+        fn_fputs(fs);
+        CHECK(g_console_capture_len == 3U && memcmp(g_console_capture, "xyz", 3U) == 0 &&
+              g_console_capture_stderr == 1, 2108);
+        g_console_capture_len = 0U;
+        uint64_t fpa[4] = { out_s, (uint64_t)(uintptr_t)"%d-%s", 42ULL, (uint64_t)(uintptr_t)"ok" };
+        CHECK(fn_fprintf(fpa) == 5ULL && g_console_capture_len == 5U &&
+              memcmp(g_console_capture, "42-ok", 5U) == 0, 2109);
+
+        /* Input: lines come cooked as the C library sees them, CR LF as LF. */
+        char ib[32];
+        memset(ib, '#', sizeof(ib));
+        g_test_input = "abc\ndef\r\n";
+        g_test_input_pos = 0U;
+        win32_msvcrt_reset(&rt);
+        win32_kernel32_reset(&rt);
+        uint64_t fg[3] = { (uint64_t)(uintptr_t)ib, 16ULL, in_s };
+        CHECK(fn_fgets(fg) == (uint64_t)(uintptr_t)ib && strcmp(ib, "abc\n") == 0, 2110);
+        CHECK(fn_fgets(fg) == (uint64_t)(uintptr_t)ib && strcmp(ib, "def\n") == 0, 2111);
+        uint64_t one[1] = { in_s };
+        CHECK(fn_feof(one) == 0ULL, 2112);
+        CHECK(fn_fgets(fg) == 0ULL && fn_feof(one) != 0ULL && fn_ferror(one) == 0ULL, 2113);
+        CHECK(fn_clearerr(one) == 0ULL && fn_feof(one) == 0ULL, 2114);
+
+        /* A small buffer takes the line in pieces; a byte at a time works; pushback works. */
+        g_test_input = "abcdef\nxy\n";
+        g_test_input_pos = 0U;
+        win32_msvcrt_reset(&rt);
+        win32_kernel32_reset(&rt);
+        fg[1] = 3ULL;
+        CHECK(fn_fgets(fg) != 0ULL && strcmp(ib, "ab") == 0, 2115);
+        CHECK(fn_fgets(fg) != 0ULL && strcmp(ib, "cd") == 0, 2116);
+        CHECK(fn_fgets(fg) != 0ULL && strcmp(ib, "ef") == 0, 2117);
+        CHECK(fn_fgets(fg) != 0ULL && strcmp(ib, "\n") == 0, 2118);
+        CHECK(fn_fgetc(one) == (uint64_t)'x', 2119);
+        uint64_t ug[2] = { (uint64_t)'q', in_s };
+        CHECK(fn_ungetc(ug) == (uint64_t)'q', 2120);
+        CHECK(fn_getc(one) == (uint64_t)'q' && fn_getc(one) == (uint64_t)'y' &&
+              fn_getc(one) == (uint64_t)'\n', 2121);
+        CHECK(fn_fgetc(one) == (uint64_t)(int64_t)-1 && fn_feof(one) != 0ULL, 2122);
+
+        /* fread crosses line boundaries. */
+        g_test_input = "12345\n67\n";
+        g_test_input_pos = 0U;
+        win32_msvcrt_reset(&rt);
+        win32_kernel32_reset(&rt);
+        memset(ib, 0, sizeof(ib));
+        uint64_t fr[4] = { (uint64_t)(uintptr_t)ib, 1ULL, 5ULL, in_s };
+        CHECK(fn_fread(fr) == 5ULL && memcmp(ib, "12345", 5U) == 0, 2123);
+        fr[2] = 8ULL;
+        CHECK(fn_fread(fr) == 4ULL && memcmp(ib, "\n67\n", 4U) == 0 && fn_feof(one) != 0ULL, 2124);
+
+        /* A platform with no console input reports an error, not an empty file. */
+        g_test_hooks.console_read = NULL;
+        win32_msvcrt_reset(&rt);
+        win32_kernel32_reset(&rt);
+        *en = 0;
+        fg[1] = 16ULL;
+        CHECK(fn_fgets(fg) == 0ULL && fn_ferror(one) != 0ULL && fn_feof(one) == 0ULL && *en != 0, 2125);
+        g_test_hooks.console_read = test_console_read;
+        win32_msvcrt_reset(&rt);
+        win32_kernel32_reset(&rt);
+    }
+
+    /* Imports a stock MinGW GUI program makes that the shim lacked: found by
+     * running one, which faulted at the first unresolved call. */
+    {
+        size_t ucount = 0U;
+        const win32_export_entry_t *utbl = win32_user32_exports(&ucount);
+        size_t mcount2 = 0U;
+        const win32_export_entry_t *mtbl2 = win32_msvcrt_exports(&mcount2);
+        const win32_api_fn_t fn_lca = find_api(utbl, ucount, "LoadCursorA");
+        const win32_api_fn_t fn_lcw = find_api(utbl, ucount, "LoadCursorW");
+        const win32_api_fn_t fn_mbl = find_api(mtbl2, mcount2, "_ismbblead");
+        CHECK(fn_lca != NULL && fn_lcw != NULL && fn_mbl != NULL, 2130);
+
+        /* The stock cursors come back as stable, distinct, non-NULL handles. */
+        uint64_t lc[2] = { 0ULL, 32512ULL };   /* IDC_ARROW */
+        const uint64_t arrow = fn_lca(lc);
+        lc[1] = 32513ULL;                       /* IDC_IBEAM */
+        const uint64_t ibeam = fn_lca(lc);
+        lc[1] = 32512ULL;
+        CHECK(arrow != 0ULL && ibeam != 0ULL && arrow != ibeam && fn_lca(lc) == arrow &&
+              fn_lcw(lc) == arrow, 2131);
+        /* Anything else is refused: no cursor resources are loaded, and a
+         * made-up handle would be a fake success. */
+        lc[1] = 5ULL;
+        CHECK(fn_lca(lc) == 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_NOT_SUPPORTED, 2132);
+        lc[1] = (uint64_t)(uintptr_t)"mycursor";
+        CHECK(fn_lca(lc) == 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_NOT_SUPPORTED, 2133);
+        lc[0] = 0x400000ULL;                    /* a module's own cursor resource */
+        lc[1] = 101ULL;
+        CHECK(fn_lca(lc) == 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_NOT_SUPPORTED, 2134);
+
+        /* No byte leads a double-byte character in the single-byte code page in use. */
+        uint64_t mb[1] = { 0x81ULL };
+        CHECK(fn_mbl(mb) == 0ULL, 2135);
+        mb[0] = (uint64_t)'A';
+        CHECK(fn_mbl(mb) == 0ULL, 2136);
+
+        /* _acmdln is the command line the guest was started with. */
+        char **acmdln = (char **)win32_msvcrt_lookup_data("msvcrt.dll", "_acmdln");
+        CHECK(acmdln != NULL && *acmdln != NULL && strcmp(*acmdln, "extra.exe arg") == 0, 2137);
     }
 
     printf("KERNEL32_EXTRA_TEST=PASS apis=%zu\n", count);

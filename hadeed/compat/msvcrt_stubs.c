@@ -8,6 +8,7 @@
 #define MSV_IOB_FD_OFF   28U
 #define MSV_FMT_BUF_CAP  1024U
 #define MSV_MAX_SIGS     8U
+#define MSV_STDIN_CAP    1152U   /* one console line, with room for CR LF */
 
 typedef struct {
     uint8_t bytes[MSV_IOB_SIZE];
@@ -25,6 +26,7 @@ static char   *g_empty_env[1] = { NULL };
 static char  **g_initenv = g_empty_env;
 static int32_t g_commode = 0;
 static int32_t g_fmode = 0;
+static char   *g_acmdln;
 
 /* Runtime state reset per guest execution. */
 static msv_file_t     g_iob[3];
@@ -35,6 +37,15 @@ static uint32_t       g_atexit_count = 0U;
 static char           g_cmdline_buf[MSV_CMDLINE_CAP];
 static char          *g_argv[MSV_MAX_ARGV];
 static msv_sig_slot_t g_sigs[MSV_MAX_SIGS];
+
+/* stdin: the console, read a line at a time and presented as the C library
+ * does in text mode (CR LF reads as LF). */
+static uint8_t        g_stdin_buf[MSV_STDIN_CAP];
+static size_t         g_stdin_len;
+static size_t         g_stdin_pos;
+static int            g_stdin_eof;
+static int            g_stdin_err;
+static int32_t        g_stdin_pushback = -1;
 
 typedef struct {
     char *decimal_point;
@@ -212,6 +223,11 @@ void win32_msvcrt_reset(win32_runtime_t *rt)
     for (int32_t fd = 0; fd < 3; ++fd) {
         msv_wr_i32(g_iob[fd].bytes + MSV_IOB_FD_OFF, fd);
     }
+    g_stdin_len = 0U;
+    g_stdin_pos = 0U;
+    g_stdin_eof = 0;
+    g_stdin_err = 0;
+    g_stdin_pushback = -1;
 }
 
 void *win32_msvcrt_lookup_data(const char *dll_name, const char *func_name)
@@ -231,6 +247,14 @@ void *win32_msvcrt_lookup_data(const char *dll_name, const char *func_name)
     if (w32_streq(func_name, "_fmode")) {
         return (void *)&g_fmode;
     }
+    if (w32_streq(func_name, "_acmdln")) {
+        /* The guest reads this pointer, so it points at the command line the
+         * runtime was started with (an empty string when there is none). */
+        static char empty_cmdline[1] = { '\0' };
+        win32_runtime_t *rt = win32_runtime_active();
+        g_acmdln = (rt != NULL && rt->cmdline_ptr != NULL) ? (char *)(uintptr_t)rt->cmdline_ptr : empty_cmdline;
+        return (void *)&g_acmdln;
+    }
     return NULL;
 }
 
@@ -242,6 +266,49 @@ static int32_t msv_stream_fd(uint64_t fp)
         return msv_rd_i32((const uint8_t *)p + MSV_IOB_FD_OFF);
     }
     return -1;
+}
+
+static int msv_is_stdin(uint64_t stream)
+{
+    return msv_stream_fd(stream) == 0;
+}
+
+/* The next byte of stdin, or -1 at end of input (end flag set) or when the
+ * platform has no console input (error flag set, errno EIO). A pushed-back
+ * byte comes first. */
+static int32_t msv_stdin_byte(void)
+{
+    if (g_stdin_pushback >= 0) {
+        const int32_t c = g_stdin_pushback;
+        g_stdin_pushback = -1;
+        return c;
+    }
+    while (g_stdin_pos >= g_stdin_len) {
+        char line[MSV_STDIN_CAP];
+        size_t n = 0U;
+        if (g_stdin_eof || g_stdin_err) {
+            return -1;
+        }
+        const uint32_t err = win32_console_read_line(win32_runtime_active(), line, sizeof(line), &n);
+        if (err != WIN32_ERROR_SUCCESS) {
+            g_stdin_err = 1;
+            g_errno_value = 5;
+            return -1;
+        }
+        if (n == 0U) {
+            g_stdin_eof = 1;
+            return -1;
+        }
+        g_stdin_len = 0U;
+        g_stdin_pos = 0U;
+        for (size_t i = 0U; i < n; ++i) {
+            if (line[i] == '\r' && i + 1U < n && line[i + 1U] == '\n') {
+                continue;
+            }
+            g_stdin_buf[g_stdin_len++] = (uint8_t)line[i];
+        }
+    }
+    return (int32_t)g_stdin_buf[g_stdin_pos++];
 }
 
 static void msv_run_atexit(void)
@@ -599,6 +666,14 @@ static uint64_t msv_free(const uint64_t *args)
     if (p != NULL && msv_rd_u64(p - 16) == MSV_ALLOC_MAGIC) {
         msv_wr_u64(p - 16, 0ULL);
     }
+    return 0ULL;
+}
+
+/* The code page in use is single-byte (Latin-1), so no byte leads a
+ * double-byte character. */
+static uint64_t msv_ismbblead(const uint64_t *args)
+{
+    (void)args;
     return 0ULL;
 }
 
@@ -1785,6 +1860,19 @@ static uint64_t msv_fread(const uint64_t *args)
     const size_t size = (size_t)args[1];
     const size_t nmemb = (size_t)args[2];
     msv_open_t *o = msv_open_from_ptr(args[3]);
+    if (o == NULL && msv_is_stdin(args[3]) && dst != NULL && size != 0U && nmemb != 0U &&
+        nmemb <= ((size_t)-1) / size) {
+        const size_t want_in = size * nmemb;
+        size_t got_in = 0U;
+        while (got_in < want_in) {
+            const int32_t b = msv_stdin_byte();
+            if (b < 0) {
+                break;
+            }
+            dst[got_in++] = (uint8_t)b;
+        }
+        return (uint64_t)(got_in / size);
+    }
     if (o == NULL || !o->readable || (dst == NULL && size != 0U && nmemb != 0U)) {
         if (o != NULL) {
             o->err = 1;
@@ -1817,6 +1905,19 @@ static uint64_t msv_fwrite(const uint64_t *args)
     const size_t size = (size_t)args[1];
     const size_t nmemb = (size_t)args[2];
     msv_open_t *o = msv_open_from_ptr(args[3]);
+    const int32_t console_fd = (o == NULL) ? msv_stream_fd(args[3]) : -1;
+    if (console_fd == 1 || console_fd == 2) {
+        /* stdout and stderr go to the console, all of it. */
+        if (size == 0U || nmemb == 0U) {
+            return 0ULL;
+        }
+        if (src == NULL || nmemb > ((size_t)-1) / size) {
+            g_errno_value = 22;
+            return 0ULL;
+        }
+        msv_console_write(win32_runtime_active(), console_fd == 2, (const char *)src, size * nmemb);
+        return (uint64_t)nmemb;
+    }
     if (o == NULL || !o->writable || (src == NULL && size != 0U && nmemb != 0U)) {
         g_errno_value = 9;
         return 0ULL;
@@ -1880,6 +1981,28 @@ static uint64_t msv_fgets(const uint64_t *args)
     char *buf = (char *)(uintptr_t)args[0];
     const int32_t n = (int32_t)(args[1] & 0xFFFFFFFFULL);
     msv_open_t *o = msv_open_from_ptr(args[2]);
+    if (o == NULL && msv_is_stdin(args[2]) && buf != NULL && n > 0) {
+        size_t got_in = 0U;
+        if (n == 1) {
+            buf[0] = '\0';
+            return args[0];
+        }
+        while (got_in < (size_t)n - 1U) {
+            const int32_t b = msv_stdin_byte();
+            if (b < 0) {
+                break;
+            }
+            buf[got_in++] = (char)b;
+            if (b == '\n') {
+                break;
+            }
+        }
+        if (got_in == 0U) {
+            return 0ULL;
+        }
+        buf[got_in] = '\0';
+        return args[0];
+    }
     if (buf == NULL || n <= 0 || o == NULL || !o->readable) {
         g_errno_value = 9;
         return 0ULL;
@@ -1955,6 +2078,9 @@ static uint64_t msv_ftell(const uint64_t *args)
 static uint64_t msv_feof(const uint64_t *args)
 {
     msv_open_t *o = msv_open_from_ptr(args[0]);
+    if (o == NULL && msv_is_stdin(args[0])) {
+        return g_stdin_eof ? 1ULL : 0ULL;
+    }
     if (o == NULL) {
         g_errno_value = 9;
         return 0ULL;
@@ -1992,6 +2118,9 @@ static uint64_t msv_remove(const uint64_t *args)
 static uint64_t msv_fgetc(const uint64_t *args)
 {
     msv_open_t *o = msv_open_from_ptr(args[0]);
+    if (o == NULL && msv_is_stdin(args[0])) {
+        return (uint64_t)(int64_t)msv_stdin_byte();
+    }
     if (o == NULL || !o->readable) {
         if (o != NULL) {
             o->err = 1;
@@ -2012,6 +2141,14 @@ static uint64_t msv_ungetc(const uint64_t *args)
 {
     const int32_t c = (int32_t)(args[0] & 0xFFFFFFFFULL);
     msv_open_t *o = msv_open_from_ptr(args[1]);
+    if (o == NULL && msv_is_stdin(args[1])) {
+        if (c == -1 || g_stdin_pushback >= 0) {
+            return (uint64_t)(int64_t)-1;
+        }
+        g_stdin_pushback = c & 0xFF;
+        g_stdin_eof = 0;
+        return (uint64_t)(c & 0xFF);
+    }
     if (c == -1 || o == NULL || !o->readable || o->pushback >= 0) {
         if (o == NULL || (o != NULL && !o->readable)) {
             g_errno_value = 9;
@@ -2040,6 +2177,9 @@ static uint64_t msv_rewind(const uint64_t *args)
 static uint64_t msv_ferror(const uint64_t *args)
 {
     msv_open_t *o = msv_open_from_ptr(args[0]);
+    if (o == NULL && msv_is_stdin(args[0])) {
+        return g_stdin_err ? 1ULL : 0ULL;
+    }
     if (o == NULL) {
         const int32_t fd = msv_stream_fd(args[0]);
         if (fd >= 0 && fd <= 2) {
@@ -2054,6 +2194,10 @@ static uint64_t msv_ferror(const uint64_t *args)
 static uint64_t msv_clearerr(const uint64_t *args)
 {
     msv_open_t *o = msv_open_from_ptr(args[0]);
+    if (o == NULL && msv_is_stdin(args[0])) {
+        g_stdin_eof = 0;
+        g_stdin_err = 0;
+    }
     if (o != NULL) {
         o->eof = 0;
         o->err = 0;
@@ -2118,6 +2262,7 @@ static const win32_export_entry_t g_msvcrt_exports[] = {
     { "msvcrt.dll", "fwrite",               0U, 4U, msv_fwrite },
     { "msvcrt.dll", "getc",                 0U, 1U, msv_getc },
     { "msvcrt.dll", "getenv",               0U, 1U, msv_getenv },
+    { "msvcrt.dll", "_ismbblead",           0U, 1U, msv_ismbblead },
     { "msvcrt.dll", "isalnum",              0U, 1U, msv_isalnum },
     { "msvcrt.dll", "isalpha",              0U, 1U, msv_isalpha },
     { "msvcrt.dll", "isdigit",              0U, 1U, msv_isdigit },

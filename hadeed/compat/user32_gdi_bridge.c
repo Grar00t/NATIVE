@@ -346,6 +346,47 @@ static uint64_t u32_UpdateWindow(const uint64_t *args) {
     return WIN32_TRUE;
 }
 
+/* LoadCursorA/W. Only the stock cursors (IDC_ARROW and the rest, an integer
+ * resource id with no module) are known; each comes back as a stable handle.
+ * Cursor resources inside a module and cursors loaded by name are not
+ * supported, so they fail with ERROR_NOT_SUPPORTED instead of returning a
+ * handle that stands for nothing. */
+#define U32_CURSOR_HANDLE_BASE 0x00070000ULL
+
+static int u32_stock_cursor(uint64_t id) {
+    switch (id) {
+        case 32512U: /* IDC_ARROW */
+        case 32513U: /* IDC_IBEAM */
+        case 32514U: /* IDC_WAIT */
+        case 32515U: /* IDC_CROSS */
+        case 32516U: /* IDC_UPARROW */
+        case 32640U: /* IDC_SIZE */
+        case 32641U: /* IDC_ICON */
+        case 32642U: /* IDC_SIZENWSE */
+        case 32643U: /* IDC_SIZENESW */
+        case 32644U: /* IDC_SIZEWE */
+        case 32645U: /* IDC_SIZENS */
+        case 32646U: /* IDC_SIZEALL */
+        case 32648U: /* IDC_NO */
+        case 32649U: /* IDC_HAND */
+        case 32650U: /* IDC_APPSTARTING */
+        case 32651U: /* IDC_HELP */
+            return 1;
+        default:
+            return 0;
+    }
+}
+
+static uint64_t u32_LoadCursor(const uint64_t *args) {
+    win32_runtime_t *rt = win32_runtime_active();
+    if (args[0] != 0ULL || args[1] > 0xFFFFULL || !u32_stock_cursor(args[1])) {
+        win32_set_last_error(rt, WIN32_ERROR_NOT_SUPPORTED);
+        return 0ULL;
+    }
+    win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+    return U32_CURSOR_HANDLE_BASE + args[1];
+}
+
 static uint64_t u32_DefWindowProcA(const uint64_t *args) {
     const win32_hwnd_t hwnd = args[0];
     const uint32_t msg = (uint32_t)args[1];
@@ -929,7 +970,9 @@ static const win32_export_entry_t g_user32_exports[] = {
     { "user32.dll", "GetClientRect",    0U,  2U, u32_GetClientRect },
     { "user32.dll", "GetDC",            0U,  1U, u32_GetDC },
     { "user32.dll", "ReleaseDC",        0U,  2U, u32_ReleaseDC },
-    { "user32.dll", "FillRect",         0U,  3U, u32_FillRect }
+    { "user32.dll", "FillRect",         0U,  3U, u32_FillRect },
+    { "user32.dll", "LoadCursorA",      0U,  2U, u32_LoadCursor },
+    { "user32.dll", "LoadCursorW",      0U,  2U, u32_LoadCursor }
 };
 
 static const win32_export_entry_t g_gdi32_exports[] = {
