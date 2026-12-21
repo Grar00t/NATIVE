@@ -1572,6 +1572,7 @@ static int win32_hook_fb_w(void *ctx) { (void)ctx; return SCREEN_W; }
 static int win32_hook_fb_h(void *ctx) { (void)ctx; return SCREEN_H; }
 
 static void blit_rect(int x0, int y0, int w, int h);
+static void draw(const struct desktop_input *input);
 
 static uint64_t win32_hook_tick_ms(void *ctx)
 {
@@ -1602,13 +1603,63 @@ static void win32_hook_sleep_ms(void *ctx, uint32_t ms)
     while (g_ticks < deadline) __asm__ volatile ("sti; hlt" ::: "memory");
 }
 
+/* Cooked console input for the guest: edit in the terminal input row
+ * (visible, with caret), Enter echoes the line into history and returns
+ * it with '\n'. No EOF on a real keyboard; the guest blocks here. */
+static uint32_t win32_hook_console_read(void *ctx, char *buf, size_t cap, size_t *out_len)
+{
+    static struct desktop_input guest;
+    static int guest_ready;
+    (void)ctx;
+    if (buf == NULL || cap == 0U || out_len == NULL)
+        return WIN32_ERROR_INVALID_PARAMETER;
+    if (!guest_ready) {
+        desktop_input_init(&guest, SCREEN_W, SCREEN_H);
+        guest_ready = 1;
+    }
+    term_len = 0;
+    term_input[0] = '\0';
+    draw(&guest);
+    for (;;) {
+        desktop_input_poll(&guest);
+        int changed = 0;
+        for (unsigned i = 0; i < guest.text_len; ++i) {
+            const char c = guest.text[i];
+            if (c == '\b') {
+                if (term_len) term_input[--term_len] = '\0';
+                changed = 1;
+            } else if (c == '\n') {
+                size_t n = 0U;
+                while (term_input[n] && n + 1U < cap) {
+                    buf[n] = term_input[n];
+                    ++n;
+                }
+                buf[n++] = '\n';
+                term_print(term_input);
+                term_len = 0;
+                term_input[0] = '\0';
+                draw(&guest);
+                *out_len = n;
+                return WIN32_ERROR_SUCCESS;
+            } else if (c >= ' ' && c <= '~' && term_len < TERM_COLS - 9) {
+                term_input[term_len++] = c;
+                term_input[term_len] = '\0';
+                changed = 1;
+            }
+        }
+        if (changed) draw(&guest);
+        __asm__ volatile ("sti; hlt" ::: "memory");
+    }
+}
+
 static void run_win32_file(const char *name)
 {
     static const win32_platform_hooks_t hooks = {
         0, win32_hook_log, win32_hook_console, win32_hook_file_read,
         win32_hook_fill_rect, win32_hook_blit_pixels, win32_hook_text_out,
         win32_hook_fb_w, win32_hook_fb_h, 0, 0,
-        win32_hook_tick_ms, win32_hook_unix_ms, win32_hook_sleep_ms
+        win32_hook_tick_ms, win32_hook_unix_ms, win32_hook_sleep_ms,
+        win32_hook_console_read
     };
     char path[TERM_COLS + 4];
     size_t size = 0U;

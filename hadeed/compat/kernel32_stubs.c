@@ -37,6 +37,10 @@ typedef struct {
 } k32_heap_entry_t;
 
 static k32_handle_entry_t g_handles[K32_MAX_HANDLES];
+#define K32_CONSOLE_PENDING_BYTES 1024U
+static char   g_console_pending[K32_CONSOLE_PENDING_BYTES];
+static size_t g_console_pending_len;
+static size_t g_console_pending_pos;
 static k32_valloc_entry_t g_vallocs[K32_MAX_VALLOCS];
 static k32_heap_entry_t   g_heap_blocks[K32_MAX_HEAP_BLOCKS];
 
@@ -83,6 +87,8 @@ void win32_kernel32_reset(win32_runtime_t *rt) {
     memset(g_handles, 0, sizeof(g_handles));
     memset(g_vallocs, 0, sizeof(g_vallocs));
     memset(g_heap_blocks, 0, sizeof(g_heap_blocks));
+    g_console_pending_len = 0U;
+    g_console_pending_pos = 0U;
     for (uint32_t i = 0U; i < K32_MAX_HANDLES; ++i) {
         g_handles[i].gen = 1U;
     }
@@ -457,6 +463,53 @@ static uint64_t k32_CreateFileA(const uint64_t *args) {
     return encode_handle(slot, g_handles[slot].gen);
 }
 
+uint32_t win32_console_read_line(win32_runtime_t *rt, char *buf, size_t cap, size_t *out_len) {
+    if (out_len != NULL) {
+        *out_len = 0U;
+    }
+    if (buf == NULL || cap == 0U) {
+        return WIN32_ERROR_INVALID_PARAMETER;
+    }
+    if (g_console_pending_pos >= g_console_pending_len) {
+        g_console_pending_len = 0U;
+        g_console_pending_pos = 0U;
+        if (rt == NULL || rt->hooks == NULL || rt->hooks->console_read == NULL) {
+            return WIN32_ERROR_NOT_SUPPORTED;
+        }
+        size_t n = 0U;
+        const uint32_t err = rt->hooks->console_read(
+            rt->hooks->ctx, g_console_pending, sizeof(g_console_pending) - 1U, &n);
+        if (err != WIN32_ERROR_SUCCESS) {
+            return err;
+        }
+        if (n > sizeof(g_console_pending) - 1U) {
+            n = sizeof(g_console_pending) - 1U;
+        }
+        g_console_pending_len = n;
+        if (n > 0U && g_console_pending[n - 1U] == '\n' &&
+            (n < 2U || g_console_pending[n - 2U] != '\r')) {
+            g_console_pending[n - 1U] = '\r';
+            g_console_pending[n] = '\n';
+            g_console_pending_len = n + 1U;
+        }
+        if (g_console_pending_len == 0U) {
+            return WIN32_ERROR_SUCCESS; /* EOF */
+        }
+    }
+    const size_t avail = g_console_pending_len - g_console_pending_pos;
+    const size_t take = (cap < avail) ? cap : avail;
+    memcpy(buf, g_console_pending + g_console_pending_pos, take);
+    g_console_pending_pos += take;
+    if (g_console_pending_pos >= g_console_pending_len) {
+        g_console_pending_len = 0U;
+        g_console_pending_pos = 0U;
+    }
+    if (out_len != NULL) {
+        *out_len = take;
+    }
+    return WIN32_ERROR_SUCCESS;
+}
+
 static uint64_t k32_ReadFile(const uint64_t *args) {
     win32_runtime_t *rt = win32_runtime_active();
     const win32_handle_t h = args[0];
@@ -473,12 +526,33 @@ static uint64_t k32_ReadFile(const uint64_t *args) {
         return WIN32_FALSE;
     }
     k32_handle_entry_t *ent = resolve_handle(h);
-    if (ent == NULL || ent->kind != HND_FILE_RO) {
+    if (ent == NULL) {
         win32_set_last_error(rt, WIN32_ERROR_INVALID_HANDLE);
         return WIN32_FALSE;
     }
     if (buf == NULL && to_read > 0U) {
         win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
+        return WIN32_FALSE;
+    }
+    if (ent->kind == HND_CONSOLE_IN) {
+        if (to_read == 0U) {
+            win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+            return WIN32_TRUE;
+        }
+        size_t got = 0U;
+        const uint32_t err = win32_console_read_line(rt, (char *)buf, (size_t)to_read, &got);
+        if (err != WIN32_ERROR_SUCCESS) {
+            win32_set_last_error(rt, err);
+            return WIN32_FALSE;
+        }
+        if (out_read != NULL) {
+            *out_read = (uint32_t)got;
+        }
+        win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+        return WIN32_TRUE;
+    }
+    if (ent->kind != HND_FILE_RO) {
+        win32_set_last_error(rt, WIN32_ERROR_INVALID_HANDLE);
         return WIN32_FALSE;
     }
 
@@ -524,7 +598,11 @@ static uint64_t k32_WriteFile(const uint64_t *args) {
         return WIN32_FALSE;
     }
 
-    if (to_write > 0U && rt != NULL && rt->hooks != NULL && rt->hooks->console_write != NULL) {
+    if (to_write > 0U) {
+        if (rt == NULL || rt->hooks == NULL || rt->hooks->console_write == NULL) {
+            win32_set_last_error(rt, WIN32_ERROR_NOT_SUPPORTED);
+            return WIN32_FALSE;
+        }
         rt->hooks->console_write(
             rt->hooks->ctx, ent->kind == HND_CONSOLE_ERR, (const char *)buf, (size_t)to_write);
     }

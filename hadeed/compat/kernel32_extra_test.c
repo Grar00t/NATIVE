@@ -71,6 +71,25 @@ static void test_console_write(void *ctx, int is_stderr, const char *data, size_
     g_console_capture_stderr = is_stderr;
 }
 
+static const char *g_test_input = "";
+static size_t g_test_input_pos;
+static uint32_t test_console_read(void *ctx, char *buf, size_t cap, size_t *out_len)
+{
+    size_t n = 0U;
+    (void)ctx;
+    if (buf == NULL || cap == 0U || out_len == NULL) {
+        return WIN32_ERROR_INVALID_PARAMETER;
+    }
+    while (g_test_input[g_test_input_pos] != '\0' && n < cap) {
+        buf[n++] = g_test_input[g_test_input_pos++];
+        if (buf[n - 1U] == '\n') {
+            break;
+        }
+    }
+    *out_len = n;
+    return WIN32_ERROR_SUCCESS;
+}
+
 static uint32_t test_file_read(void *ctx, const char *path, uint8_t *buf, size_t cap, size_t *out_size)
 {
     static const uint8_t payload[] = { 'P', 'E', '6', '4' };
@@ -99,6 +118,7 @@ static void test_sleep_ms(void *ctx, uint32_t ms) { (void)ctx; g_fake_tick_ms +=
 
 static win32_platform_hooks_t g_test_hooks = {
     .console_write = test_console_write,
+    .console_read = test_console_read,
     .file_read = test_file_read,
     .tick_ms = test_tick_ms,
     .unix_ms = test_unix_ms,
@@ -130,7 +150,8 @@ int main(void)
         "LoadLibraryA", "LoadLibraryW", "FreeLibrary", "GetProcAddress",
         "GetEnvironmentStringsW", "FreeEnvironmentStringsW", "GetEnvironmentVariableA",
         "GetEnvironmentVariableW", "GetModuleHandleW", "GetFileType", "GetConsoleMode",
-        "SetConsoleMode", "WriteConsoleA", "WriteConsoleW", "VirtualProtect",
+        "SetConsoleMode", "WriteConsoleA", "WriteConsoleW", "ReadConsoleA",
+        "ReadConsoleW", "VirtualProtect",
         "VirtualQuery"
     };
     mem_pool_t pool;
@@ -578,6 +599,67 @@ int main(void)
     wc_args[2] = 0ULL;
     written = 7U;
     CHECK(fn_wcw(wc_args) == WIN32_TRUE && written == 0U, 150);
+
+    /* Console input: cooked line, pending remainder, EOF, honesty. */
+    {
+        const win32_api_fn_t fn_rca = find_api(tbl, count, "ReadConsoleA");
+        const win32_api_fn_t fn_rcw = find_api(tbl, count, "ReadConsoleW");
+        const win32_api_fn_t fn_readfile = find_api(tbl, count, "ReadFile");
+        const win32_api_fn_t fn_writefile = find_api(tbl, count, "WriteFile");
+        uint64_t stdin_args[1] = { (uint64_t)WIN32_STD_INPUT_HANDLE };
+        const uint64_t h_stdin = fn_getstd(stdin_args);
+        char rbuf[32];
+        uint16_t wrbuf[16];
+        uint32_t got = 99U;
+        uint64_t rc_args[5] = { h_stdin, (uint64_t)(uintptr_t)rbuf, 2ULL,
+                                (uint64_t)(uintptr_t)&got, 0ULL };
+        CHECK(fn_rca != NULL && fn_rcw != NULL && fn_readfile != NULL &&
+              fn_writefile != NULL, 900);
+        g_test_input = "hi\nbye\n";
+        g_test_input_pos = 0U;
+        CHECK(fn_rca(rc_args) == WIN32_TRUE && got == 2U &&
+              memcmp(rbuf, "hi", 2U) == 0, 901);
+        rc_args[2] = 16ULL;
+        CHECK(fn_rca(rc_args) == WIN32_TRUE && got == 2U &&
+              memcmp(rbuf, "\r\n", 2U) == 0, 902);
+        CHECK(fn_rca(rc_args) == WIN32_TRUE && got == 5U &&
+              memcmp(rbuf, "bye\r\n", 5U) == 0, 903);
+        CHECK(fn_rca(rc_args) == WIN32_TRUE && got == 0U, 904);
+        rc_args[0] = h_stdout;
+        CHECK(fn_rca(rc_args) == WIN32_FALSE &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_HANDLE, 905);
+        g_test_input = "ok\n";
+        g_test_input_pos = 0U;
+        rc_args[0] = h_stdin;
+        rc_args[1] = (uint64_t)(uintptr_t)wrbuf;
+        CHECK(fn_rcw(rc_args) == WIN32_TRUE && got == 4U && wrbuf[0] == 'o' &&
+              wrbuf[1] == 'k' && wrbuf[2] == '\r' && wrbuf[3] == '\n', 906);
+        g_test_input = "file\n";
+        g_test_input_pos = 0U;
+        rc_args[1] = (uint64_t)(uintptr_t)rbuf;
+        rc_args[2] = 3ULL;
+        CHECK(fn_readfile(rc_args) == WIN32_TRUE && got == 3U &&
+              memcmp(rbuf, "fil", 3U) == 0, 907);
+        rc_args[2] = 16ULL;
+        CHECK(fn_readfile(rc_args) == WIN32_TRUE && got == 3U &&
+              memcmp(rbuf, "e\r\n", 3U) == 0, 908);
+        CHECK(fn_readfile(rc_args) == WIN32_TRUE && got == 0U, 909);
+        g_test_hooks.console_read = NULL;
+        CHECK(fn_rca(rc_args) == WIN32_FALSE &&
+              win32_get_last_error(&rt) == WIN32_ERROR_NOT_SUPPORTED, 910);
+        g_test_hooks.console_read = test_console_read;
+        g_test_hooks.console_write = NULL;
+        wc_args[0] = h_stdout;
+        wc_args[1] = (uint64_t)(uintptr_t)msg_a;
+        wc_args[2] = 5ULL;
+        wc_args[3] = (uint64_t)(uintptr_t)&written;
+        written = 99U;
+        CHECK(fn_wca(wc_args) == WIN32_FALSE && written == 0U &&
+              win32_get_last_error(&rt) == WIN32_ERROR_NOT_SUPPORTED, 911);
+        CHECK(fn_writefile(wc_args) == WIN32_FALSE && written == 0U &&
+              win32_get_last_error(&rt) == WIN32_ERROR_NOT_SUPPORTED, 912);
+        g_test_hooks.console_write = test_console_write;
+    }
 
     /* Imports a stock MinGW program makes before main(): found by building
      * one and listing what the shim lacked. */

@@ -597,6 +597,19 @@ static void hook_sleep_ms(void *ctx, uint32_t ms) {
     while (nanosleep(&req, &req) != 0 && errno == EINTR) { }
 }
 
+static uint32_t hook_console_read(void *ctx, char *buf, size_t cap, size_t *out_len) {
+    (void)ctx;
+    if (buf == NULL || cap == 0U || out_len == NULL) {
+        return WIN32_ERROR_INVALID_PARAMETER;
+    }
+    if (fgets(buf, (int)cap, stdin) == NULL) {
+        *out_len = 0U;
+        return WIN32_ERROR_SUCCESS; /* EOF */
+    }
+    *out_len = strlen(buf);
+    return WIN32_ERROR_SUCCESS;
+}
+
 static void hook_console_write(void *ctx, int is_stderr, const char *data, size_t len) {
     runner_state_t *state = (runner_state_t *)ctx;
     buffer_append(is_stderr ? &state->err : &state->out, data, len);
@@ -925,6 +938,7 @@ int main(int argc, char **argv) {
     hooks.ctx = &state;
     hooks.log_text = hook_log_text;
     hooks.console_write = hook_console_write;
+    hooks.console_read = hook_console_read;
     hooks.file_read = hook_file_read;
     hooks.fb_fill_rect = hook_fb_fill_rect;
     hooks.fb_blit_pixels = hook_fb_blit_pixels;

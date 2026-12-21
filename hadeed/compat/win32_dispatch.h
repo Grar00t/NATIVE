@@ -60,6 +60,12 @@ typedef struct {
     uint64_t (*tick_ms)(void *ctx);
     uint64_t (*unix_ms)(void *ctx);
     void (*sleep_ms)(void *ctx, uint32_t ms);
+    /* Blocking cooked-mode console input: fill buf with one edited line
+     * ending in '\n' (or a partial line at EOF), set *out_len, return
+     * WIN32_ERROR_SUCCESS; *out_len == 0 means EOF. Return a Win32 error
+     * on failure. NULL means no input source: reads fail
+     * WIN32_ERROR_NOT_SUPPORTED instead of inventing input. */
+    uint32_t (*console_read)(void *ctx, char *buf, size_t cap, size_t *out_len);
 } win32_platform_hooks_t;
 
 typedef struct {
@@ -128,6 +134,11 @@ const win32_export_entry_t *win32_msvcrt_exports(size_t *out_count);
 void *win32_msvcrt_lookup_data(const char *dll_name, const char *func_name);
 
 void win32_kernel32_reset(win32_runtime_t *rt);
+/* Shared console line reader (kernel32_stubs.c): serves ReadFile on stdin
+ * and ReadConsoleA/W from one pending buffer, so a short guest buffer
+ * gets the remainder of the line on the next call. Hook '\n' becomes
+ * "\r\n" as on Windows. EOF is SUCCESS with *out_len == 0. */
+uint32_t win32_console_read_line(win32_runtime_t *rt, char *buf, size_t cap, size_t *out_len);
 void win32_user32_gdi_reset(win32_runtime_t *rt);
 void win32_msvcrt_reset(win32_runtime_t *rt);
 

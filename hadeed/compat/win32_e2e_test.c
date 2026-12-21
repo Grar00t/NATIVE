@@ -191,6 +191,21 @@ static int hook_fb_text_out(void *ctx, int x, int y, int clip_x, int clip_y, int
 static int hook_fb_width(void *ctx) { (void)ctx; return E2E_FB_W; }
 static int hook_fb_height(void *ctx) { (void)ctx; return E2E_FB_H; }
 
+static uint32_t hook_console_read(void *ctx, char *buf, size_t cap, size_t *out_len) {
+    static const char line[] = "hadeed\n";
+    static size_t pos;
+    (void)ctx;
+    if (buf == NULL || cap == 0U || out_len == NULL) {
+        return WIN32_ERROR_INVALID_PARAMETER;
+    }
+    size_t n = 0U;
+    while (pos < sizeof(line) - 1U && n < cap) {
+        buf[n++] = line[pos++];
+    }
+    *out_len = n;
+    return WIN32_ERROR_SUCCESS;
+}
+
 static const win32_platform_hooks_t g_e2e_hooks = {
     NULL,
     hook_log_text,
@@ -205,7 +220,8 @@ static const win32_platform_hooks_t g_e2e_hooks = {
     NULL,
     NULL,  /* tick_ms: virtual clock, deterministic guest timing */
     NULL,  /* unix_ms */
-    NULL   /* sleep_ms */
+    NULL,  /* sleep_ms */
+    hook_console_read  /* console_read: canned line, then EOF */
 };
 
 static int str_contains(const char *haystack, const char *needle) {

@@ -300,6 +300,21 @@ static void k32x_console_emit(win32_runtime_t *rt, int is_stderr, const char *da
     }
 }
 
+static int k32x_console_has_sink(win32_runtime_t *rt)
+{
+    return rt != NULL && rt->hooks != NULL && rt->hooks->console_write != NULL;
+}
+
+static int k32x_console_input_target(win32_runtime_t *rt, uint64_t handle)
+{
+    if (!k32x_is_console_handle(handle) ||
+        !k32x_std_handle_equals(handle, WIN32_STD_INPUT_HANDLE)) {
+        win32_set_last_error(rt, WIN32_ERROR_INVALID_HANDLE);
+        return 0;
+    }
+    return 1;
+}
+
 static uint64_t k32x_GetCurrentProcessId(const uint64_t *args)
 {
     (void)args;
@@ -1340,6 +1355,85 @@ static uint64_t k32x_SetConsoleMode(const uint64_t *args)
     return WIN32_TRUE;
 }
 
+static uint64_t k32x_ReadConsoleA(const uint64_t *args)
+{
+    win32_runtime_t *rt = win32_runtime_active();
+    const uint64_t handle = args[0];
+    char *buf = (char *)(uintptr_t)args[1];
+    const uint32_t chars = (uint32_t)args[2];
+    uint32_t *out_read = (uint32_t *)(uintptr_t)args[3];
+    size_t got = 0U;
+    (void)args[4];
+
+    if (out_read != NULL) {
+        *out_read = 0U;
+    }
+    if (!k32x_console_input_target(rt, handle)) {
+        return WIN32_FALSE;
+    }
+    if (buf == NULL && chars != 0U) {
+        win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
+        return WIN32_FALSE;
+    }
+    if (chars == 0U) {
+        win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+        return WIN32_TRUE;
+    }
+    const uint32_t err = win32_console_read_line(rt, buf, (size_t)chars, &got);
+    if (err != WIN32_ERROR_SUCCESS) {
+        win32_set_last_error(rt, err);
+        return WIN32_FALSE;
+    }
+    if (out_read != NULL) {
+        *out_read = (uint32_t)got;
+    }
+    win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+    return WIN32_TRUE;
+}
+
+static uint64_t k32x_ReadConsoleW(const uint64_t *args)
+{
+    win32_runtime_t *rt = win32_runtime_active();
+    const uint64_t handle = args[0];
+    uint16_t *buf = (uint16_t *)(uintptr_t)args[1];
+    const uint32_t chars = (uint32_t)args[2];
+    uint32_t *out_read = (uint32_t *)(uintptr_t)args[3];
+    char scratch[K32X_CONSOLE_SCRATCH];
+    size_t got = 0U;
+    (void)args[4];
+
+    if (out_read != NULL) {
+        *out_read = 0U;
+    }
+    if (!k32x_console_input_target(rt, handle)) {
+        return WIN32_FALSE;
+    }
+    if (buf == NULL && chars != 0U) {
+        win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
+        return WIN32_FALSE;
+    }
+    if (chars == 0U) {
+        win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+        return WIN32_TRUE;
+    }
+    /* One line at most; a chars larger than scratch returns scratch-full
+     * and the pending buffer keeps the remainder for the next call. */
+    const size_t cap = ((size_t)chars < sizeof(scratch)) ? (size_t)chars : sizeof(scratch);
+    const uint32_t err = win32_console_read_line(rt, scratch, cap, &got);
+    if (err != WIN32_ERROR_SUCCESS) {
+        win32_set_last_error(rt, err);
+        return WIN32_FALSE;
+    }
+    for (size_t i = 0U; i < got; ++i) {
+        buf[i] = (uint16_t)(uint8_t)scratch[i];
+    }
+    if (out_read != NULL) {
+        *out_read = (uint32_t)got;
+    }
+    win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+    return WIN32_TRUE;
+}
+
 static uint64_t k32x_WriteConsoleA(const uint64_t *args)
 {
     win32_runtime_t *rt = win32_runtime_active();
@@ -1358,6 +1452,10 @@ static uint64_t k32x_WriteConsoleA(const uint64_t *args)
     }
     if (buf == NULL && chars != 0U) {
         win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
+        return WIN32_FALSE;
+    }
+    if (chars > 0U && !k32x_console_has_sink(rt)) {
+        win32_set_last_error(rt, WIN32_ERROR_NOT_SUPPORTED);
         return WIN32_FALSE;
     }
     k32x_console_emit(rt, is_stderr, buf, (size_t)chars);
@@ -1388,6 +1486,10 @@ static uint64_t k32x_WriteConsoleW(const uint64_t *args)
     }
     if (buf == NULL && chars != 0U) {
         win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
+        return WIN32_FALSE;
+    }
+    if (chars > 0U && !k32x_console_has_sink(rt)) {
+        win32_set_last_error(rt, WIN32_ERROR_NOT_SUPPORTED);
         return WIN32_FALSE;
     }
 
@@ -1602,6 +1704,8 @@ static const win32_export_entry_t g_kernel32_extra_exports[] = {
     { "kernel32.dll", "SetConsoleMode", 0U, 2U, k32x_SetConsoleMode },
     { "kernel32.dll", "WriteConsoleA", 0U, 5U, k32x_WriteConsoleA },
     { "kernel32.dll", "WriteConsoleW", 0U, 5U, k32x_WriteConsoleW },
+    { "kernel32.dll", "ReadConsoleA", 0U, 5U, k32x_ReadConsoleA },
+    { "kernel32.dll", "ReadConsoleW", 0U, 5U, k32x_ReadConsoleW },
     { "kernel32.dll", "VirtualProtect", 0U, 4U, k32x_VirtualProtect },
     { "kernel32.dll", "VirtualQuery", 0U, 3U, k32x_VirtualQuery }
 };
