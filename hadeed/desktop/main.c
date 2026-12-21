@@ -1506,10 +1506,13 @@ static void win32_hook_console(void *ctx, int is_stderr, const char *data, size_
 static uint32_t win32_hook_file_read(void *ctx, const char *path, uint8_t *buf, size_t cap, size_t *out_size)
 {
     (void)ctx;
-    if (!disk_ready) return WIN32_ERROR_FILE_NOT_FOUND;
+    if (!disk_ready) return WIN32_ERROR_NOT_READY;
     const int rc = fat32_read_file(&disk, path, buf, cap, out_size);
     if (rc == FAT32_OK) return WIN32_ERROR_SUCCESS;
     if (rc == FAT32_ERR_NOT_FOUND) return WIN32_ERROR_FILE_NOT_FOUND;
+    if (rc == FAT32_ERR_NOT_DIR) return WIN32_ERROR_PATH_NOT_FOUND;
+    if (rc == FAT32_ERR_TOO_LARGE) return WIN32_ERROR_NOT_ENOUGH_MEMORY;
+    /* IS_DIR, and IO/BAD_FS/CORRUPT_FAT with no closer Win32 code wired. */
     return WIN32_ERROR_ACCESS_DENIED;
 }
 

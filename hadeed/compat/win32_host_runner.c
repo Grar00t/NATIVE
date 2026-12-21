@@ -647,8 +647,13 @@ static char *join_path(const char *dir, const char *name) {
 
 static uint32_t try_read_host_file(const char *path, uint8_t *buf, size_t cap, size_t *out_size) {
     struct stat st;
-    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
+    if (stat(path, &st) != 0) {
+        if (errno == EACCES) return 5U;
+        if (errno == ENOTDIR) return 3U;
         return 2U;
+    }
+    if (!S_ISREG(st.st_mode)) {
+        return 5U; /* exists but is a directory/device, not a file */
     }
     if ((uint64_t)st.st_size > (uint64_t)cap) {
         return 8U;

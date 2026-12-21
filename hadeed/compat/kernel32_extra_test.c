@@ -525,6 +525,108 @@ int main(void)
     ft_type_args[0] = WIN32_INVALID_HANDLE_VALUE;
     CHECK(fn_filetype(ft_type_args) == WIN32_FILE_TYPE_UNKNOWN, 130);
 
+    /* CreateFileA access/share/flags/disposition enforcement. */
+    const win32_api_fn_t fn_readfile = find_api(tbl, count, "ReadFile");
+    CHECK(fn_readfile != NULL, 900);
+    uint64_t cf_enf[7] = {
+        (uint64_t)(uintptr_t)"fixture.bin", WIN32_GENERIC_READ, 0ULL, 0ULL,
+        WIN32_OPEN_EXISTING, 0ULL, 0ULL
+    };
+    const uint64_t h_enf_first = fn_createfile(cf_enf);
+    CHECK(h_enf_first != WIN32_INVALID_HANDLE_VALUE, 901);
+    /* First handle granted no sharing: second read open must conflict. */
+    CHECK(fn_createfile(cf_enf) == WIN32_INVALID_HANDLE_VALUE &&
+          win32_get_last_error(&rt) == WIN32_ERROR_SHARING_VIOLATION, 902);
+    close_args[0] = h_enf_first;
+    CHECK(fn_close(close_args) == WIN32_TRUE, 903);
+    /* Both sides share read: second open with specific right succeeds. */
+    cf_enf[2] = WIN32_FILE_SHARE_READ;
+    const uint64_t h_enf_a = fn_createfile(cf_enf);
+    CHECK(h_enf_a != WIN32_INVALID_HANDLE_VALUE, 904);
+    cf_enf[1] = WIN32_FILE_READ_DATA;
+    const uint64_t h_enf_b = fn_createfile(cf_enf);
+    CHECK(h_enf_b != WIN32_INVALID_HANDLE_VALUE, 905);
+    uint8_t enf_buf[4] = { 0U, 0U, 0U, 0U };
+    uint32_t enf_n = 0U;
+    uint64_t enf_rd[5] = {
+        h_enf_b, (uint64_t)(uintptr_t)enf_buf, 4ULL,
+        (uint64_t)(uintptr_t)&enf_n, 0ULL
+    };
+    CHECK(fn_readfile(enf_rd) == WIN32_TRUE && enf_n == 4U &&
+          memcmp(enf_buf, "PE64", 4U) == 0, 906);
+    close_args[0] = h_enf_a;
+    CHECK(fn_close(close_args) == WIN32_TRUE, 907);
+    close_args[0] = h_enf_b;
+    CHECK(fn_close(close_args) == WIN32_TRUE, 908);
+    /* Write-ish access bits are denied, not silently dropped. */
+    cf_enf[1] = WIN32_FILE_WRITE_DATA;
+    cf_enf[2] = WIN32_FILE_SHARE_READ | WIN32_FILE_SHARE_WRITE;
+    CHECK(fn_createfile(cf_enf) == WIN32_INVALID_HANDLE_VALUE &&
+          win32_get_last_error(&rt) == WIN32_ERROR_ACCESS_DENIED, 909);
+    cf_enf[1] = WIN32_GENERIC_ALL;
+    CHECK(fn_createfile(cf_enf) == WIN32_INVALID_HANDLE_VALUE &&
+          win32_get_last_error(&rt) == WIN32_ERROR_ACCESS_DENIED, 910);
+    cf_enf[1] = WIN32_DELETE;
+    CHECK(fn_createfile(cf_enf) == WIN32_INVALID_HANDLE_VALUE &&
+          win32_get_last_error(&rt) == WIN32_ERROR_ACCESS_DENIED, 911);
+    cf_enf[1] = 0x00008000U; /* unknown access bit */
+    CHECK(fn_createfile(cf_enf) == WIN32_INVALID_HANDLE_VALUE &&
+          win32_get_last_error(&rt) == WIN32_ERROR_INVALID_PARAMETER, 912);
+    /* Zero access opens for query only; ReadFile must refuse. */
+    cf_enf[1] = 0ULL;
+    cf_enf[2] = WIN32_FILE_SHARE_READ;
+    const uint64_t h_enf_zero = fn_createfile(cf_enf);
+    CHECK(h_enf_zero != WIN32_INVALID_HANDLE_VALUE, 913);
+    enf_rd[0] = h_enf_zero;
+    enf_n = 99U;
+    CHECK(fn_readfile(enf_rd) == WIN32_FALSE &&
+          win32_get_last_error(&rt) == WIN32_ERROR_ACCESS_DENIED, 914);
+    close_args[0] = h_enf_zero;
+    CHECK(fn_close(close_args) == WIN32_TRUE, 915);
+    /* Overlapped flag is not silently ignored. */
+    cf_enf[1] = WIN32_GENERIC_READ;
+    cf_enf[5] = WIN32_FILE_FLAG_OVERLAPPED;
+    CHECK(fn_createfile(cf_enf) == WIN32_INVALID_HANDLE_VALUE &&
+          win32_get_last_error(&rt) == WIN32_ERROR_NOT_SUPPORTED, 916);
+    cf_enf[5] = 0ULL;
+    /* OPEN_ALWAYS on existing file: opens, last error ALREADY_EXISTS. */
+    cf_enf[4] = WIN32_OPEN_ALWAYS;
+    const uint64_t h_enf_oa = fn_createfile(cf_enf);
+    CHECK(h_enf_oa != WIN32_INVALID_HANDLE_VALUE &&
+          win32_get_last_error(&rt) == WIN32_ERROR_ALREADY_EXISTS, 917);
+    close_args[0] = h_enf_oa;
+    CHECK(fn_close(close_args) == WIN32_TRUE, 918);
+    /* CREATE_NEW on existing file: FILE_EXISTS. */
+    cf_enf[4] = WIN32_CREATE_NEW;
+    CHECK(fn_createfile(cf_enf) == WIN32_INVALID_HANDLE_VALUE &&
+          win32_get_last_error(&rt) == WIN32_ERROR_FILE_EXISTS, 919);
+    /* CREATE_NEW/OPEN_ALWAYS on missing file would create: denied. */
+    cf_enf[0] = (uint64_t)(uintptr_t)"missing.bin";
+    CHECK(fn_createfile(cf_enf) == WIN32_INVALID_HANDLE_VALUE &&
+          win32_get_last_error(&rt) == WIN32_ERROR_ACCESS_DENIED, 920);
+    cf_enf[4] = WIN32_OPEN_ALWAYS;
+    CHECK(fn_createfile(cf_enf) == WIN32_INVALID_HANDLE_VALUE &&
+          win32_get_last_error(&rt) == WIN32_ERROR_ACCESS_DENIED, 921);
+    /* Invalid disposition and unknown share bit. */
+    cf_enf[0] = (uint64_t)(uintptr_t)"fixture.bin";
+    cf_enf[4] = 99ULL;
+    CHECK(fn_createfile(cf_enf) == WIN32_INVALID_HANDLE_VALUE &&
+          win32_get_last_error(&rt) == WIN32_ERROR_INVALID_PARAMETER, 922);
+    cf_enf[4] = WIN32_OPEN_EXISTING;
+    cf_enf[2] = 0x8ULL;
+    CHECK(fn_createfile(cf_enf) == WIN32_INVALID_HANDLE_VALUE &&
+          win32_get_last_error(&rt) == WIN32_ERROR_INVALID_PARAMETER, 923);
+    cf_enf[2] = WIN32_FILE_SHARE_READ;
+    /* Security descriptor (ACL) is not silently ignored. */
+    struct {
+        uint32_t n_length; uint32_t reserved0; uint64_t sd;
+        int32_t inherit; uint32_t reserved1;
+    } enf_sa = { 24U, 0U, 0x1234ULL, 0, 0U };
+    cf_enf[3] = (uint64_t)(uintptr_t)&enf_sa;
+    CHECK(fn_createfile(cf_enf) == WIN32_INVALID_HANDLE_VALUE &&
+          win32_get_last_error(&rt) == WIN32_ERROR_NOT_SUPPORTED, 924);
+    cf_enf[3] = 0ULL;
+
     uint32_t mode = 0U;
     uint64_t cm_args[2] = { h_stdout, (uint64_t)(uintptr_t)&mode };
     CHECK(fn_getcm(cm_args) == WIN32_TRUE, 131);
