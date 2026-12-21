@@ -27,6 +27,7 @@
 #include "net_dev.h"
 #include "audio_dev.h"
 #include "fw_cfg.h"
+#include "boot_info.h"
 
 #define BACK_BYTES ((usize)SCREEN_W * SCREEN_H * sizeof(u32))
 #define FB_VIRTUAL 0xffff800100000000UL
@@ -2012,6 +2013,55 @@ static int blk_fat32_read(void *ctx, uint64_t lba, uint8_t *buf)
     return dev->read(dev->ctx, lba, 1U, buf);
 }
 
+/* A partition as a FAT32 sector source: LBA 0 is the partition's first. */
+struct partition_reader {
+    struct blkdev *dev;
+    u64 first, sectors;
+};
+static struct partition_reader disk_partition;
+#define PARTITION_SCAN_MAX 16
+
+static int partition_fat32_read(void *ctx, uint64_t lba, uint8_t *buf)
+{
+    const struct partition_reader *p = ctx;
+    if (lba >= p->sectors) return -1;
+    return p->dev->read(p->dev->ctx, p->first + lba, 1U, buf);
+}
+
+/* After a UEFI boot the disks are the machine's own: there is no IDE boot
+ * image or test volume. Uses the first FAT32 volume found, on a whole disk
+ * or in a GPT or MBR partition, as D:, and starts without one otherwise. */
+static void find_storage_fat32(void)
+{
+    static struct partition parts[PARTITION_SCAN_MAX];
+    for (int i = 0; i < disk_count() && !disk_ready; ++i) {
+        struct blkdev *dev = disk_get(i);
+        if (!dev || dev->sector_size != 512U) continue;
+        if (fat32_mount(&disk, blk_fat32_read, dev, dev->sectors) == FAT32_OK) {
+            disk_ready = 1;
+            debug_text("DISK_UEFI ");
+            debug_text(dev->name);
+            debug_text(" whole\n");
+            break;
+        }
+        const int n = partition_scan(dev, parts, PARTITION_SCAN_MAX);
+        for (int k = 0; k < n && !disk_ready; ++k) {
+            const struct partition *p = &parts[k];
+            if (p->first_lba == 0U || p->last_lba < p->first_lba || p->last_lba >= dev->sectors) continue;
+            disk_partition.dev = dev;
+            disk_partition.first = p->first_lba;
+            disk_partition.sectors = p->last_lba - p->first_lba + 1U;
+            if (fat32_mount(&disk, partition_fat32_read, &disk_partition, disk_partition.sectors) == FAT32_OK) {
+                disk_ready = 1;
+                debug_text("DISK_UEFI ");
+                debug_text(dev->name);
+                debug_value(" partition ", p->index);
+            }
+        }
+    }
+    if (!disk_ready) debug_text("DISK_UEFI none: no FAT32 volume\n");
+}
+
 static void check_storage_fat32(void)
 {
     debug_value("DISK_READY_INIT ", (u64)(u32)disk_ready);
@@ -2134,7 +2184,8 @@ void kmain(void)
     if (audio_dev_probe() == AUDIO_BACKEND_HDA && fw_cfg_has_file("opt/hadeed/audio-tone") &&
         audio_dev_self_test() != 0)
         fail("audio_self_test");
-    check_storage_fat32();
+    if (*(const volatile u64 *)BOOT_INFO_ADDR == BOOT_INFO_UEFI) find_storage_fat32();
+    else check_storage_fat32();
     wm_init(&shell_wm, SCREEN_W, SCREEN_H, TASK_Y);
     for (int id = 0; id < WIN_COUNT; ++id) {
         windows[id].r = box_mirror_rtl(windows[id].r, SCREEN_W, ui.rtl);
