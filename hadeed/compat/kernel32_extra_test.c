@@ -150,7 +150,11 @@ int main(void)
         "DecodePointer", "TlsAlloc", "TlsFree", "TlsGetValue", "TlsSetValue",
         "LoadLibraryA", "LoadLibraryW", "FreeLibrary", "GetProcAddress",
         "GetEnvironmentStringsW", "FreeEnvironmentStringsW", "GetEnvironmentVariableA",
-        "GetEnvironmentVariableW", "GetModuleHandleW", "GetFileType", "GetConsoleMode",
+        "GetEnvironmentVariableW", "ExpandEnvironmentStringsA",
+        "ExpandEnvironmentStringsW", "GetSystemDirectoryA",
+        "GetSystemDirectoryW", "GetWindowsDirectoryA", "GetWindowsDirectoryW",
+        "GetSystemWindowsDirectoryA", "GetSystemWindowsDirectoryW",
+        "GetModuleHandleW", "GetFileType", "GetConsoleMode",
         "SetConsoleMode", "WriteConsoleA", "WriteConsoleW", "ReadConsoleA",
         "ReadConsoleW", "VirtualProtect", "VirtualQuery", "AddAtomA",
         "AddAtomW", "DeleteAtom", "FindAtomA", "FindAtomW", "GetAtomNameA",
@@ -1966,6 +1970,136 @@ int main(void)
         two[0] = (uint64_t)(uintptr_t)wa;
         two[1] = (uint64_t)(uintptr_t)wb;
         CHECK(fn_cmpi_w(two) == 0ULL && (int64_t)fn_cmp_w(two) != 0, 1728);
+    }
+
+
+    {
+        const win32_api_fn_t fn_expand_a = find_api(tbl, count, "ExpandEnvironmentStringsA");
+        const win32_api_fn_t fn_expand_w = find_api(tbl, count, "ExpandEnvironmentStringsW");
+        const win32_api_fn_t fn_sysdir_a = find_api(tbl, count, "GetSystemDirectoryA");
+        const win32_api_fn_t fn_sysdir_w = find_api(tbl, count, "GetSystemDirectoryW");
+        const win32_api_fn_t fn_windir_a = find_api(tbl, count, "GetWindowsDirectoryA");
+        const win32_api_fn_t fn_windir_w = find_api(tbl, count, "GetWindowsDirectoryW");
+        const win32_api_fn_t fn_syswin_a = find_api(tbl, count, "GetSystemWindowsDirectoryA");
+        const win32_api_fn_t fn_syswin_w = find_api(tbl, count, "GetSystemWindowsDirectoryW");
+        CHECK(fn_expand_a != NULL && fn_expand_w != NULL &&
+              fn_sysdir_a != NULL && fn_sysdir_w != NULL &&
+              fn_windir_a != NULL && fn_windir_w != NULL &&
+              fn_syswin_a != NULL && fn_syswin_w != NULL, 1800);
+
+        char buf[128] = { 0 };
+        uint64_t args3[3] = { (uint64_t)(uintptr_t)"%SystemRoot%\\System32",
+                              (uint64_t)(uintptr_t)buf,
+                              (uint64_t)sizeof(buf) };
+        CHECK(fn_expand_a(args3) ==
+                  (uint64_t)strlen("C:\\Windows\\System32") + 1ULL &&
+              strcmp(buf, "C:\\Windows\\System32") == 0, 1801);
+        args3[0] = (uint64_t)(uintptr_t)"%systemroot%|%PATH%";
+        CHECK(fn_expand_a(args3) ==
+                  (uint64_t)strlen("C:\\Windows|C:\\Windows\\System32") + 1ULL &&
+              strcmp(buf, "C:\\Windows|C:\\Windows\\System32") == 0, 1802);
+        args3[0] = (uint64_t)(uintptr_t)"%NOPE%\\x";
+        CHECK(fn_expand_a(args3) == (uint64_t)strlen("%NOPE%\\x") + 1ULL &&
+              strcmp(buf, "%NOPE%\\x") == 0, 1803);
+        args3[0] = (uint64_t)(uintptr_t)"100%SystemRoot";
+        CHECK(fn_expand_a(args3) ==
+                  (uint64_t)strlen("100%SystemRoot") + 1ULL &&
+              strcmp(buf, "100%SystemRoot") == 0, 1804);
+        args3[0] = (uint64_t)(uintptr_t)"%%";
+        CHECK(fn_expand_a(args3) == 3ULL && strcmp(buf, "%%") == 0, 1805);
+        args3[0] = (uint64_t)(uintptr_t)"plain";
+        CHECK(fn_expand_a(args3) == 6ULL && strcmp(buf, "plain") == 0, 1806);
+        args3[0] = (uint64_t)(uintptr_t)"";
+        CHECK(fn_expand_a(args3) == 1ULL && buf[0] == '\0', 1807);
+
+        args3[0] = (uint64_t)(uintptr_t)"%SystemRoot%";
+        args3[1] = 0ULL;
+        args3[2] = 0ULL;
+        CHECK(fn_expand_a(args3) ==
+                  (uint64_t)strlen("C:\\Windows") + 1ULL, 1808);
+        strcpy(buf, "sentinel");
+        args3[1] = (uint64_t)(uintptr_t)buf;
+        args3[2] = (uint64_t)strlen("C:\\Windows");
+        CHECK(fn_expand_a(args3) ==
+                  (uint64_t)strlen("C:\\Windows") + 1ULL &&
+              strcmp(buf, "sentinel") == 0 &&
+              win32_get_last_error(&rt) ==
+                  WIN32_ERROR_INSUFFICIENT_BUFFER, 1809);
+        args3[2] = (uint64_t)strlen("C:\\Windows") + 1ULL;
+        CHECK(fn_expand_a(args3) == args3[2] &&
+              strcmp(buf, "C:\\Windows") == 0, 1810);
+        args3[0] = 0ULL;
+        args3[1] = (uint64_t)(uintptr_t)buf;
+        args3[2] = (uint64_t)sizeof(buf);
+        CHECK(fn_expand_a(args3) == 0ULL &&
+              win32_get_last_error(&rt) ==
+                  WIN32_ERROR_INVALID_PARAMETER, 1811);
+        args3[0] = (uint64_t)(uintptr_t)"x";
+        args3[1] = 0ULL;
+        args3[2] = 1ULL;
+        CHECK(fn_expand_a(args3) == 0ULL &&
+              win32_get_last_error(&rt) ==
+                  WIN32_ERROR_INVALID_PARAMETER, 1812);
+
+        uint16_t wsrc[128] = { 0 };
+        uint16_t wbuf[128] = { 0 };
+        widen_ascii("%SystemRoot%\\System32", wsrc, 128U);
+        args3[0] = (uint64_t)(uintptr_t)wsrc;
+        args3[1] = (uint64_t)(uintptr_t)wbuf;
+        args3[2] = 128ULL;
+        CHECK(fn_expand_w(args3) ==
+                  (uint64_t)strlen("C:\\Windows\\System32") + 1ULL &&
+              wide_equals_ascii(wbuf, "C:\\Windows\\System32"), 1813);
+        widen_ascii("%NOPE%", wsrc, 128U);
+        CHECK(fn_expand_w(args3) == 7ULL &&
+              wide_equals_ascii(wbuf, "%NOPE%"), 1814);
+
+        uint64_t args2[2] = { (uint64_t)(uintptr_t)buf,
+                              (uint64_t)sizeof(buf) };
+        CHECK(fn_sysdir_a(args2) ==
+                  (uint64_t)strlen("C:\\Windows\\System32") &&
+              strcmp(buf, "C:\\Windows\\System32") == 0, 1815);
+        args2[0] = 0ULL;
+        args2[1] = 0ULL;
+        CHECK(fn_sysdir_a(args2) ==
+                  (uint64_t)strlen("C:\\Windows\\System32") + 1ULL, 1816);
+        strcpy(buf, "sentinel");
+        args2[0] = (uint64_t)(uintptr_t)buf;
+        args2[1] = (uint64_t)strlen("C:\\Windows\\System32");
+        CHECK(fn_sysdir_a(args2) == args2[1] + 1ULL &&
+              strcmp(buf, "sentinel") == 0 &&
+              win32_get_last_error(&rt) ==
+                  WIN32_ERROR_INSUFFICIENT_BUFFER, 1817);
+        args2[1] = (uint64_t)strlen("C:\\Windows\\System32") + 1ULL;
+        CHECK(fn_sysdir_a(args2) == args2[1] - 1ULL &&
+              strcmp(buf, "C:\\Windows\\System32") == 0, 1818);
+        args2[0] = 0ULL;
+        args2[1] = 1ULL;
+        CHECK(fn_sysdir_a(args2) == 0ULL &&
+              win32_get_last_error(&rt) ==
+                  WIN32_ERROR_INVALID_PARAMETER, 1819);
+
+        args2[0] = (uint64_t)(uintptr_t)wbuf;
+        args2[1] = 128ULL;
+        CHECK(fn_sysdir_w(args2) ==
+                  (uint64_t)strlen("C:\\Windows\\System32") &&
+              wide_equals_ascii(wbuf, "C:\\Windows\\System32"), 1820);
+        args2[0] = (uint64_t)(uintptr_t)buf;
+        args2[1] = (uint64_t)sizeof(buf);
+        CHECK(fn_windir_a(args2) == (uint64_t)strlen("C:\\Windows") &&
+              strcmp(buf, "C:\\Windows") == 0, 1821);
+        args2[0] = (uint64_t)(uintptr_t)wbuf;
+        args2[1] = 128ULL;
+        CHECK(fn_windir_w(args2) == (uint64_t)strlen("C:\\Windows") &&
+              wide_equals_ascii(wbuf, "C:\\Windows"), 1822);
+        args2[0] = (uint64_t)(uintptr_t)buf;
+        args2[1] = (uint64_t)sizeof(buf);
+        CHECK(fn_syswin_a(args2) == (uint64_t)strlen("C:\\Windows") &&
+              strcmp(buf, "C:\\Windows") == 0, 1823);
+        args2[0] = (uint64_t)(uintptr_t)wbuf;
+        args2[1] = 128ULL;
+        CHECK(fn_syswin_w(args2) == (uint64_t)strlen("C:\\Windows") &&
+              wide_equals_ascii(wbuf, "C:\\Windows"), 1824);
     }
 
     printf("KERNEL32_EXTRA_TEST=PASS apis=%zu\n", count);

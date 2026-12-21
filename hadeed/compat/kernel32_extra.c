@@ -2093,6 +2093,162 @@ static uint64_t k32x_GetEnvironmentVariableW(const uint64_t *args)
     return (uint64_t)value_len;
 }
 
+
+/* ---- environment expansion and system directories ----------------------
+ * Unknown or empty %NAME% is left unexpanded. An unmatched % and the
+ * rest of the string are copied literally. Expansion is single-pass:
+ * percent signs inside a substituted value are not expanded again.
+ * Directory paths match the module table and env entries above.
+ * GetSystemWindowsDirectory is the same single shared install here;
+ * no SysWOW64 directory is claimed. */
+static const k32x_env_entry_t *k32x_find_env_span(const void *src,
+                                                  size_t start,
+                                                  size_t len,
+                                                  int wide)
+{
+    if (len == 0U) {
+        return NULL;
+    }
+    for (size_t e = 0U; e < K32X_ENV_ENTRY_COUNT; ++e) {
+        const char *name = g_env_entries[e].name;
+        size_t i = 0U;
+        if (w32_strlen(name) != len) {
+            continue;
+        }
+        while (i < len) {
+            const uint32_t unit = k32x_lstr_unit(src, start + i, wide);
+            if (unit > 0x7FU ||
+                w32_tolower((char)unit) != w32_tolower(name[i])) {
+                break;
+            }
+            ++i;
+        }
+        if (i == len) {
+            return &g_env_entries[e];
+        }
+    }
+    return NULL;
+}
+
+static size_t k32x_expand_pass(const void *src, void *dst, int wide)
+{
+    size_t i = 0U;
+    size_t pos = 0U;
+
+    while (k32x_lstr_unit(src, i, wide) != 0U) {
+        if (k32x_lstr_unit(src, i, wide) != (uint32_t)'%') {
+            if (dst != NULL) {
+                k32x_lstr_put(dst, pos, wide, k32x_lstr_unit(src, i, wide));
+            }
+            ++pos;
+            ++i;
+            continue;
+        }
+        size_t close = i + 1U;
+        while (k32x_lstr_unit(src, close, wide) != 0U &&
+               k32x_lstr_unit(src, close, wide) != (uint32_t)'%') {
+            ++close;
+        }
+        if (k32x_lstr_unit(src, close, wide) == 0U) {
+            while (k32x_lstr_unit(src, i, wide) != 0U) {
+                if (dst != NULL) {
+                    k32x_lstr_put(dst, pos, wide,
+                                  k32x_lstr_unit(src, i, wide));
+                }
+                ++pos;
+                ++i;
+            }
+            break;
+        }
+        const k32x_env_entry_t *entry =
+            k32x_find_env_span(src, i + 1U, close - i - 1U, wide);
+        if (entry != NULL) {
+            for (size_t k = 0U; entry->value[k] != '\0'; ++k) {
+                if (dst != NULL) {
+                    k32x_lstr_put(dst, pos, wide,
+                                  (uint32_t)(uint8_t)entry->value[k]);
+                }
+                ++pos;
+            }
+        } else {
+            for (size_t k = i; k <= close; ++k) {
+                if (dst != NULL) {
+                    k32x_lstr_put(dst, pos, wide,
+                                  k32x_lstr_unit(src, k, wide));
+                }
+                ++pos;
+            }
+        }
+        i = close + 1U;
+    }
+    if (dst != NULL) {
+        k32x_lstr_put(dst, pos, wide, 0U);
+    }
+    return pos;
+}
+
+static uint64_t k32x_expand_env_impl(const uint64_t *args, int wide)
+{
+    win32_runtime_t *rt = win32_runtime_active();
+    const void *src = (const void *)(uintptr_t)args[0];
+    void *dst = (void *)(uintptr_t)args[1];
+    const uint32_t size = (uint32_t)args[2];
+
+    if (src == NULL || (dst == NULL && size != 0U)) {
+        win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
+        return 0ULL;
+    }
+    const size_t required = k32x_expand_pass(src, NULL, wide) + 1U;
+    if (dst == NULL) {
+        win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+        return (uint64_t)required;
+    }
+    if ((size_t)size < required) {
+        win32_set_last_error(rt, WIN32_ERROR_INSUFFICIENT_BUFFER);
+        return (uint64_t)required;
+    }
+    (void)k32x_expand_pass(src, dst, wide);
+    win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+    return (uint64_t)required;
+}
+
+static uint64_t k32x_directory_impl(const uint64_t *args, int wide,
+                                    const char *path)
+{
+    win32_runtime_t *rt = win32_runtime_active();
+    void *buf = (void *)(uintptr_t)args[0];
+    const uint32_t size = (uint32_t)args[1];
+    const size_t len = w32_strlen(path);
+    const size_t required = len + 1U;
+
+    if (buf == NULL && size != 0U) {
+        win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
+        return 0ULL;
+    }
+    if (buf == NULL) {
+        win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+        return (uint64_t)required;
+    }
+    if ((size_t)size < required) {
+        win32_set_last_error(rt, WIN32_ERROR_INSUFFICIENT_BUFFER);
+        return (uint64_t)required;
+    }
+    for (size_t i = 0U; i < required; ++i) {
+        k32x_lstr_put(buf, i, wide, (uint32_t)(uint8_t)path[i]);
+    }
+    win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+    return (uint64_t)len;
+}
+
+static uint64_t k32x_ExpandEnvironmentStringsA(const uint64_t *args) { return k32x_expand_env_impl(args, 0); }
+static uint64_t k32x_ExpandEnvironmentStringsW(const uint64_t *args) { return k32x_expand_env_impl(args, 1); }
+static uint64_t k32x_GetSystemDirectoryA(const uint64_t *args) { return k32x_directory_impl(args, 0, "C:\\Windows\\System32"); }
+static uint64_t k32x_GetSystemDirectoryW(const uint64_t *args) { return k32x_directory_impl(args, 1, "C:\\Windows\\System32"); }
+static uint64_t k32x_GetWindowsDirectoryA(const uint64_t *args) { return k32x_directory_impl(args, 0, "C:\\Windows"); }
+static uint64_t k32x_GetWindowsDirectoryW(const uint64_t *args) { return k32x_directory_impl(args, 1, "C:\\Windows"); }
+static uint64_t k32x_GetSystemWindowsDirectoryA(const uint64_t *args) { return k32x_directory_impl(args, 0, "C:\\Windows"); }
+static uint64_t k32x_GetSystemWindowsDirectoryW(const uint64_t *args) { return k32x_directory_impl(args, 1, "C:\\Windows"); }
+
 static uint64_t k32x_GetModuleHandleW(const uint64_t *args)
 {
     win32_runtime_t *rt = win32_runtime_active();
@@ -2567,6 +2723,14 @@ static const win32_export_entry_t g_kernel32_extra_exports[] = {
     { "kernel32.dll", "FreeEnvironmentStringsW", 0U, 1U, k32x_FreeEnvironmentStringsW },
     { "kernel32.dll", "GetEnvironmentVariableA", 0U, 3U, k32x_GetEnvironmentVariableA },
     { "kernel32.dll", "GetEnvironmentVariableW", 0U, 3U, k32x_GetEnvironmentVariableW },
+    { "kernel32.dll", "ExpandEnvironmentStringsA", 0U, 3U, k32x_ExpandEnvironmentStringsA },
+    { "kernel32.dll", "ExpandEnvironmentStringsW", 0U, 3U, k32x_ExpandEnvironmentStringsW },
+    { "kernel32.dll", "GetSystemDirectoryA", 0U, 2U, k32x_GetSystemDirectoryA },
+    { "kernel32.dll", "GetSystemDirectoryW", 0U, 2U, k32x_GetSystemDirectoryW },
+    { "kernel32.dll", "GetWindowsDirectoryA", 0U, 2U, k32x_GetWindowsDirectoryA },
+    { "kernel32.dll", "GetWindowsDirectoryW", 0U, 2U, k32x_GetWindowsDirectoryW },
+    { "kernel32.dll", "GetSystemWindowsDirectoryA", 0U, 2U, k32x_GetSystemWindowsDirectoryA },
+    { "kernel32.dll", "GetSystemWindowsDirectoryW", 0U, 2U, k32x_GetSystemWindowsDirectoryW },
     { "kernel32.dll", "GetModuleHandleW", 0U, 1U, k32x_GetModuleHandleW },
     { "kernel32.dll", "GetFileType", 0U, 1U, k32x_GetFileType },
     { "kernel32.dll", "GetConsoleMode", 0U, 2U, k32x_GetConsoleMode },
