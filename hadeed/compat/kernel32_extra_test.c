@@ -210,14 +210,25 @@ static int test_wait_input(void *ctx)
     return 1;
 }
 
-/* A small set of files for the delete, sync and create hooks. */
-static struct { char name[32]; int exists; } g_mem_files[4];
+/* A small disk for the file hooks. */
+#define MEM_FILES 4
+#define MEM_FILE_BYTES 65536U
+static struct { char name[260]; int exists; uint8_t data[MEM_FILE_BYTES]; size_t size; } g_mem_files[MEM_FILES];
 static unsigned g_mem_syncs;
+static unsigned g_mem_reads;
+/* The file_write hook: calls, the last call's arguments, and faults. At most
+ * g_mem_write_max bytes are written, then g_mem_write_error is returned. */
+static unsigned g_mem_writes;
+static uint64_t g_mem_write_offset;
+static size_t g_mem_write_size;
+static uint32_t g_mem_write_flags;
+static size_t g_mem_write_max;
+static uint32_t g_mem_write_error;
 static uint32_t g_mem_delete_error;
 
 static int mem_find(const char *path)
 {
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < MEM_FILES; ++i) {
         if (g_mem_files[i].exists && w32_strieq(g_mem_files[i].name, path)) {
             return i;
         }
@@ -227,27 +238,92 @@ static int mem_find(const char *path)
 
 static uint32_t mem_file_read(void *ctx, const char *path, uint8_t *buf, size_t cap, size_t *out_size)
 {
+    const int i = mem_find(path);
     (void)ctx;
-    (void)buf;
-    (void)cap;
-    if (mem_find(path) < 0) {
+    ++g_mem_reads;
+    if (i < 0) {
         return WIN32_ERROR_FILE_NOT_FOUND;
     }
-    *out_size = 0U;
+    const size_t take = (cap < g_mem_files[i].size) ? cap : g_mem_files[i].size;
+    if (take > 0U) {
+        memcpy(buf, g_mem_files[i].data, take);
+    }
+    *out_size = g_mem_files[i].size;
     return WIN32_ERROR_SUCCESS;
 }
 
 static uint32_t mem_file_create(void *ctx, const char *path)
 {
     (void)ctx;
-    for (int i = 0; i < 4; ++i) {
+    if (mem_find(path) >= 0) {
+        return WIN32_ERROR_FILE_EXISTS;
+    }
+    for (int i = 0; i < MEM_FILES; ++i) {
         if (!g_mem_files[i].exists) {
-            snprintf(g_mem_files[i].name, sizeof(g_mem_files[i].name), "%s", path);
+            (void)w32_strlcpy(g_mem_files[i].name, path, sizeof(g_mem_files[i].name));
             g_mem_files[i].exists = 1;
+            g_mem_files[i].size = 0U;
             return WIN32_ERROR_SUCCESS;
         }
     }
     return WIN32_ERROR_ACCESS_DENIED;
+}
+
+/* fat32_write_file's rules. A write that does not fit changes nothing. */
+static uint32_t mem_file_write(void *ctx, const char *path, uint64_t offset,
+                               const uint8_t *data, size_t size, uint32_t flags,
+                               size_t *out_written)
+{
+    int i = mem_find(path);
+    ++g_mem_writes;
+    g_mem_write_offset = offset;
+    g_mem_write_size = size;
+    g_mem_write_flags = flags;
+    if (g_mem_write_error != WIN32_ERROR_SUCCESS && (size == 0U || g_mem_write_max == 0U)) {
+        return g_mem_write_error;
+    }
+    if (size > g_mem_write_max) {
+        size = g_mem_write_max;
+    }
+    if (i < 0 && (flags & WIN32_HOOK_WRITE_CREATE) == 0U) {
+        return WIN32_ERROR_FILE_NOT_FOUND;
+    }
+    if (i >= 0 && (flags & WIN32_HOOK_WRITE_EXCL) != 0U) {
+        return WIN32_ERROR_FILE_EXISTS;
+    }
+    size_t old = (i < 0 || (flags & WIN32_HOOK_WRITE_TRUNC) != 0U) ? 0U : g_mem_files[i].size;
+    if ((flags & WIN32_HOOK_WRITE_APPEND) != 0U) {
+        offset = old;
+    }
+    if (size > 0U && (offset > MEM_FILE_BYTES || size > MEM_FILE_BYTES - offset)) {
+        return WIN32_ERROR_NOT_ENOUGH_MEMORY;
+    }
+    if (i < 0) {
+        const uint32_t err = mem_file_create(ctx, path);
+        if (err != WIN32_ERROR_SUCCESS) {
+            return err;
+        }
+        i = mem_find(path);
+    }
+    g_mem_files[i].size = old;
+    if (size == 0U) {
+        return WIN32_ERROR_SUCCESS;
+    }
+    if (offset > old) {
+        memset(g_mem_files[i].data + old, 0, (size_t)offset - old);
+    }
+    memcpy(g_mem_files[i].data + offset, data, size);
+    if (offset + size > old) {
+        g_mem_files[i].size = (size_t)offset + size;
+    }
+    *out_written = size;
+    return g_mem_write_error;
+}
+
+static int mem_holds(const char *path, const char *want, size_t size)
+{
+    const int i = mem_find(path);
+    return i >= 0 && g_mem_files[i].size == size && memcmp(g_mem_files[i].data, want, size) == 0;
 }
 
 static uint32_t mem_file_sync(void *ctx, const char *path)
@@ -952,7 +1028,7 @@ int main(void)
     cf_enf[1] = WIN32_FILE_WRITE_DATA;
     cf_enf[2] = WIN32_FILE_SHARE_READ | WIN32_FILE_SHARE_WRITE;
     CHECK(fn_createfile(cf_enf) == WIN32_INVALID_HANDLE_VALUE &&
-          win32_get_last_error(&rt) == WIN32_ERROR_ACCESS_DENIED, 909);
+          win32_get_last_error(&rt) == WIN32_ERROR_NOT_SUPPORTED, 909); /* no file_write hook */
     cf_enf[1] = WIN32_GENERIC_ALL;
     CHECK(fn_createfile(cf_enf) == WIN32_INVALID_HANDLE_VALUE &&
           win32_get_last_error(&rt) == WIN32_ERROR_ACCESS_DENIED, 910);
@@ -2944,6 +3020,13 @@ int main(void)
     /* ---- DeleteFileA, FlushFileBuffers and CREATE_NEW ---- */
     {
         const win32_platform_hooks_t saved = g_test_hooks;
+        memset(g_mem_files, 0, sizeof(g_mem_files));
+        g_mem_syncs = 0U;
+        g_mem_delete_error = WIN32_ERROR_SUCCESS;
+        g_mem_reads = 0U;
+        g_mem_writes = 0U;
+        g_mem_write_max = SIZE_MAX;
+        g_mem_write_error = WIN32_ERROR_SUCCESS;
         const win32_api_fn_t fn_delete = find_api(tbl, count, "DeleteFileA");
         const win32_api_fn_t fn_flush = find_api(tbl, count, "FlushFileBuffers");
         CHECK(fn_delete != NULL && fn_flush != NULL, 2200);
@@ -2967,6 +3050,7 @@ int main(void)
         g_test_hooks.file_create = mem_file_create;
         g_test_hooks.file_sync = mem_file_sync;
         g_test_hooks.file_delete = mem_file_delete;
+        g_test_hooks.file_write = mem_file_write;
 
         /* FlushFileBuffers: a disk file reaches the hook, nothing else does. */
         CHECK(fn_flush(h) == WIN32_TRUE && g_mem_syncs == 1U &&
@@ -3022,6 +3106,230 @@ int main(void)
         const uint64_t del_long[1] = { (uint64_t)(uintptr_t)long_path };
         CHECK(fn_delete(del_long) == WIN32_FALSE &&
               win32_get_last_error(&rt) == WIN32_ERROR_FILENAME_EXCED_RANGE, 2220);
+
+        /* The write hook of the fake disk, flag by flag, and what it wrote
+         * read back through CreateFileA and ReadFile. */
+        const char *const wr = "D:\\W.BIN";
+        const uint8_t *const abcdef = (const uint8_t *)"abcdef";
+        size_t done = 0U;
+        uint32_t (*const put)(void *, const char *, uint64_t, const uint8_t *, size_t, uint32_t, size_t *) =
+            g_test_hooks.file_write;
+        CHECK(put(NULL, wr, 0ULL, abcdef, 3U, 0U, &done) == WIN32_ERROR_FILE_NOT_FOUND &&
+              mem_find(wr) < 0, 2240);
+        CHECK(put(NULL, wr, 0ULL, abcdef, 3U, WIN32_HOOK_WRITE_CREATE, &done) == WIN32_ERROR_SUCCESS &&
+              mem_holds(wr, "abc", 3U), 2241);
+        CHECK(put(NULL, wr, 0ULL, abcdef, 1U, WIN32_HOOK_WRITE_CREATE | WIN32_HOOK_WRITE_EXCL, &done) ==
+              WIN32_ERROR_FILE_EXISTS && mem_holds(wr, "abc", 3U), 2242);
+        CHECK(mem_file_create(NULL, "d:\\w.bin") == WIN32_ERROR_FILE_EXISTS &&
+              mem_holds(wr, "abc", 3U), 2243);
+        CHECK(put(NULL, wr, 1ULL, abcdef + 5, 1U, 0U, &done) == WIN32_ERROR_SUCCESS &&
+              mem_holds(wr, "afc", 3U), 2244);
+        CHECK(put(NULL, wr, 0ULL, abcdef + 3, 2U, WIN32_HOOK_WRITE_APPEND, &done) == WIN32_ERROR_SUCCESS &&
+              mem_holds(wr, "afcde", 5U), 2245);
+        /* Shrink first, so the gap covers old bytes and must be zeroed. */
+        CHECK(put(NULL, wr, 0ULL, abcdef, 1U, WIN32_HOOK_WRITE_TRUNC, &done) == WIN32_ERROR_SUCCESS &&
+              mem_holds(wr, "a", 1U), 2246);
+        CHECK(put(NULL, wr, 4ULL, abcdef + 1, 1U, 0U, &done) == WIN32_ERROR_SUCCESS &&
+              mem_holds(wr, "a\0\0\0b", 5U), 2247);
+        CHECK(put(NULL, wr, MEM_FILE_BYTES, abcdef, 1U, WIN32_HOOK_WRITE_TRUNC, &done) ==
+              WIN32_ERROR_NOT_ENOUGH_MEMORY && mem_holds(wr, "a\0\0\0b", 5U), 2248);
+        open_args[0] = (uint64_t)(uintptr_t)wr;
+        open_args[4] = WIN32_OPEN_EXISTING;
+        h[0] = fn_createfile(open_args);
+        CHECK(h[0] != WIN32_INVALID_HANDLE_VALUE, 2249);
+        uint8_t got[8];
+        uint32_t got_n = 0U;
+        const uint64_t rd[5] = { h[0], (uint64_t)(uintptr_t)got, sizeof(got),
+                                 (uint64_t)(uintptr_t)&got_n, 0ULL };
+        CHECK(fn_readfile(rd) == WIN32_TRUE && got_n == 5U && memcmp(got, "a\0\0\0b", 5U) == 0, 2250);
+        CHECK(fn_close(h) == WIN32_TRUE, 2251);
+        size_t real_size = 0U;
+        memset(got, 0xEE, sizeof(got));
+        CHECK(mem_file_read(NULL, wr, got, 1U, &real_size) == WIN32_ERROR_SUCCESS &&
+              real_size == 5U && got[0] == 'a' && got[1] == 0xEEU, 2252);
+
+        /* ---- CreateFileA for writing, and WriteFile to a file ---- */
+        const win32_api_fn_t fn_write = find_api(tbl, count, "WriteFile");
+        CHECK(fn_write != NULL, 2260);
+        const char *const nf = "D:\\N.BIN";
+        const uint32_t rw = WIN32_GENERIC_READ | WIN32_GENERIC_WRITE;
+        const uint32_t all = WIN32_FILE_SHARE_READ | WIN32_FILE_SHARE_WRITE | WIN32_FILE_SHARE_DELETE;
+#define T_OPEN(p, acc, shr, disp) \
+        fn_createfile((uint64_t[]){ (uint64_t)(uintptr_t)(p), (acc), (shr), 0ULL, (disp), 0ULL, 0ULL })
+#define T_WRITE(handle, bytes, len) \
+        fn_write((uint64_t[]){ (handle), (uint64_t)(uintptr_t)(bytes), (len), (uint64_t)(uintptr_t)&n, 0ULL })
+#define T_READ(handle) \
+        fn_readfile((uint64_t[]){ (handle), (uint64_t)(uintptr_t)got, sizeof(got), (uint64_t)(uintptr_t)&n, 0ULL })
+#define T_CLOSE(handle) fn_close((uint64_t[]){ (handle) })
+#define T_FAILS(handle, code) \
+        ((handle) == WIN32_INVALID_HANDLE_VALUE && win32_get_last_error(&rt) == (code))
+        uint32_t n = 0U;
+        for (int i = 0; i < MEM_FILES; ++i) {
+            g_mem_files[i].exists = 0;
+        }
+        g_mem_writes = 0U;
+
+        /* No file_write hook: write access fails first, whatever the disposition. */
+        g_test_hooks.file_write = NULL;
+        for (uint32_t disp = WIN32_CREATE_NEW; disp <= WIN32_TRUNCATE_EXISTING; ++disp) {
+            CHECK(T_FAILS(T_OPEN(nf, WIN32_GENERIC_WRITE, all, disp), WIN32_ERROR_NOT_SUPPORTED) &&
+                  mem_find(nf) < 0, 2261);
+        }
+        CHECK(T_FAILS(T_OPEN(nf, WIN32_FILE_APPEND_DATA, all, WIN32_OPEN_ALWAYS), WIN32_ERROR_NOT_SUPPORTED) &&
+              mem_find(nf) < 0, 2262);
+        g_test_hooks.file_write = mem_file_write;
+
+        /* Truncating needs FILE_WRITE_DATA, and says so before looking. */
+        for (uint32_t disp = WIN32_CREATE_ALWAYS; disp <= WIN32_TRUNCATE_EXISTING; disp += 3U) {
+            CHECK(T_FAILS(T_OPEN(nf, WIN32_GENERIC_READ, all, disp), WIN32_ERROR_ACCESS_DENIED), 2263);
+            CHECK(T_FAILS(T_OPEN(nf, WIN32_FILE_APPEND_DATA, all, disp), WIN32_ERROR_ACCESS_DENIED), 2264);
+        }
+        CHECK(g_mem_writes == 0U, 2265);
+        CHECK(T_FAILS(T_OPEN(nf, rw, all, WIN32_TRUNCATE_EXISTING), WIN32_ERROR_FILE_NOT_FOUND) &&
+              mem_find(nf) < 0 && g_mem_writes == 1U && g_mem_write_flags == WIN32_HOOK_WRITE_TRUNC, 2266);
+        CHECK(T_FAILS(T_OPEN(nf, rw, all, WIN32_OPEN_EXISTING), WIN32_ERROR_FILE_NOT_FOUND) &&
+              mem_find(nf) < 0, 2267);
+
+        /* Creating: last error SUCCESS; read-only access goes to file_create. */
+        g_mem_writes = 0U;
+        uint64_t a = T_OPEN(nf, WIN32_GENERIC_READ, all, WIN32_OPEN_ALWAYS);
+        CHECK(a != WIN32_INVALID_HANDLE_VALUE && win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS &&
+              mem_holds(nf, "", 0U) && g_mem_writes == 0U, 2268);
+        CHECK(T_WRITE(a, "x", 1U) == WIN32_FALSE && n == 0U && g_mem_writes == 0U &&
+              win32_get_last_error(&rt) == WIN32_ERROR_ACCESS_DENIED, 2269);
+        CHECK(T_CLOSE(a) == WIN32_TRUE, 2270);
+        g_mem_files[mem_find(nf)].exists = 0;
+        static const uint32_t creating[] = { WIN32_CREATE_NEW, WIN32_CREATE_ALWAYS, WIN32_OPEN_ALWAYS };
+        for (size_t i = 0U; i < 3U; ++i) {
+            a = T_OPEN(nf, rw, all, creating[i]);
+            CHECK(a != WIN32_INVALID_HANDLE_VALUE && win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS &&
+                  mem_holds(nf, "", 0U), 2271);
+            CHECK(g_mem_write_size == 0U && g_mem_write_offset == 0ULL &&
+                  g_mem_write_flags == (WIN32_HOOK_WRITE_CREATE | WIN32_HOOK_WRITE_EXCL), 2272);
+            CHECK(T_CLOSE(a) == WIN32_TRUE, 2273);
+            if (i < 2U) {
+                g_mem_files[mem_find(nf)].exists = 0;
+            }
+        }
+
+        /* Two handles share the file; each has its own position. */
+        a = T_OPEN(nf, rw, all, WIN32_OPEN_ALWAYS);
+        CHECK(a != WIN32_INVALID_HANDLE_VALUE &&
+              win32_get_last_error(&rt) == WIN32_ERROR_ALREADY_EXISTS, 2274);
+        CHECK(T_WRITE(a, "abc", 3U) == WIN32_TRUE && n == 3U && mem_holds(nf, "abc", 3U) &&
+              g_mem_write_flags == 0U && g_mem_write_offset == 0ULL &&
+              win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 2275);
+        uint64_t b = T_OPEN("d:/n.bin", WIN32_GENERIC_READ, all, WIN32_OPEN_EXISTING);
+        CHECK(T_READ(b) == WIN32_TRUE && n == 3U && memcmp(got, "abc", 3U) == 0, 2276);
+        CHECK(T_WRITE(a, "de", 2U) == WIN32_TRUE && n == 2U && g_mem_write_offset == 3ULL, 2277);
+        CHECK(T_READ(b) == WIN32_TRUE && n == 2U && memcmp(got, "de", 2U) == 0, 2278);
+        CHECK(T_READ(a) == WIN32_TRUE && n == 0U, 2279);
+        CHECK(T_FAILS(T_OPEN(nf, rw, all, WIN32_CREATE_NEW), WIN32_ERROR_FILE_EXISTS) &&
+              mem_holds(nf, "abcde", 5U), 2280);
+
+        /* Truncating reads nothing, empties the shared file, moves no position. */
+        g_mem_reads = 0U;
+        uint64_t c = T_OPEN(nf, WIN32_GENERIC_WRITE, all, WIN32_TRUNCATE_EXISTING);
+        CHECK(c != WIN32_INVALID_HANDLE_VALUE && win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS &&
+              mem_holds(nf, "", 0U) && g_mem_reads == 0U && g_mem_write_offset == 0ULL &&
+              g_mem_write_size == 0U && g_mem_write_flags == WIN32_HOOK_WRITE_TRUNC, 2281);
+        CHECK(T_READ(c) == WIN32_FALSE && win32_get_last_error(&rt) == WIN32_ERROR_ACCESS_DENIED, 2282);
+        CHECK(T_READ(b) == WIN32_TRUE && n == 0U, 2283);
+        CHECK(T_WRITE(a, "Z", 1U) == WIN32_TRUE && n == 1U && mem_holds(nf, "\0\0\0\0\0Z", 6U), 2284);
+        CHECK(T_READ(b) == WIN32_TRUE && n == 1U && got[0] == 'Z', 2285);
+        CHECK(T_CLOSE(b) == WIN32_TRUE, 2286);
+        b = T_OPEN(nf, WIN32_GENERIC_READ, all, WIN32_OPEN_EXISTING);
+        CHECK(T_READ(b) == WIN32_TRUE && n == 6U && memcmp(got, "\0\0\0\0\0Z", 6U) == 0 &&
+              g_mem_reads == 0U, 2287);
+        CHECK(T_CLOSE(b) == WIN32_TRUE && T_CLOSE(c) == WIN32_TRUE && T_CLOSE(a) == WIN32_TRUE, 2288);
+        a = T_OPEN(nf, rw, all, WIN32_CREATE_ALWAYS);
+        CHECK(a != WIN32_INVALID_HANDLE_VALUE && mem_holds(nf, "", 0U) && g_mem_reads == 0U &&
+              win32_get_last_error(&rt) == WIN32_ERROR_ALREADY_EXISTS, 2289);
+
+        /* FILE_APPEND_DATA alone always writes at the end. */
+        b = T_OPEN(nf, WIN32_FILE_APPEND_DATA, all, WIN32_OPEN_EXISTING);
+        CHECK(T_WRITE(b, "12", 2U) == WIN32_TRUE && n == 2U &&
+              g_mem_write_flags == WIN32_HOOK_WRITE_APPEND, 2290);
+        CHECK(T_WRITE(a, "abc", 3U) == WIN32_TRUE && g_mem_write_flags == 0U && mem_holds(nf, "abc", 3U), 2291);
+        CHECK(T_WRITE(b, "34", 2U) == WIN32_TRUE && mem_holds(nf, "abc34", 5U), 2292);
+        CHECK(T_CLOSE(b) == WIN32_TRUE, 2293);
+
+        /* A short write succeeds with its count; a partial error reports both. */
+        g_mem_write_max = 2U;
+        CHECK(T_WRITE(a, "WXYZ", 4U) == WIN32_TRUE && n == 2U && mem_holds(nf, "abcWX", 5U) &&
+              win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 2294);
+        g_mem_write_error = WIN32_ERROR_NOT_READY;
+        CHECK(T_WRITE(a, "QRST", 4U) == WIN32_FALSE && n == 2U && g_mem_write_offset == 5ULL &&
+              mem_holds(nf, "abcWXQR", 7U) && win32_get_last_error(&rt) == WIN32_ERROR_NOT_READY, 2295);
+        g_mem_write_max = 0U;
+        CHECK(T_WRITE(a, "no", 2U) == WIN32_FALSE && n == 0U && mem_holds(nf, "abcWXQR", 7U), 2296);
+        b = T_OPEN(nf, WIN32_GENERIC_READ, all, WIN32_OPEN_EXISTING);
+        CHECK(T_READ(b) == WIN32_TRUE && n == 7U && memcmp(got, "abcWXQR", 7U) == 0, 2297);
+        CHECK(T_CLOSE(b) == WIN32_TRUE, 2298);
+
+        /* A failed disposition: the hook's error, no handle, the file as it was. */
+        g_mem_write_error = WIN32_ERROR_PATH_NOT_FOUND;
+        CHECK(T_FAILS(T_OPEN(nf, rw, all, WIN32_CREATE_ALWAYS), WIN32_ERROR_PATH_NOT_FOUND) &&
+              mem_holds(nf, "abcWXQR", 7U), 2299);
+        CHECK(T_FAILS(T_OPEN("D:\\O.BIN", rw, all, WIN32_CREATE_NEW), WIN32_ERROR_PATH_NOT_FOUND) &&
+              mem_find("D:\\O.BIN") < 0, 2300);
+        CHECK(T_FAILS(T_OPEN("D:\\O.BIN", rw, all, WIN32_TRUNCATE_EXISTING), WIN32_ERROR_PATH_NOT_FOUND), 2301);
+        g_mem_write_error = WIN32_ERROR_SUCCESS;
+        g_mem_write_max = SIZE_MAX;
+        CHECK(T_WRITE(a, "!", 1U) == WIN32_TRUE && mem_holds(nf, "abcWXQR!", 8U), 2302);
+        CHECK(T_FAILS(fn_createfile((uint64_t[]){ (uint64_t)(uintptr_t)nf, rw, all, 0ULL,
+                          WIN32_CREATE_ALWAYS, 0x1ULL, 0ULL }), WIN32_ERROR_NOT_SUPPORTED) &&
+              mem_holds(nf, "abcWXQR!", 8U), 2303);
+        CHECK(T_CLOSE(a) == WIN32_TRUE, 2304);
+
+        /* Write sharing, checked both ways and before the hook. */
+        g_mem_writes = 0U;
+        a = T_OPEN(nf, WIN32_GENERIC_READ, WIN32_FILE_SHARE_READ, WIN32_OPEN_EXISTING);
+        CHECK(T_FAILS(T_OPEN(nf, WIN32_GENERIC_WRITE, all, WIN32_TRUNCATE_EXISTING),
+                      WIN32_ERROR_SHARING_VIOLATION), 2305);
+        CHECK(T_CLOSE(a) == WIN32_TRUE, 2306);
+        a = T_OPEN(nf, WIN32_FILE_APPEND_DATA, all, WIN32_OPEN_EXISTING);
+        CHECK(T_FAILS(T_OPEN(nf, WIN32_GENERIC_READ, WIN32_FILE_SHARE_READ, WIN32_OPEN_EXISTING),
+                      WIN32_ERROR_SHARING_VIOLATION), 2307);
+        CHECK(T_CLOSE(a) == WIN32_TRUE && g_mem_writes == 0U && mem_holds(nf, "abcWXQR!", 8U), 2308);
+
+        /* No memory means no hook call. */
+        a = T_OPEN(nf, rw, all, WIN32_OPEN_EXISTING);
+        const size_t pool_at = rt.pool->offset;
+        rt.pool->offset = rt.pool->capacity;
+        static uint8_t big[MEM_FILE_BYTES + 8U];
+        memset(big, 'k', sizeof(big));
+        CHECK(T_WRITE(a, big, 100U) == WIN32_FALSE && n == 0U && g_mem_writes == 0U &&
+              win32_get_last_error(&rt) == WIN32_ERROR_NOT_ENOUGH_MEMORY, 2309);
+        CHECK(T_FAILS(T_OPEN("D:\\O.BIN", rw, all, WIN32_OPEN_ALWAYS), WIN32_ERROR_NOT_ENOUGH_MEMORY) &&
+              g_mem_writes == 0U && mem_find("D:\\O.BIN") < 0, 2310);
+        rt.pool->offset = pool_at;
+
+        /* Growing the shared buffer keeps what was in it. */
+        b = T_OPEN(nf, WIN32_FILE_APPEND_DATA, all, WIN32_OPEN_EXISTING);
+        c = T_OPEN(nf, WIN32_GENERIC_READ, all, WIN32_OPEN_EXISTING);
+        CHECK(T_WRITE(b, big, 100U) == WIN32_TRUE && n == 100U, 2318);
+        CHECK(T_READ(c) == WIN32_TRUE && n == 8U && memcmp(got, "abcWXQR!", 8U) == 0, 2319);
+        CHECK(T_CLOSE(b) == WIN32_TRUE && T_CLOSE(c) == WIN32_TRUE, 2320);
+
+        /* The 64 KiB cap: clamped, then refused; zero bytes always succeed. */
+        CHECK(T_WRITE(a, big, MEM_FILE_BYTES - 2U) == WIN32_TRUE && n == MEM_FILE_BYTES - 2U, 2311);
+        CHECK(T_WRITE(a, "1234", 4U) == WIN32_TRUE && n == 2U && g_mem_write_size == 2U &&
+              g_mem_files[mem_find(nf)].size == MEM_FILE_BYTES &&
+              win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 2312);
+        g_mem_writes = 0U;
+        CHECK(T_WRITE(a, "5", 1U) == WIN32_FALSE && n == 0U &&
+              win32_get_last_error(&rt) == WIN32_ERROR_NOT_ENOUGH_MEMORY, 2313);
+        CHECK(T_WRITE(a, "", 0U) == WIN32_TRUE && n == 0U && g_mem_writes == 0U, 2314);
+        CHECK(memcmp(g_mem_files[mem_find(nf)].data, big, MEM_FILE_BYTES - 2U) == 0 &&
+              memcmp(g_mem_files[mem_find(nf)].data + MEM_FILE_BYTES - 2U, "12", 2U) == 0, 2315);
+        CHECK(T_CLOSE(a) == WIN32_TRUE, 2316);
+        CHECK(mem_file_create(NULL, path) == WIN32_ERROR_SUCCESS, 2317);
+#undef T_OPEN
+#undef T_WRITE
+#undef T_READ
+#undef T_CLOSE
+#undef T_FAILS
 
         /* Only the delete hook missing. */
         g_test_hooks.file_delete = NULL;

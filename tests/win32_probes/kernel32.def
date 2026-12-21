@@ -9,4 +9,5 @@ EXPORTS
     GetModuleHandleA
     GetStdHandle
     GetTickCount
+    ReadFile
     WriteFile

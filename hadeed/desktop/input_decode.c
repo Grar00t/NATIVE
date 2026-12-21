@@ -222,6 +222,11 @@ void input_queue_hid_mouse(struct input_queue *queue,
                report[0] & 7U);
 }
 
+void input_queue_mouse(struct input_queue *queue, int dx, int dy, unsigned buttons)
+{
+    mouse_push(queue, dx, dy, (unsigned char)(buttons & 7U));
+}
+
 static int report_has(const unsigned char *keys, unsigned count, unsigned usage)
 {
     for (unsigned i = 0; i < count; ++i)
@@ -317,6 +322,18 @@ char input_key_char(const struct input_key_event *event)
     return 0;
 }
 
+int input_key_tap(int *alone, const struct input_key_event *event)
+{
+    const int gui = event->usage == INPUT_USAGE_LEFT_GUI || event->usage == INPUT_USAGE_RIGHT_GUI;
+    if (event->down) {
+        if (!event->repeat) *alone = gui;
+        return 0;
+    }
+    const int tapped = gui && *alone;
+    *alone = 0;
+    return tapped;
+}
+
 static unsigned arrow_command(unsigned usage, unsigned locks)
 {
     switch (usage) {
@@ -343,6 +360,9 @@ unsigned input_key_command(const struct input_key_event *event)
         if (event->repeat) return DESKTOP_KEY_NONE;
         if (event->usage == INPUT_USAGE_UP) return DESKTOP_KEY_MAXIMIZE;
         if (event->usage == INPUT_USAGE_DOWN) return DESKTOP_KEY_MINIMIZE;
+        if (event->usage == INPUT_USAGE_D) return DESKTOP_KEY_SHOW_DESKTOP;
+        if (event->usage == INPUT_USAGE_E) return DESKTOP_KEY_FILES;
+        if (event->usage == INPUT_USAGE_SPACE) return DESKTOP_KEY_INPUT_LANGUAGE;
         return DESKTOP_KEY_NONE;
     }
     const unsigned arrow = arrow_command(event->usage, event->locks);
@@ -351,7 +371,13 @@ unsigned input_key_command(const struct input_key_event *event)
     if (event->repeat) return DESKTOP_KEY_NONE;
     const unsigned ctrl = event->modifiers & INPUT_MOD_CTRL;
     const unsigned alt = event->modifiers & INPUT_MOD_ALT;
+    if (ctrl && !alt) {
+        if (event->usage == INPUT_USAGE_C) return DESKTOP_KEY_LINE_CANCEL;
+        if (event->usage == INPUT_USAGE_U) return DESKTOP_KEY_LINE_ERASE;
+        if (event->usage == INPUT_USAGE_L) return DESKTOP_KEY_CLEAR;
+    }
     switch (event->usage) {
+    case INPUT_USAGE_F4: return alt && !ctrl ? DESKTOP_KEY_CLOSE : DESKTOP_KEY_NONE;
     case INPUT_USAGE_TAB: return alt && !ctrl ? DESKTOP_KEY_ALT_TAB : DESKTOP_KEY_NONE;
     case INPUT_USAGE_T: return alt && ctrl ? DESKTOP_KEY_CTRL_ALT_T : DESKTOP_KEY_NONE;
     case INPUT_USAGE_M: return DESKTOP_KEY_MEMORY;

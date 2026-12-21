@@ -85,6 +85,9 @@ void input_queue_ps2_resync(struct input_queue *queue, int mouse);
 void input_queue_hid_keyboard(struct input_queue *queue,
                               struct input_hid_keyboard *device,
                               const unsigned char *report, unsigned len);
+/* Pointer movement and buttons (bit 0 left, 1 right, 2 middle) already read
+ * from a report. */
+void input_queue_mouse(struct input_queue *queue, int dx, int dy, unsigned buttons);
 /* A USB boot mouse report: buttons, dx, dy (signed bytes). */
 void input_queue_hid_mouse(struct input_queue *queue,
                            const unsigned char *report, unsigned len);
@@ -100,5 +103,8 @@ char input_key_char(const struct input_key_event *event);
  * keypad arrows with Num Lock off) repeat; the other commands fire once per
  * physical press. While GUI is held only GUI+Up and GUI+Down mean anything. */
 unsigned input_key_command(const struct input_key_event *event);
+/* 1 when the event releases a GUI key that was pressed with no other key in
+ * between. *alone starts at 0 and is kept by the caller. */
+int input_key_tap(int *alone, const struct input_key_event *event);
 
 #endif

@@ -154,14 +154,17 @@ class Desktop {
          * frame and the bottom of the old one. Accept a frame only when a second
          * dump, taken after longer than a full blit, is byte-identical. */
         auto end=Clock::now()+8s;
+        int wrong=0,moving=0;
         while(Clock::now()<end) {
             auto f=shot(name);
-            if(!pred(f)) {pause(60ms);continue;}
+            if(!pred(f)) {++wrong;pause(60ms);continue;}
             pause(200ms);
             auto again=shot(name);
             if(again.data==f.data) return again;
+            ++moving;
         }
-        throw std::runtime_error("framebuffer assertion timed out: "+name);
+        throw std::runtime_error("framebuffer assertion timed out: "+name+" ("+std::to_string(wrong)
+            +" frames did not match, "+std::to_string(moving)+" were still changing)");
     }
     void events(const std::string &s) {healthy();command("input-send-event","{\"events\":["+s+"]}");}
     void key(const std::string &q) {
@@ -216,12 +219,15 @@ class Desktop {
     struct Box {int x,y,w,h;};
     Box placed(Box ltr) const {return rtl?Box{1024-(ltr.x+ltr.w),ltr.y,ltr.w,ltr.h}:ltr;}
     static constexpr Box start_button{4,734,104,30},memory_tab{112,734,144,30},terminal_tab{260,734,144,30},document_tab{408,734,144,30},
-        language_toggle{784,734,44,30},theme_toggle{832,734,88,30},clock_box{924,734,96,30},launcher{0,490,220,240};
+        language_toggle{784,734,44,30},theme_toggle{832,734,88,30},clock_box{924,734,96,30},launcher{0,426,220,304},clock_panel{713,368,307,358};
     static constexpr Box document{232,120,560,424},settings{222,72,580,420},
         settings_theme{682,120,104,28},files_tab{556,734,108,30},
         files_first_row{141,108,558,26},files_up{256,74,48,28};
     static Box icon(int action) {return {16+action%3*60,16+action/3*60,48,48};}
-    static Box launcher_row(int row) {return {8,498+row*32,204,32};}
+    static Box launcher_row(int row) {return {8,434+row*32,204,32};}
+    static Box window_button(Box window,int button,bool right_to_left) {
+        return {window.x+(right_to_left?3+button*25:window.w-25-button*25),window.y+3,22,22};
+    }
     static Box close_of(Box window,bool right_to_left) {
         return {window.x+(right_to_left?3:window.w-25),window.y+3,22,22};
     }
@@ -269,7 +275,7 @@ class Desktop {
     void drag(int from_x,int from_y,int to_x,int to_y) {
         move(from_x,from_y);button(true);move(to_x,to_y);button(false);
     }
-    void park() {move(940,420);}
+    void park() {move(940,400);}
     void type(const std::string &text,const std::string &m) {
         for(char c:text)key(c==' '?std::string("spc"):c=='.'?std::string("dot"):std::string(1,c));
         change([this]{key("ret");},m);
@@ -282,8 +288,8 @@ class Desktop {
     void golden(const Frame &f,const std::string &name) {
         struct G {const char *name,*expected;};
         static const G recorded[]={
-            {"ar-light-desktop","e048aa22cb23995c"},{"ar-light-memory","6d9ce426d58a0efd"},
-            {"en-light-memory","f5cf427fa4b083e5"},{"en-dark-launcher","0a8846136c7977f5"},{"ar-light-document","c41312886112e0a8"}};
+            {"ar-light-desktop","e389b29e6bae287c"},{"ar-light-memory","ac4baeb841723f09"},
+            {"en-light-memory","14640caf4ba22589"},{"en-dark-launcher","e50b379404c186cf"},{"ar-light-document","d970eb1fdb11e488"}};
         Bytes bytes=f.data;const Box clock=placed(clock_box);
         for(int y=clock.y;y<clock.y+clock.h;++y)
             std::fill_n(bytes.begin()+3*(y*1024+clock.x),3*clock.w,0);
@@ -543,7 +549,7 @@ public:
         change([this]{key("esc");},"DESKTOP_WINDOW_CLOSE");
         tap_ltr(theme_toggle,"DESKTOP_THEME dark");
         tap_ltr(start_button,"DESKTOP_LAUNCHER_OPEN");park();
-        golden(settle("golden",[&](const Frame &f){return solid(f,{2,492,4,4},now().surface);}),"en-dark-launcher");
+        golden(settle("golden",[&](const Frame &f){return solid(f,{2,428,4,4},now().surface);}),"en-dark-launcher");
         tap_ltr(start_button,"DESKTOP_LAUNCHER_CLOSE");
         tap_ltr(terminal_tab,"DESKTOP_TERMINAL_OPEN");
         type("win32 test.exe","DESKTOP_WIN32_EXIT 42");
@@ -576,11 +582,57 @@ public:
         change([&]{gui("up");},"DESKTOP_WINDOW_MAXIMIZE 1");
         move(512,12);change([this]{click();click();},"DESKTOP_WINDOW_RESTORE 1");
         pass("WINDOW_MAXIMIZE_MINIMIZE_RESTORE");
-        change([this]{key("esc");},"DESKTOP_TERMINAL_CLOSE");
+        /* The same through the titlebar buttons. */
+        const Box term=placed({0,362,664,368}),full{0,0,1024,730};
+        tap(window_button(term,1,rtl),"DESKTOP_WINDOW_MAXIMIZE 1");
+        settle("button-maximized",[&](const Frame &f){return window_at(f,full,true);});
+        tap(window_button(full,1,rtl),"DESKTOP_WINDOW_RESTORE 1");
+        settle("button-restored",[&](const Frame &f){return window_at(f,term,true);});
+        tap(window_button(term,2,rtl),"DESKTOP_WINDOW_MINIMIZE 1");
+        tap_ltr(terminal_tab,"DESKTOP_WINDOW_RESTORE 1");
+        pass("WINDOW_BUTTONS");
+        change([&]{gui("d");},"DESKTOP_SHOW_DESKTOP");
+        settle("desktop-shown",[&](const Frame &f){return !indicator(f,terminal_tab);});
+        change([&]{gui("d");},"DESKTOP_SHOW_DESKTOP");
+        settle("desktop-back",[&](const Frame &f){return window_at(f,term,true);});
+        change([&]{key("a");},"");
+        change([&]{key_down("ctrl");key("u");key_up("ctrl");},"DESKTOP_TERMINAL_LINE_EMPTY");
+        change([&]{key_down("ctrl");key("l");key_up("ctrl");},"DESKTOP_TERMINAL_CLEAR");
+        change([&]{key_down("alt");key("f4");key_up("alt");},"DESKTOP_TERMINAL_CLOSE");
+        change([&]{key("meta_l");},"DESKTOP_LAUNCHER_OPEN");
+        change([&]{key("esc");},"DESKTOP_LAUNCHER_CLOSE");
+        pass("SHORTCUTS");
+        /* 15 December 2026, the date QEMU is started with, is a Tuesday in
+         * the third week of its month. */
+        const Box today{805,474,41,24};
+        auto in_panel=[&](Box ltr){Box b=ltr;if(rtl)b.x=1024-b.x-b.w;return b;};
+        tap_ltr(clock_box,"DESKTOP_PANEL_OPEN");park();
+        settle("panel-"+std::string(rtl?"ar":"en")+(dark?"-dark":"-light"),[&](const Frame &f){
+            const Box t=in_panel(today);
+            return solid(f,{t.x+1,t.y+1,3,3},now().accent)&&solid(f,{placed(clock_panel).x,clock_panel.y,clock_panel.w,1},now().border);});
+        tap(in_panel({986,373,24,24}),"DESKTOP_PANEL_MONTH next");park();
+        settle("panel-next-month",[&](const Frame &f){const Box t=in_panel(today);return solid(f,{t.x+1,t.y+1,3,3},now().surface);});
+        tap(in_panel({956,373,24,24}),"DESKTOP_PANEL_MONTH previous");
+        change([&]{key("esc");},"DESKTOP_PANEL_CLOSE");
+        pass("CLOCK_PANEL");
         std::string report;for(const auto &line:golden_failures)report+="\n  "+line;
         need(golden_failures.empty(),"golden frames differ:"+report);
         pass("GOLDEN_FRAMES");
-        healthy();pass("HADEED_DESKTOP_CHECK");
+        healthy();
+        /* Power off from the launcher: the emulator has to end by itself. */
+        tap_ltr(start_button,"DESKTOP_LAUNCHER_OPEN");
+        const Box off=placed(launcher_row(8));
+        move(off.x+off.w/2,off.y+off.h/2);
+        events("{\"type\":\"btn\",\"data\":{\"down\":true,\"button\":\"left\"}}");
+        int status=0;pid_t got=0;const auto end=Clock::now()+8s;
+        while((got=waitpid(child,&status,WNOHANG))==0&&Clock::now()<end)std::this_thread::sleep_for(20ms);
+        need(got==child&&WIFEXITED(status)&&WEXITSTATUS(status)==0,"power off did not end the emulator");
+        child=-1;
+        std::ifstream last(debug_path);
+        const std::string log((std::istreambuf_iterator<char>(last)),{});
+        need(log.find("\nPOWER_OFF\n")!=std::string::npos,"no POWER_OFF in the log");
+        pass("POWER_OFF");
+        pass("HADEED_DESKTOP_CHECK");
     }
 };
 int main(int argc,char **argv) {

@@ -81,11 +81,35 @@
 #define CLOSE_BASELINE 17
 #define TEXT_INSET 12
 
-#define LAUNCHER_ROWS 7
+#define LAUNCHER_ROWS 9
 #define LAUNCHER_ROW_H 32
 #define LAUNCHER_PAD 8
 #define LAUNCHER_W 220
 #define LAUNCHER_H (2 * LAUNCHER_PAD + LAUNCHER_ROWS * LAUNCHER_ROW_H)
+
+/* The panel over the clock: a month, the network, sound and USB rows, then
+ * restart and power off. */
+#define PANEL_PAD 10
+#define PANEL_CELL_W 41
+#define PANEL_CELL_H 24
+#define PANEL_WEEK_DAYS 7
+#define PANEL_WEEKS 6
+#define PANEL_HEAD_H 34
+#define PANEL_ROWS 3
+#define PANEL_ROW_H 34
+#define PANEL_POWER_H 32
+#define PANEL_BUTTON 24
+#define PANEL_LABEL_W 80
+#define PANEL_GAP 6
+#define PANEL_W (2 * PANEL_PAD + PANEL_WEEK_DAYS * PANEL_CELL_W)
+#define PANEL_ROWS_Y (PANEL_HEAD_H + (PANEL_WEEKS + 1) * PANEL_CELL_H + PANEL_GAP)
+#define PANEL_POWER_Y (PANEL_ROWS_Y + PANEL_ROWS * PANEL_ROW_H + PANEL_GAP)
+#define PANEL_H (PANEL_POWER_Y + PANEL_POWER_H + PANEL_PAD)
+
+/* A short message in the top corner on the trailing side. */
+#define NOTICE_W 400
+#define NOTICE_H 40
+#define NOTICE_INSET 12
 
 /* Taskbar slots. The first four sit at a fixed offset from the leading edge,
  * the tray (language, theme, clock) at a fixed offset from the trailing edge,
@@ -136,6 +160,66 @@ static inline struct box layout_launcher_row(int row, int fb_w, int fb_h, int rt
                         menu.w - 2 * LAUNCHER_PAD, LAUNCHER_ROW_H};
 }
 
+/* b, laid out inside panel from its left edge, or its mirror image there. */
+static inline struct box box_inside(struct box panel, struct box b, int rtl)
+{
+    b = box_mirror_rtl(b, panel.w, rtl);
+    return (struct box){panel.x + b.x, panel.y + b.y, b.w, b.h};
+}
+
+/* The panel stands on the taskbar at the trailing edge, over the clock. */
+static inline struct box layout_panel(int fb_w, int fb_h, int rtl)
+{
+    return box_mirror_rtl((struct box){fb_w - TASK_ITEM_INSET - PANEL_W,
+                                       fb_h - TASKBAR_H - TASK_ITEM_INSET - PANEL_H,
+                                       PANEL_W, PANEL_H}, fb_w, rtl);
+}
+
+/* The month before (0) or after (1). */
+static inline struct box panel_month_box(struct box panel, int after, int rtl)
+{
+    const int from_edge = PANEL_PAD + (after ? 0 : PANEL_BUTTON + PANEL_GAP) + PANEL_BUTTON;
+    return box_inside(panel, (struct box){PANEL_W - from_edge, (PANEL_HEAD_H - PANEL_BUTTON) / 2,
+                                          PANEL_BUTTON, PANEL_BUTTON}, rtl);
+}
+
+/* Row 0 holds the names of the days, rows 1 to PANEL_WEEKS the dates. */
+static inline struct box panel_day_box(struct box panel, int day, int row, int rtl)
+{
+    return box_inside(panel, (struct box){PANEL_PAD + day * PANEL_CELL_W,
+                                          PANEL_HEAD_H + row * PANEL_CELL_H,
+                                          PANEL_CELL_W, PANEL_CELL_H}, rtl);
+}
+
+static inline struct box panel_row_box(struct box panel, int row)
+{
+    return (struct box){panel.x + 1, panel.y + PANEL_ROWS_Y + row * PANEL_ROW_H, panel.w - 2,
+                        PANEL_ROW_H};
+}
+
+/* Quieter (0), louder (1) and mute (2) at the trailing end of the sound row. */
+static inline struct box panel_sound_box(struct box panel, int button, int rtl)
+{
+    static const struct { int at, w; } buttons[3] = {{88 + 2 * PANEL_GAP + 24, 24}, {88 + PANEL_GAP, 24}, {0, 88}};
+    const int y = PANEL_ROWS_Y + PANEL_ROW_H + (PANEL_ROW_H - PANEL_BUTTON) / 2;
+    return box_inside(panel, (struct box){PANEL_W - PANEL_PAD - buttons[button].at - buttons[button].w,
+                                          y, buttons[button].w, PANEL_BUTTON}, rtl);
+}
+
+/* Restart (0) and power off (1), side by side. */
+static inline struct box panel_power_box(struct box panel, int off, int rtl)
+{
+    const int w = (PANEL_W - 2 * PANEL_PAD - PANEL_GAP) / 2;
+    return box_inside(panel, (struct box){PANEL_PAD + off * (w + PANEL_GAP), PANEL_POWER_Y, w,
+                                          PANEL_POWER_H}, rtl);
+}
+
+static inline struct box layout_notice(int fb_w, int rtl)
+{
+    return box_mirror_rtl((struct box){fb_w - NOTICE_INSET - NOTICE_W, NOTICE_INSET, NOTICE_W,
+                                       NOTICE_H}, fb_w, rtl);
+}
+
 /* The build stamp in the trailing corner just above the taskbar. */
 static inline struct box layout_build_stamp(int fb_w, int fb_h, int rtl)
 {
@@ -163,11 +247,19 @@ static inline struct box task_box(int slot, int rtl)
     return layout_task_box(slot, SCREEN_W, SCREEN_H, rtl);
 }
 
-/* The close button sits at the trailing end of a window's titlebar. */
+/* Titlebar buttons from the trailing end: close, maximize, minimize. */
+enum window_button { WINDOW_CLOSE, WINDOW_MAXIMIZE, WINDOW_MINIMIZE, WINDOW_BUTTONS };
+
+static inline struct box window_button_box(struct box window, int button, int rtl)
+{
+    const int from_edge = CLOSE_INSET + button * (CLOSE_SIZE + CLOSE_INSET);
+    const int dx = rtl ? from_edge : window.w - from_edge - CLOSE_SIZE;
+    return (struct box){window.x + dx, window.y + CLOSE_INSET, CLOSE_SIZE, CLOSE_SIZE};
+}
+
 static inline struct box window_close_box(struct box window, int rtl)
 {
-    const int dx = rtl ? CLOSE_INSET : window.w - CLOSE_INSET - CLOSE_SIZE;
-    return (struct box){window.x + dx, window.y + CLOSE_INSET, CLOSE_SIZE, CLOSE_SIZE};
+    return window_button_box(window, WINDOW_CLOSE, rtl);
 }
 
 /* The keyboard layout button at the leading end of the document's footer. */

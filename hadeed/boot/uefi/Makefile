@@ -2,8 +2,10 @@
 #
 # BOOTX64.EFI: the desktop kernel with a UEFI loader. Run from hadeed/:
 #   make -f boot/uefi/Makefile          build build/uefi/BOOTX64.EFI
+#   make -f boot/uefi/Makefile iso        build build/uefi/native.iso, for a disc or a USB stick
+#   make -f boot/uefi/Makefile uefi-iso-boot  boot that ISO as a disc and as a USB stick
 #   make -f boot/uefi/Makefile uefi-boot  boot it under OVMF from a GPT disk
-#   make -f boot/uefi/Makefile uefi-test  boot the two failure-path test builds
+#   make -f boot/uefi/Makefile uefi-test  boot the test builds and uefi-test-d-write
 #
 # uefi-boot builds a GPT disk with a FAT32 EFI System partition holding
 # EFI/BOOT/BOOTX64.EFI and a FAT32 data partition holding HELLO.TXT, boots it
@@ -35,7 +37,7 @@ PART_SECTORS := 131072
 DATA_FIRST   := 133120
 DISK_SECTORS := 266240
 
-.PHONY: all uefi-boot uefi-test uefi-test-stale-key uefi-test-small-map uefi-test-diag uefi-test-bad-kernel uefi-test-mode-1280 FORCE
+.PHONY: all iso uefi-iso-boot uefi-boot uefi-test uefi-test-stale-key uefi-test-small-map uefi-test-diag uefi-test-bad-kernel uefi-test-mode-1280 uefi-test-d-write uefi-test-power FORCE
 all: $(EFI)
 
 $(KERNEL): FORCE
@@ -48,17 +50,21 @@ $(BUILD)/kernel_hash.h: $(KERNEL) boot/uefi/kernel_hash.py
 	python3 boot/uefi/kernel_hash.py $(KERNEL) > $@.tmp
 	if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv $@.tmp $@; fi
 
-$(BUILD)/loader.obj: boot/uefi/loader.c boot/uefi/uefi.h kernel/boot_info.h $(BUILD)/kernel_hash.h
+$(BUILD)/loader.obj: boot/uefi/loader.c boot/uefi/uefi.h kernel/boot_info.h kernel/acpi_power.h $(BUILD)/kernel_hash.h
 	mkdir -p $(BUILD)
 	$(CLANG) $(EFI_CFLAGS) -c boot/uefi/loader.c -o $@
+
+$(BUILD)/acpi_power.obj: kernel/acpi_power.c kernel/acpi_power.h
+	mkdir -p $(BUILD)
+	$(CLANG) $(EFI_CFLAGS) -c kernel/acpi_power.c -o $@
 
 $(BUILD)/handoff.obj: boot/uefi/handoff.S $(KERNEL)
 	mkdir -p $(BUILD)
 	$(CLANG) -target x86_64-unknown-windows -DKERNEL_BIN='"$(KERNEL)"' -c boot/uefi/handoff.S -o $@
 
-$(EFI): $(BUILD)/loader.obj $(BUILD)/handoff.obj
+$(EFI): $(BUILD)/loader.obj $(BUILD)/acpi_power.obj $(BUILD)/handoff.obj
 	$(LLD_LINK) /nologo /subsystem:efi_application /entry:efi_main /nodefaultlib \
-	    /out:$@ $(BUILD)/loader.obj $(BUILD)/handoff.obj
+	    /out:$@ $(BUILD)/loader.obj $(BUILD)/acpi_power.obj $(BUILD)/handoff.obj
 
 # $(call esp_disk,efi,disk,esp,hello): a GPT disk whose FAT32 EFI System
 # partition holds the EFI file as EFI/BOOT/BOOTX64.EFI and whose second, a
@@ -106,6 +112,53 @@ uefi-boot: $(DISK)
 	    grep -aq 'HADEED_DESKTOP_READY' $$log || { echo "uefi-boot: failed; log $$log" >&2; exit 1; }; \
 	echo "uefi-boot: passed"
 
+# A UEFI-only ISO: BOOTX64.EFI in a FAT EFI System partition that El Torito
+# (a disc) and the GPT (a stick the ISO is written to) both point at.
+ISO := $(BUILD)/native.iso
+iso: $(ISO)
+$(ISO): $(EFI) boot/uefi/Makefile
+	rm -rf $(BUILD)/iso $(BUILD)/iso-esp.img $@
+	mkdir -p $(BUILD)/iso/EFI/BOOT
+	cp $(EFI) $(BUILD)/iso/EFI/BOOT/BOOTX64.EFI
+	$(MKFS_FAT) -F 12 -n NATIVE -C $(BUILD)/iso-esp.img 2880 >/dev/null
+	mmd -i $(BUILD)/iso-esp.img ::/EFI ::/EFI/BOOT
+	mcopy -i $(BUILD)/iso-esp.img $(EFI) ::/EFI/BOOT/BOOTX64.EFI
+	xorriso -as mkisofs -quiet -r -V NATIVE -o $@ -partition_offset 16 \
+	    -append_partition 2 0xef $(BUILD)/iso-esp.img -appended_part_as_gpt \
+	    -e --interval:appended_partition_2:all:: -no-emul-boot $(BUILD)/iso
+
+# The loader's ACPI figures: with 3 GiB the tables lie above what the kernel
+# maps. QEMU has to end by itself, with a USB keyboard and mouse attached.
+uefi-test-power: $(DISK)
+	@set -eu; for want in power-off:POWER_OFF restart:POWER_RESTART; do \
+	log=$(abspath $(BUILD))/uefi-power.log; : > $$log; cp $(OVMF_VARS) $(BUILD)/vars-power.fd; \
+	timeout -k 2 $(UEFI_BOOT_TIMEOUT) $(QEMU) -machine q35,accel=tcg -m 3G -nic none -snapshot \
+	    -drive if=pflash,format=raw,readonly=on,file=$(OVMF_CODE) \
+	    -drive if=pflash,format=raw,file=$(BUILD)/vars-power.fd -drive file=$(DISK),format=raw \
+	    -device qemu-xhci -device usb-kbd -device usb-mouse \
+	    -fw_cfg name=opt/hadeed/$${want%%:*}-test,string=1 -display none -serial none -monitor none \
+	    -debugcon file:$$log -global isa-debugcon.iobase=0xe9 -no-reboot || \
+	    { echo "uefi-test-power: $$want: QEMU did not end by itself" >&2; grep -a 'POWER\|XHCI' $$log >&2; exit 1; }; \
+	grep -aq "^$${want##*:}$$" $$log && grep -aq '^XHCI_HID_COUNT 2$$' $$log || \
+	    { echo "uefi-test-power: $$want failed; log $$log" >&2; exit 1; }; \
+	echo "uefi-test-power: $${want%%:*} passed"; done
+
+uefi-iso-boot: $(ISO)
+	@set -eu; for as in disc stick; do \
+	log=$(abspath $(BUILD))/uefi-iso-$$as.log; : > $$log; cp $(OVMF_VARS) $(BUILD)/vars-iso.fd; \
+	case $$as in disc) dev="-device ide-cd,drive=i";; \
+	stick) dev="-device qemu-xhci -device usb-storage,drive=i";; esac; \
+	$(QEMU) -machine q35,accel=tcg -m 3G -nic none \
+	    -drive if=pflash,format=raw,readonly=on,file=$(OVMF_CODE) \
+	    -drive if=pflash,format=raw,file=$(BUILD)/vars-iso.fd \
+	    -drive file=$(ISO),format=raw,if=none,id=i,snapshot=on $$dev -display none -serial none -monitor none \
+	    -debugcon file:$$log -global isa-debugcon.iobase=0xe9 -no-reboot & qpid=$$!; \
+	n=0; while [ $$n -lt $(UEFI_BOOT_TIMEOUT) ] && kill -0 $$qpid 2>/dev/null && \
+	    ! grep -aEq 'HADEED_DESKTOP_READY|^DESKTOP_FAIL|^EXC$$|^HADEED_UEFI_FAIL' $$log; do sleep 1; n=$$((n + 1)); done; \
+	kill $$qpid 2>/dev/null || true; wait $$qpid 2>/dev/null || true; \
+	grep -aq 'HADEED_DESKTOP_READY' $$log || { echo "uefi-iso-boot: $$as failed; log $$log" >&2; exit 1; }; \
+	echo "uefi-iso-boot: $$as passed"; done
+
 # Test builds. Each variant has its own loader object, EFI file, disk, ESP
 # image, OVMF variable store and debugcon log, so the files of all and
 # uefi-boot are never rebuilt or overwritten by them.
@@ -129,13 +182,13 @@ $(BUILD)/loader-diag.obj: VARIANT_DEFS := -DHADEED_TEST_DIAG
 $(BUILD)/loader-stale-key.obj: VARIANT_DEFS := -DHADEED_TEST_STALE_KEY
 $(BUILD)/loader-small-map.obj: VARIANT_DEFS := -DMAP_BYTES=64U
 
-$(BUILD)/loader-%.obj: boot/uefi/loader.c boot/uefi/uefi.h kernel/boot_info.h boot/uefi/Makefile $(BUILD)/kernel_hash.h
+$(BUILD)/loader-%.obj: boot/uefi/loader.c boot/uefi/uefi.h kernel/boot_info.h kernel/acpi_power.h boot/uefi/Makefile $(BUILD)/kernel_hash.h
 	mkdir -p $(BUILD)
 	$(CLANG) $(EFI_CFLAGS) $(VARIANT_DEFS) -c boot/uefi/loader.c -o $@
 
-$(BUILD)/BOOTX64-%.EFI: $(BUILD)/loader-%.obj $(BUILD)/handoff.obj
+$(BUILD)/BOOTX64-%.EFI: $(BUILD)/loader-%.obj $(BUILD)/acpi_power.obj $(BUILD)/handoff.obj
 	$(LLD_LINK) /nologo /subsystem:efi_application /entry:efi_main /nodefaultlib \
-	    /out:$@ $(BUILD)/loader-$*.obj $(BUILD)/handoff.obj
+	    /out:$@ $(BUILD)/loader-$*.obj $(BUILD)/acpi_power.obj $(BUILD)/handoff.obj
 
 $(BUILD)/uefi-disk-%.img: $(BUILD)/BOOTX64-%.EFI boot/uefi/Makefile
 	$(call esp_disk,$<,$@,$(BUILD)/esp-$*.img,$(BUILD)/hello-$*.txt)
@@ -203,13 +256,49 @@ uefi-test-mode-1280: $(BUILD)/uefi-disk-mode-1280.img
 	    { echo "uefi-test-mode-1280: failed; log $$log" >&2; exit 1; }; \
 	echo "uefi-test-mode-1280: passed"
 
+# D: on an NVMe partition named HADEED is written without any QEMU switch;
+# under another name the same disk stays as it was. The 3 GiB of RAM puts the
+# loader's stack above the 1 GiB the kernel's page tables map.
+D_WRITE_IMG := $(BUILD)/uefi-d-write.img
+D_WRITE_VOL := $(D_WRITE_IMG)@@$(shell echo $$(( $(DATA_FIRST) * 512 )))
+uefi-test-d-write: $(DISK)
+	$(MAKE) -C ../tests/win32_probes ../../build/win32_probes/del.exe
+	@set -eu; for name in HADEED DATA; do \
+	log=$(abspath $(BUILD))/uefi-d-write-$$name.log; : > $$log; \
+	cp $(DISK) $(D_WRITE_IMG); cp $(OVMF_VARS) $(BUILD)/vars-d-write.fd; \
+	$(SGDISK) -c 2:$$name $(D_WRITE_IMG) >/dev/null; \
+	mmd -i $(D_WRITE_VOL) ::/SUB; mcopy -i $(D_WRITE_VOL) ../build/win32_probes/del.exe ::/DEL.EXE; \
+	mcopy -i $(D_WRITE_VOL) $(BUILD)/hello.txt ::/VICTIM.TXT; mcopy -i $(D_WRITE_VOL) $(BUILD)/hello.txt ::/GONE.BIN; \
+	before=$$(sha256sum < $(D_WRITE_IMG)); \
+	timeout -k 2 $(UEFI_BOOT_TIMEOUT) $(QEMU) -machine q35,accel=tcg -m 3G -nic none \
+	    -drive if=pflash,format=raw,readonly=on,file=$(OVMF_CODE) \
+	    -drive if=pflash,format=raw,file=$(BUILD)/vars-d-write.fd \
+	    -drive file=$(D_WRITE_IMG),format=raw,if=none,id=n -device nvme,drive=n,serial=n \
+	    -fw_cfg name=opt/hadeed/win32-file-test,string=1 -display none -serial none -monitor none \
+	    -debugcon file:$$log -global isa-debugcon.iobase=0xe9 -no-reboot || \
+	    { echo "uefi-test-d-write: QEMU did not exit by itself; log $$log" >&2; exit 1; }; \
+	grep -aE '^(HADEED_UEFI_FAIL|DISK_|DEL_PROBE|DESKTOP_(FAIL|WIN32_EXIT))' $$log || true; \
+	grep -aqx 'DISK_UEFI nvme0 partition 2' $$log && grep -aq 'HADEED_DESKTOP_READY' $$log || \
+	    { echo "uefi-test-d-write: $$name did not boot; log $$log" >&2; exit 1; }; \
+	if [ $$name = HADEED ]; then \
+	    grep -aqx 'DISK_D_WRITABLE HADEED partition' $$log && grep -aq '^DEL_PROBE=PASS' $$log && \
+	    test "$$(mtype -i $(D_WRITE_VOL) ::/WROTE.TXT)" = "one two" && \
+	    test "$$(mtype -i $(D_WRITE_VOL) ::/SUB/DEEP.TXT | wc -c)" -eq 5000; \
+	else \
+	    ! grep -aq '^DISK_D_WRITABLE' $$log && grep -aq '^DESKTOP_WIN32_EXIT' $$log && \
+	    test "$$before" = "$$(sha256sum < $(D_WRITE_IMG))"; \
+	fi || { echo "uefi-test-d-write: $$name failed; log $$log" >&2; exit 1; }; \
+	echo "uefi-test-d-write: $$name passed"; done; rm -f $(D_WRITE_IMG)
+
 # One after the other, even under make -j: all build the same kernel and
 # each boots a QEMU.
 uefi-test:
+	$(MAKE) -f boot/uefi/Makefile uefi-test-power
 	$(MAKE) -f boot/uefi/Makefile uefi-test-stale-key
 	$(MAKE) -f boot/uefi/Makefile uefi-test-small-map
 	$(MAKE) -f boot/uefi/Makefile uefi-test-diag
 	$(MAKE) -f boot/uefi/Makefile uefi-test-bad-kernel
 	$(MAKE) -f boot/uefi/Makefile uefi-test-mode-1280
+	$(MAKE) -f boot/uefi/Makefile uefi-test-d-write
 
 FORCE:

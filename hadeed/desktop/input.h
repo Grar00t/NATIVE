@@ -17,7 +17,15 @@ enum desktop_key {
     /* GUI+Up maximizes the focused window; GUI+Down restores a maximized one
      * and minimizes a normal one. */
     DESKTOP_KEY_MAXIMIZE,
-    DESKTOP_KEY_MINIMIZE
+    DESKTOP_KEY_MINIMIZE,
+    DESKTOP_KEY_START,         /* GUI pressed and released on its own */
+    DESKTOP_KEY_CLOSE,         /* Alt+F4 */
+    DESKTOP_KEY_SHOW_DESKTOP,  /* GUI+D */
+    DESKTOP_KEY_FILES,         /* GUI+E */
+    DESKTOP_KEY_INPUT_LANGUAGE,/* GUI+Space */
+    DESKTOP_KEY_LINE_CANCEL,   /* Ctrl+C */
+    DESKTOP_KEY_LINE_ERASE,    /* Ctrl+U */
+    DESKTOP_KEY_CLEAR          /* Ctrl+L */
 };
 
 /* Physical keys, numbered as usages of the USB HID Keyboard/Keypad page

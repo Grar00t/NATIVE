@@ -218,6 +218,8 @@ static void decode_ps2(void)
     }
 }
 
+static int gui_alone;
+
 void desktop_input_poll(struct desktop_input *state)
 {
     unsigned long flags;
@@ -255,6 +257,8 @@ void desktop_input_poll(struct desktop_input *state)
         const char c = input_key_char(&event);
         if (c) state->text[state->text_len++] = c;
         const unsigned command = input_key_command(&event);
+        const int tapped = input_key_tap(&gui_alone, &event);
         if (command != DESKTOP_KEY_NONE) state->key = command;
+        else if (tapped) state->key = DESKTOP_KEY_START;
     }
 }

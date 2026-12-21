@@ -34,6 +34,7 @@ static int screen_w = 1024, screen_h = 768;
 #include "ahci.h"
 #include "nvme.h"
 #include "xhci.h"
+#include "power.h"
 #include "pci.h"
 #include "document.h"
 #include "wm.h"
@@ -73,6 +74,7 @@ extern void pit_init_100hz(void);
 
 static Olivec_Canvas canvas;
 static int launcher_open;
+static int panel_open, panel_month; /* months from the current one */
 static volatile u32 *framebuffer;
 static usize framebuffer_stride;
 static u64 usable_pages;
@@ -439,6 +441,7 @@ static int window_open(int id);
 static void open_document(void);
 static void set_theme(int theme);
 static void set_language(int rtl);
+static void request_power(int off);
 static int window_visible(int id);
 static void debug_value(const char *label, u64 value);
 
@@ -766,12 +769,65 @@ static void term_file_command(enum file_command command, const char *arg)
     debug_text("\n");
 }
 
-/* sync: flushes the cache of every volume mounted for writing. */
+/* Flushes the cache of every volume mounted for writing. 1 when all did. */
+static int sync_volumes(void)
+{
+    int good = 1;
+    if (disk_ready && disk.write_sector && fat32_sync(&disk) != FAT32_OK) good = 0;
+    if (disk_c_ready && disk_c.write_sector && fat32_sync(&disk_c) != FAT32_OK) good = 0;
+    return good;
+}
+
+/* One line about a USB port: number, speed, device and what became of it. */
+static void usb_port_line(char *out, usize size, const struct xhci_port_info *p)
+{
+    static const char *const speeds[] = {"?", "full", "low", "high", "super"};
+    static const char *const states[] = {"empty", "keyboard", "mouse", "no driver", "failed at "};
+    static const char *const steps[] = {
+        "", "port reset", "memory", "enable slot", "address", "device descriptor",
+        "configuration", "endpoint", "set configuration"};
+    usize used = append(out, 0, size, "port ");
+    used = append_number(out, used, size, p->port);
+    used = append(out, used, size, " ");
+    used = append(out, used, size, speeds[p->speed < 4U ? p->speed : 4U]);
+    if (p->vendor) {
+        used = append(out, used, size, " ");
+        used = append_hex(out, used, size, p->vendor, 4U);
+        used = append(out, used, size, ":");
+        used = append_hex(out, used, size, p->product, 4U);
+    }
+    used = append(out, used, size, " ");
+    used = append(out, used, size, states[p->state]);
+    if (p->state != XHCI_PORT_FAILED) return;
+    used = append(out, used, size, steps[p->step]);
+    used = append(out, used, size, ", code ");
+    append_number(out, used, size, (u64)(p->code < 0 ? 0 : p->code));
+}
+
+/* What xhci_probe_debug returned at boot. */
+static int usb_probe;
+
+static const char *usb_controller_state(void)
+{
+    if (xhci_present()) return "USB controller running";
+    return usb_probe == -1 ? "no USB (xHCI) controller found" : "the USB controller did not start";
+}
+
+static void term_usb(void)
+{
+    struct xhci_port_info port;
+    char out[96];
+    term_print(usb_controller_state());
+    for (unsigned i = 0; xhci_port_report(i, &port); ++i) {
+        usb_port_line(out, sizeof out, &port);
+        term_print(out);
+    }
+}
+
+/* sync: the terminal command. */
 static void term_sync(void)
 {
-    const char *out = "DESKTOP_SYNC_OK";
-    if (disk_ready && disk.write_sector && fat32_sync(&disk) != FAT32_OK) out = "DESKTOP_SYNC_ERROR";
-    if (disk_c_ready && disk_c.write_sector && fat32_sync(&disk_c) != FAT32_OK) out = "DESKTOP_SYNC_ERROR";
+    const char *out = sync_volumes() ? "DESKTOP_SYNC_OK" : "DESKTOP_SYNC_ERROR";
     term_print(out);
     debug_text(out);
     debug_text("\n");
@@ -1200,7 +1256,9 @@ static void term_run(const char *cmd)
                    "fetch H[:P] [/path]  HTTP GET, plain HTTP only\n"
                    "audio    sound: audio | volume N|mute|unmute | tone\n"
                    "clear    clear the screen (cls, Clear-Host)\n"
-                   "reboot   restart the machine");
+                   "usb      USB ports and what is on them\n"
+                   "reboot   write the disks and restart\n"
+                   "poweroff write the disks and switch the machine off");
     } else if (str_eq(cmd, "Get-Memory") ||
                str_eq(cmd, "get-memory")) {
         native_get_memory();
@@ -1364,8 +1422,12 @@ static void term_run(const char *cmd)
     } else if (str_eq(cmd, "reboot") ||
                str_eq(cmd, "Restart-Computer") ||
                str_eq(cmd, "restart-computer")) {
-        term_print("rebooting");
-        __asm__ volatile ("outb %0, $0x64" : : "a" ((u8)0xfe));
+        request_power(0);
+    } else if (str_eq(cmd, "poweroff") || str_eq(cmd, "shutdown") ||
+               str_eq(cmd, "Stop-Computer") || str_eq(cmd, "stop-computer")) {
+        request_power(1);
+    } else if (str_eq(cmd, "usb")) {
+        term_usb();
     } else {
         used = append(out, 0, sizeof out, "unknown command: ");
         used = append(out, used, sizeof out, cmd);
@@ -1521,6 +1583,27 @@ static void term_key(char c)
     }
 }
 
+/* Ctrl+C leaves the line in the output and starts a new one, Ctrl+U erases
+ * it, Ctrl+L clears the output and keeps it. */
+static void term_control(unsigned key)
+{
+    if (key == DESKTOP_KEY_CLEAR) {
+        term_count = 0;
+        debug_text("DESKTOP_TERMINAL_CLEAR\n");
+        return;
+    }
+    if (key == DESKTOP_KEY_LINE_CANCEL) {
+        char line[TERM_COLS + 16];
+        usize used = append(line, 0, sizeof line, "hadeed> ");
+        used = append(line, used, sizeof line, term_input);
+        append(line, used, sizeof line, "^C");
+        term_print(line);
+    }
+    term_len = 0;
+    term_input[0] = '\0';
+    debug_text("DESKTOP_TERMINAL_LINE_EMPTY\n");
+}
+
 static void set_window(int value)
 {
     if (show_window(WIN_MEMORY, value))
@@ -1652,6 +1735,7 @@ static uint32_t win32_fat32_error(int rc)
     if (rc == FAT32_ERR_NOT_FOUND) return WIN32_ERROR_FILE_NOT_FOUND;
     if (rc == FAT32_ERR_NOT_DIR) return WIN32_ERROR_PATH_NOT_FOUND;
     if (rc == FAT32_ERR_TOO_LARGE) return WIN32_ERROR_NOT_ENOUGH_MEMORY;
+    if (rc == FAT32_ERR_EXISTS) return WIN32_ERROR_FILE_EXISTS;
     /* IS_DIR, READ_ONLY, and IO/BAD_FS/CORRUPT_FAT with no closer Win32 code wired. */
     return WIN32_ERROR_ACCESS_DENIED;
 }
@@ -1685,6 +1769,44 @@ static uint32_t win32_hook_file_delete(void *ctx, const char *path)
     (void)ctx;
     const struct fat32_fs *fs = win32_path_volume(path);
     return fs ? win32_fat32_error(fat32_unlink(fs, path)) : WIN32_ERROR_NOT_READY;
+}
+
+_Static_assert(WIN32_HOOK_WRITE_CREATE == FAT32_WRITE_CREATE, "file_write CREATE flag");
+_Static_assert(WIN32_HOOK_WRITE_TRUNC == FAT32_WRITE_TRUNC, "file_write TRUNC flag");
+_Static_assert(WIN32_HOOK_WRITE_APPEND == FAT32_WRITE_APPEND, "file_write APPEND flag");
+_Static_assert(WIN32_HOOK_WRITE_EXCL == FAT32_WRITE_EXCL, "file_write EXCL flag");
+
+/* Whether the directory part of path exists; a path without one is in the root. */
+static int win32_parent_exists(const struct fat32_fs *fs, const char *path)
+{
+    char parent[260];
+    struct fat32_dirent entry;
+    size_t len = 0U;
+    for (size_t i = 0U; path[i] != '\0'; ++i) {
+        if (path[i] == '/' || path[i] == '\\') len = i + 1U;
+    }
+    if (len == 0U) return 1;
+    if (len >= sizeof(parent)) return 0;
+    for (size_t i = 0U; i < len; ++i) parent[i] = path[i];
+    parent[len] = '\0';
+    return fat32_stat(fs, parent, &entry) == FAT32_OK;
+}
+
+/* fat32_write_file writes everything or reports an error. */
+static uint32_t win32_hook_file_write(void *ctx, const char *path, uint64_t offset, const uint8_t *data,
+                                      size_t size, uint32_t flags, size_t *out_written)
+{
+    (void)ctx;
+    const struct fat32_fs *fs = win32_path_volume(path);
+    *out_written = 0U;
+    if (!fs) return WIN32_ERROR_NOT_READY;
+    const int rc = fat32_write_file(fs, path, offset, data, size, flags);
+    if (rc == FAT32_OK) *out_written = size;
+    if (rc == FAT32_ERR_NOT_FOUND &&
+        ((flags & WIN32_HOOK_WRITE_CREATE) != 0U || !win32_parent_exists(fs, path))) {
+        return WIN32_ERROR_PATH_NOT_FOUND;
+    }
+    return win32_fat32_error(rc);
 }
 
 static void win32_hook_fill_rect(void *ctx, int x, int y, int w, int h, uint32_t abgr)
@@ -1904,7 +2026,8 @@ static void run_win32_file(const char *name)
         win32_hook_fb_w, win32_hook_fb_h, win32_hook_poll_input, 0,
         win32_hook_tick_ms, win32_hook_unix_ms, win32_hook_sleep_ms,
         win32_hook_console_read, win32_hook_protect_memory, win32_hook_wait_input,
-        win32_hook_file_create, win32_hook_file_sync, win32_hook_file_delete
+        win32_hook_file_create, win32_hook_file_sync, win32_hook_file_delete,
+        win32_hook_file_write
     };
     char path[TERM_COLS + 4];
     size_t size = 0U;
@@ -1961,8 +2084,56 @@ static void document_key(char c)
     else (void)document_insert(&doc, (unsigned char)c);
 }
 
+#define NOTICE_TICKS 600U /* six seconds */
+static char notice[128];
+static u64 notice_end;
+
+static void show_notice(const char *text)
+{
+    append(notice, 0, sizeof notice, text);
+    notice_end = g_ticks + NOTICE_TICKS;
+    debug_text("DESKTOP_NOTICE "); debug_line(text);
+}
+
+static int notice_shown(void) { return notice_end != 0UL; }
+
+/* Writes what the disks still hold in their caches, then restarts or switches
+ * off. When a disk refuses, the first request says so and only a second one
+ * while that message shows goes ahead. */
+static void request_power(int off)
+{
+    static u64 confirm_until;
+    if (off && !power_can_off()) {
+        show_notice(ui.rtl ? "لا تعطي ACPI طريقة للإيقاف. استخدم زر الجهاز."
+                           : "ACPI gives no way to power off. Use the button on the machine.");
+        return;
+    }
+    if (!sync_volumes() && g_ticks >= confirm_until) {
+        confirm_until = g_ticks + NOTICE_TICKS;
+        show_notice(ui.rtl ? "تعذرت كتابة القرص. كرر الطلب للمتابعة."
+                           : "A disk could not be written. Ask again to go on.");
+        return;
+    }
+    if (!off) {
+        xhci_stop();
+        power_restart();
+    }
+    power_off();
+    show_notice(ui.rtl ? "لم ينطفئ الجهاز. استخدم زر الجهاز."
+                       : "The machine did not power off. Use the button on it.");
+}
+
+static void set_panel(int value)
+{
+    if (panel_open == value) return;
+    panel_open = value;
+    panel_month = 0;
+    debug_text(value ? "DESKTOP_PANEL_OPEN\n" : "DESKTOP_PANEL_CLOSE\n");
+}
+
 static void set_launcher(int value)
 {
+    if (value) set_panel(0);
     if (launcher_open == value) return;
     launcher_open = value;
     debug_text(value ? "DESKTOP_LAUNCHER_OPEN\n" : "DESKTOP_LAUNCHER_CLOSE\n");
@@ -2010,13 +2181,15 @@ static void run_action(int action)
     case ACTION_DOCUMENT: open_document(); break;
     case ACTION_FILES: set_files(1); break;
     case ACTION_SETTINGS: set_settings(1); break;
+    case ACTION_RESTART: request_power(0); break;
+    case ACTION_POWER_OFF: request_power(1); break;
     default: break;
     }
 }
 
 static const int launcher_actions[LAUNCHER_ROWS] = {
     ACTION_MEMORY, ACTION_TERMINAL, ACTION_THEME, ACTION_LANGUAGE, ACTION_DOCUMENT,
-    ACTION_FILES, ACTION_SETTINGS,
+    ACTION_FILES, ACTION_SETTINGS, ACTION_RESTART, ACTION_POWER_OFF,
 };
 
 static struct box memory_rect(void) { return windows[WIN_MEMORY].r; }
@@ -2267,6 +2440,11 @@ static void click_window(int id, int x, int y)
     if (box_has(window_close_box(r, ui.rtl), x, y)) {
         if (id == WIN_MEMORY) debug_text("DESKTOP_CLOSE_CLICK\n");
         close_window(id);
+    } else if (box_has(window_button_box(r, WINDOW_MAXIMIZE, ui.rtl), x, y)) {
+        if (window_mode(id) == WM_MAXIMIZED) restore_window(id);
+        else maximize_window(id);
+    } else if (box_has(window_button_box(r, WINDOW_MINIMIZE, ui.rtl), x, y)) {
+        minimize_window(id);
     } else if (y < r.y + TITLE_H) {
         const int near = x - title_click_x <= DOUBLE_CLICK_SLOP && title_click_x - x <= DOUBLE_CLICK_SLOP &&
                          y - title_click_y <= DOUBLE_CLICK_SLOP && title_click_y - y <= DOUBLE_CLICK_SLOP;
@@ -2317,10 +2495,59 @@ static void click_taskbar(int x, int y)
     }
 }
 
-/* Hit-testing runs from the top of the Z order down: launcher, taskbar,
- * windows, desktop icons. */
+#define VOLUME_STEP 10U
+#define PANEL_MONTHS_MAX 120 /* ten years either way */
+
+static void click_panel(struct box panel, int x, int y)
+{
+    for (int after = 0; after < 2; ++after)
+        if (box_has(panel_month_box(panel, after, ui.rtl), x, y)) {
+            panel_month = clamp(panel_month + (after ? 1 : -1), -PANEL_MONTHS_MAX, PANEL_MONTHS_MAX);
+            debug_text(after ? "DESKTOP_PANEL_MONTH next\n" : "DESKTOP_PANEL_MONTH previous\n");
+        }
+    if (audio_dev_backend() != AUDIO_BACKEND_SILENT) {
+        const unsigned volume = audio_dev_volume();
+        if (box_has(panel_sound_box(panel, 0, ui.rtl), x, y))
+            audio_dev_set_volume(volume > VOLUME_STEP ? volume - VOLUME_STEP : 0U);
+        else if (box_has(panel_sound_box(panel, 1, ui.rtl), x, y))
+            audio_dev_set_volume(volume + VOLUME_STEP < 100U ? volume + VOLUME_STEP : 100U);
+        else if (box_has(panel_sound_box(panel, 2, ui.rtl), x, y))
+            audio_dev_set_muted(!audio_dev_muted());
+        if (volume != audio_dev_volume()) debug_value("DESKTOP_VOLUME ", audio_dev_volume());
+    }
+    if (box_has(panel_power_box(panel, 0, ui.rtl), x, y)) request_power(0);
+    if (box_has(panel_power_box(panel, 1, ui.rtl), x, y)) request_power(1);
+}
+
+/* Minimizes every window, or brings all back when none is showing. */
+static void show_desktop(void)
+{
+    const int hide = top_window() != WIN_NONE;
+    for (int id = 0; id < WIN_COUNT; ++id) {
+        if (hide) minimize_window(id);
+        else if (window_open(id)) restore_window(id);
+    }
+    debug_text("DESKTOP_SHOW_DESKTOP\n");
+}
+
+/* Hit-testing runs from the top of the Z order down: launcher, clock panel,
+ * taskbar, windows, desktop icons. */
 static void click(int x, int y)
 {
+    if (box_has(task_box(TASK_CLOCK, ui.rtl), x, y)) {
+        const int open = !panel_open;
+        set_launcher(0);
+        set_panel(open);
+        return;
+    }
+    if (panel_open) {
+        const struct box panel = layout_panel(SCREEN_W, SCREEN_H, ui.rtl);
+        if (box_has(panel, x, y)) {
+            click_panel(panel, x, y);
+            return;
+        }
+        set_panel(0);
+    }
     if (box_has(task_box(TASK_START, ui.rtl), x, y)) {
         set_launcher(!launcher_open);
         return;
@@ -2408,18 +2635,38 @@ static void draw_background(void)
     }
 }
 
-static void draw_window_frame(struct box r, int active, const char *title,
-                              const struct desktop_input *input)
+/* The mark of a titlebar button, drawn from lines: a cross comes from the
+ * font, a square is maximize, two are restore and a line is minimize. */
+static void draw_window_button(int id, int button, struct box b)
 {
+    const struct box square = {b.x + 6, b.y + 6, 10, 10};
+    if (button == WINDOW_CLOSE) {
+        text_centered(b, b.y + CLOSE_BASELINE, "\xc3\x97", PAL->text_primary);
+    } else if (button == WINDOW_MINIMIZE) {
+        fill(canvas, (struct box){square.x, square.y + 8, 10, 2}, PAL->text_primary);
+    } else if (window_mode(id) == WM_MAXIMIZED) {
+        frame(canvas, (struct box){square.x + 2, square.y, 8, 8}, PAL->text_primary);
+        frame(canvas, (struct box){square.x, square.y + 2, 8, 8}, PAL->text_primary);
+    } else {
+        frame(canvas, square, PAL->text_primary);
+    }
+}
+
+static void draw_window_frame(int id, const char *title, const struct desktop_input *input)
+{
+    const struct box r = windows[id].r;
+    const int active = top_window() == id;
     fill(canvas, r, PAL->bg_surface);
     fill(canvas, (struct box){r.x, r.y, r.w, TITLE_H}, active ? PAL->bg_surface : PAL->bg_panel);
     fill(canvas, (struct box){r.x, r.y + TITLE_H - 1, r.w, 1}, PAL->border_subtle);
     frame(canvas, r, PAL->border_control);
     if (active) fill(canvas, (struct box){r.x, r.y, r.w, ACCENT_STRIP_H}, PAL->accent);
-    const struct box close = window_close_box(r, ui.rtl);
-    if (box_has(close, input->x, input->y)) fill(canvas, close, PAL->border_subtle);
-    frame(canvas, close, PAL->border_control);
-    text_centered(close, close.y + CLOSE_BASELINE, "\xc3\x97", PAL->text_primary);
+    for (int button = 0; button < WINDOW_BUTTONS; ++button) {
+        const struct box b = window_button_box(r, button, ui.rtl);
+        if (box_has(b, input->x, input->y)) fill(canvas, b, PAL->border_subtle);
+        frame(canvas, b, PAL->border_control);
+        draw_window_button(id, button, b);
+    }
     text_leading(r, TEXT_INSET, r.y + UI_BASELINE + 1, title, PAL->text_primary);
 }
 
@@ -2440,7 +2687,7 @@ static void memory_row(int row, const char *name, u64 value, const char *unit)
 
 static void draw_window(const struct desktop_input *input)
 {
-    draw_window_frame(memory_rect(), top_window() == WIN_MEMORY, tr("Memory", "الذاكرة"), input);
+    draw_window_frame(WIN_MEMORY, tr("Memory", "الذاكرة"), input);
     memory_row(0, tr("Usable pages", "صفحات قابلة للاستخدام"), usable_pages, "");
     memory_row(1, tr("Free pages", "الصفحات الحرة"), free_page_count(), "");
     memory_row(2, tr("Backbuffer", "مخزن الرسم"), (BACK_BYTES + MIB - 1UL) / MIB, " MiB");
@@ -2460,7 +2707,7 @@ static int mono_width(const char *ascii)
 static void draw_terminal(const struct desktop_input *input)
 {
     const struct box r = terminal_rect();
-    draw_window_frame(r, top_window() == WIN_TERMINAL, tr("Terminal", "الطرفية"), input);
+    draw_window_frame(WIN_TERMINAL, tr("Terminal", "الطرفية"), input);
     fill(canvas, (struct box){r.x + 1, r.y + TITLE_H, r.w - 2, r.h - TITLE_H - 1}, PAL->term_bg);
     const int left = r.x + TEXT_INSET;
     int baseline = r.y + TERM_FIRST_BASELINE;
@@ -2493,7 +2740,7 @@ static void draw_document(const struct desktop_input *input)
 {
     const struct box r = document_rect();
     const int active = top_window() == WIN_DOCUMENT;
-    draw_window_frame(r, active, tr("Document", "المستند"), input);
+    draw_window_frame(WIN_DOCUMENT, tr("Document", "المستند"), input);
     const struct box footer = {r.x + 1, r.y + r.h - DOC_FOOTER_H - 1, r.w - 2, DOC_FOOTER_H};
     fill(canvas, footer, PAL->bg_panel);
     fill(canvas, (struct box){footer.x, footer.y, footer.w, 1}, PAL->border_subtle);
@@ -2554,10 +2801,33 @@ static usize append_pci_id(char *out, usize used, usize size, const struct pci_d
     return append(out, used, size, UTF8_PDI);
 }
 
+/* The network in a few words; 0 when no driver found an adapter. */
+static int network_text(char *text, usize size)
+{
+    usize used;
+    if (!net_dev_iface()) {
+        append(text, 0, size, tr("No supported adapter", "لا يوجد محول مدعوم"));
+        return 0;
+    }
+    used = append(text, 0, size, UTF8_LRI);
+    used = append(text, used, size, net_dev_driver_name());
+    used = append(text, used, size, UTF8_PDI " ");
+    if (!net_dev_iface()->link_up) {
+        append(text, used, size, tr("cable unplugged", "الكابل غير موصول"));
+    } else if (!net_dev_iface()->ip) {
+        append(text, used, size, tr("no address", "بلا عنوان"));
+    } else {
+        used = append(text, used, size, UTF8_LRI);
+        used = append_ipv4(text, used, size, net_dev_iface()->ip);
+        append(text, used, size, UTF8_PDI);
+    }
+    return 1;
+}
+
 static void draw_settings(const struct desktop_input *input)
 {
     const struct box r = windows[WIN_SETTINGS].r;
-    draw_window_frame(r, top_window() == WIN_SETTINGS, tr("Settings", "الإعدادات"), input);
+    draw_window_frame(WIN_SETTINGS, tr("Settings", "الإعدادات"), input);
     static const char *const labels[SET_ROWS][2] = {
         {"Appearance", "المظهر"}, {"Language", "اللغة"},   {"Network", "الشبكة"},
         {"Wi-Fi", "الشبكة اللاسلكية"}, {"Bluetooth", "بلوتوث"}, {"Storage", "التخزين"},
@@ -2583,23 +2853,7 @@ static void draw_settings(const struct desktop_input *input)
             button = ui.rtl ? "English" : "العربية";
             break;
         case SET_ROW_NETWORK:
-            if (!net_dev_iface()) {
-                append(text, 0, sizeof text, tr("No supported adapter", "لا يوجد محول مدعوم"));
-                ink = PAL->text_muted;
-                break;
-            }
-            used = append(text, 0, sizeof text, UTF8_LRI);
-            used = append(text, used, sizeof text, net_dev_driver_name());
-            used = append(text, used, sizeof text, UTF8_PDI " ");
-            if (!net_dev_iface()->link_up) {
-                append(text, used, sizeof text, tr("cable unplugged", "الكابل غير موصول"));
-            } else if (!net_dev_iface()->ip) {
-                append(text, used, sizeof text, tr("no address", "بلا عنوان"));
-            } else {
-                used = append(text, used, sizeof text, UTF8_LRI);
-                used = append_ipv4(text, used, sizeof text, net_dev_iface()->ip);
-                append(text, used, sizeof text, UTF8_PDI);
-            }
+            if (!network_text(text, sizeof text)) ink = PAL->text_muted;
             break;
         case SET_ROW_WIFI:
         case SET_ROW_BLUETOOTH: {
@@ -2670,7 +2924,7 @@ static void draw_files_button(struct box b, const char *label, int enabled, int 
 static void draw_files(const struct desktop_input *input)
 {
     const struct box r = windows[WIN_FILES].r;
-    draw_window_frame(r, top_window() == WIN_FILES, tr("Files", "الملفات"), input);
+    draw_window_frame(WIN_FILES, tr("Files", "الملفات"), input);
     const struct box bar = {r.x + 1, r.y + TITLE_H, r.w - 2, FILES_BAR_H};
     fill(canvas, bar, PAL->bg_panel);
     fill(canvas, (struct box){bar.x, bar.y + bar.h - 1, bar.w, 1}, PAL->border_subtle);
@@ -2793,12 +3047,126 @@ static void draw_launcher(const struct desktop_input *input)
         tr("Memory", "الذاكرة"), tr("Terminal", "الطرفية"),
         tr("Theme", "المظهر"), tr("Language", "اللغة"), tr("Document", "المستند"),
         tr("Files", "الملفات"), tr("Settings", "الإعدادات"),
+        tr("Restart", "إعادة التشغيل"), tr("Power off", "إيقاف التشغيل"),
     };
     for (int row = 0; row < LAUNCHER_ROWS; ++row) {
         const struct box b = launcher_row_box(row, ui.rtl);
         if (box_has(b, input->x, input->y)) fill(canvas, b, PAL->bg_panel);
-        text_leading(b, TEXT_INSET, b.y + LAUNCHER_BASELINE, labels[row], PAL->text_primary);
+        const int usable = launcher_actions[row] != ACTION_POWER_OFF || power_can_off();
+        if (launcher_actions[row] == ACTION_RESTART)
+            fill(canvas, (struct box){b.x, b.y, b.w, 1}, PAL->border_subtle);
+        text_leading(b, TEXT_INSET, b.y + LAUNCHER_BASELINE, labels[row],
+                     usable ? PAL->text_primary : PAL->text_muted);
     }
+}
+
+static const char *month_name(unsigned month)
+{
+    static const char *const names[RTC_MONTHS][2] = {
+        {"January", "يناير"}, {"February", "فبراير"}, {"March", "مارس"}, {"April", "أبريل"},
+        {"May", "مايو"}, {"June", "يونيو"}, {"July", "يوليو"}, {"August", "أغسطس"},
+        {"September", "سبتمبر"}, {"October", "أكتوبر"}, {"November", "نوفمبر"},
+        {"December", "ديسمبر"}};
+    return tr(names[month - 1U][0], names[month - 1U][1]);
+}
+
+static void draw_button(const struct desktop_input *input, struct box b, const char *label,
+                        int usable)
+{
+    if (usable && box_has(b, input->x, input->y)) fill(canvas, b, PAL->bg_panel);
+    frame(canvas, b, PAL->border_control);
+    text_centered(b, b.y + b.h / 2 + 5, label, usable ? PAL->text_primary : PAL->text_muted);
+}
+
+static void draw_calendar(const struct desktop_input *input, struct box panel)
+{
+    static const char *const days[PANEL_WEEK_DAYS][2] = {
+        {"Sun", "ح"}, {"Mon", "ن"}, {"Tue", "ث"}, {"Wed", "ر"},
+        {"Thu", "خ"}, {"Fri", "ج"}, {"Sat", "س"}};
+    struct rtc_time now;
+    char text[48];
+    if (!rtc_read(&now)) {
+        text_leading(panel, PANEL_PAD, panel.y + 22, tr("The clock cannot be read", "تعذرت قراءة الساعة"),
+                     PAL->text_muted);
+        return;
+    }
+    const unsigned months = now.year * RTC_MONTHS + now.month - 1U + (unsigned)panel_month;
+    const unsigned year = months / RTC_MONTHS, month = months % RTC_MONTHS + 1U;
+    usize used = append(text, 0, sizeof text, month_name(month));
+    used = append(text, used, sizeof text, " ");
+    append_number(text, used, sizeof text, year);
+    text_leading(panel, PANEL_PAD, panel.y + 22, text, PAL->text_primary);
+    draw_button(input, panel_month_box(panel, 0, ui.rtl), ui.rtl ? "\xc2\xbb" : "\xc2\xab", 1);
+    draw_button(input, panel_month_box(panel, 1, ui.rtl), ui.rtl ? "\xc2\xab" : "\xc2\xbb", 1);
+    for (int day = 0; day < PANEL_WEEK_DAYS; ++day) {
+        const struct box b = panel_day_box(panel, day, 0, ui.rtl);
+        text_centered(b, b.y + 17, tr(days[day][0], days[day][1]), PAL->text_muted);
+    }
+    const unsigned first = rtc_weekday(year, month, 1U), count = rtc_days_in_month(year, month);
+    for (unsigned date = 1U; date <= count; ++date) {
+        const unsigned cell = first + date - 1U;
+        const struct box b = panel_day_box(panel, (int)(cell % PANEL_WEEK_DAYS),
+                                           1 + (int)(cell / PANEL_WEEK_DAYS), ui.rtl);
+        const int today = !panel_month && date == now.day;
+        if (today) fill(canvas, b, PAL->accent);
+        append_number(text, 0, sizeof text, date);
+        text_centered(b, b.y + 17, text, today ? PAL->accent_text : PAL->text_primary);
+    }
+}
+
+static void draw_panel(const struct desktop_input *input)
+{
+    static const char *const labels[PANEL_ROWS][2] = {
+        {"Network", "الشبكة"}, {"Sound", "الصوت"}, {"USB", "USB"}};
+    const struct box panel = layout_panel(SCREEN_W, SCREEN_H, ui.rtl);
+    char text[128];
+    fill(canvas, panel, PAL->bg_surface);
+    frame(canvas, panel, PAL->border_control);
+    draw_calendar(input, panel);
+    for (int row = 0; row < PANEL_ROWS; ++row) {
+        const struct box b = panel_row_box(panel, row);
+        const int sound = audio_dev_backend() != AUDIO_BACKEND_SILENT;
+        int known = 1;
+        fill(canvas, (struct box){b.x, b.y, b.w, 1}, PAL->border_subtle);
+        text_leading(b, PANEL_PAD, b.y + 22, tr(labels[row][0], labels[row][1]), PAL->text_muted);
+        if (row == 0) {
+            known = network_text(text, sizeof text);
+        } else if (row == 1) {
+            known = sound;
+            if (sound) {
+                usize used = append_number(text, 0, sizeof text, audio_dev_volume());
+                append(text, used, sizeof text, "%");
+            } else {
+                append(text, 0, sizeof text, tr("No audio device", "لا يوجد جهاز صوت"));
+            }
+        } else if (!xhci_present()) {
+            known = 0;
+            append(text, 0, sizeof text, tr("No controller", "لا يوجد متحكم"));
+        } else {
+            usize used = append(text, 0, sizeof text, tr("keyboards ", "لوحات مفاتيح "));
+            used = append_number(text, used, sizeof text, xhci_keyboard_count());
+            used = append(text, used, sizeof text, tr(", mice ", "، فأرات "));
+            append_number(text, used, sizeof text, xhci_mouse_count());
+        }
+        text_leading(b, PANEL_PAD + PANEL_LABEL_W, b.y + 22, text, known ? PAL->text_primary : PAL->text_muted);
+    }
+    if (audio_dev_backend() != AUDIO_BACKEND_SILENT) {
+        draw_button(input, panel_sound_box(panel, 0, ui.rtl), "-", 1);
+        draw_button(input, panel_sound_box(panel, 1, ui.rtl), "+", 1);
+        draw_button(input, panel_sound_box(panel, 2, ui.rtl),
+                    audio_dev_muted() ? tr("Unmute", "إلغاء الكتم") : tr("Mute", "كتم"), 1);
+    }
+    draw_button(input, panel_power_box(panel, 0, ui.rtl), tr("Restart", "إعادة التشغيل"), 1);
+    draw_button(input, panel_power_box(panel, 1, ui.rtl), tr("Power off", "إيقاف التشغيل"),
+                power_can_off());
+}
+
+static void draw_notice(void)
+{
+    const struct box b = layout_notice(SCREEN_W, ui.rtl);
+    fill(canvas, b, PAL->bg_surface);
+    frame(canvas, b, PAL->accent);
+    text_leading(b, TEXT_INSET, b.y + 25, notice, PAL->text_primary);
 }
 
 static u32 to_xrgb(u32 color)
@@ -2854,13 +3222,25 @@ static int hover_id(int x, int y)
         if (box_has(task_box(fixed_slots[i], ui.rtl), x, y)) return id;
     for (int row = 0; row < LAUNCHER_ROWS; ++row, ++id)
         if (launcher_open && box_has(launcher_row_box(row, ui.rtl), x, y)) return id;
-    /* Close boxes, topmost window first; each window keeps its own value. */
+    if (panel_open) {
+        const struct box panel = layout_panel(SCREEN_W, SCREEN_H, ui.rtl);
+        for (int k = 0; k < 2; ++k) {
+            if (box_has(panel_month_box(panel, k, ui.rtl), x, y)) return id + k;
+            if (box_has(panel_power_box(panel, k, ui.rtl), x, y)) return id + 2 + k;
+        }
+        for (int k = 0; k < 3; ++k)
+            if (box_has(panel_sound_box(panel, k, ui.rtl), x, y)) return id + 4 + k;
+    }
+    id += 7;
+    /* Titlebar buttons, topmost window first; each keeps its own value. */
     for (uint32_t i = shell_wm.count; i--;) {
         const int w = stacked_window(i);
-        if (window_visible(w) && box_has(window_close_box(windows[w].r, ui.rtl), x, y))
-            return id + w;
+        if (!window_visible(w)) continue;
+        for (int button = 0; button < WINDOW_BUTTONS; ++button)
+            if (box_has(window_button_box(windows[w].r, button, ui.rtl), x, y))
+                return id + w * WINDOW_BUTTONS + button;
     }
-    id += WIN_COUNT;
+    id += WIN_COUNT * WINDOW_BUTTONS;
     if (window_open(WIN_DOCUMENT)) {
         if (box_has(document_keys_box(document_rect(), ui.rtl), x, y)) return id;
         if (box_has(task_box(TASK_DOCUMENT, ui.rtl), x, y)) return id + 1;
@@ -2888,6 +3268,28 @@ static int hover_id(int x, int y)
     return 0;
 }
 
+/* With a USB controller but no working mouse or keyboard on it, the desktop
+ * says what each port answered: such a machine has no other way to tell. */
+#define TROUBLE_X 24
+#define TROUBLE_Y 220
+#define TROUBLE_LINE 20
+#define TROUBLE_PORTS 12U
+
+static void draw_usb_trouble(void)
+{
+    struct xhci_port_info port;
+    char line[96];
+    int y = TROUBLE_Y;
+    if (usb_probe == -1 || (xhci_keyboard_count() && xhci_mouse_count())) return;
+    write_text_in(&face_mono, TROUBLE_X, y, ALIGN_LEFT, TEXT_LTR, usb_controller_state(),
+                  PAL->text_primary);
+    for (unsigned i = 0; i < TROUBLE_PORTS && xhci_port_report(i, &port); ++i) {
+        usb_port_line(line, sizeof line, &port);
+        y += TROUBLE_LINE;
+        write_text_in(&face_mono, TROUBLE_X, y, ALIGN_LEFT, TEXT_LTR, line, PAL->text_primary);
+    }
+}
+
 /* The desktop layer: wallpaper, build stamp and icons, behind every window. */
 static void draw_desktop(const struct desktop_input *input)
 {
@@ -2895,6 +3297,7 @@ static void draw_desktop(const struct desktop_input *input)
     const struct box stamp = layout_build_stamp(SCREEN_W, SCREEN_H, ui.rtl);
     write_text_in(&face_mono, stamp.x, stamp.y + STAMP_BASELINE, ALIGN_LEFT, TEXT_LTR,
                   "HADEED64 1024x768x32", PAL->text_muted);
+    draw_usb_trouble();
     for (int action = 0; action < ICON_COUNT; ++action)
         icon_draw(canvas, action, ui.rtl, PAL,
                   box_has(icon_tile_box(action, ui.rtl), input->x, input->y));
@@ -2940,6 +3343,8 @@ static void draw_area(const struct desktop_input *input, struct box damage)
     /* The launcher opens over windows and taskbar alike. */
     theme_clip_set(damage);
     if (launcher_open) draw_launcher(input);
+    if (panel_open) draw_panel(input);
+    if (notice_shown()) draw_notice();
     theme_clip_open();
     const int old_x = cursor_x, old_y = cursor_y;
     cursor_x = input->x;
@@ -2958,11 +3363,16 @@ static void draw(const struct desktop_input *input)
 
 /* The half-second step: only the clock, the terminal caret and the memory
  * counts change with time, so only the taskbar and those windows redraw. */
+#define PANEL_REFRESH_STEPS 10U /* five seconds */
 static void draw_tick(const struct desktop_input *input)
 {
     draw_area(input, layout_taskbar(SCREEN_W, SCREEN_H));
     if (window_visible(WIN_TERMINAL)) draw_area(input, terminal_rect());
     if (window_visible(WIN_MEMORY)) draw_area(input, memory_rect());
+    /* The network and the date change by themselves, but not often. */
+    static unsigned steps;
+    if (panel_open && ++steps % PANEL_REFRESH_STEPS == 0U)
+        draw_area(input, layout_panel(SCREEN_W, SCREEN_H, ui.rtl));
 }
 
 /* Reads the screen back and compares every pixel with the finished frame and
@@ -3029,7 +3439,8 @@ static int blk_fat32_flush(void *ctx)
 }
 
 /* AHCI and NVMe disks are the machine's own on real hardware, so their
- * volumes are read-only unless QEMU passes this fw_cfg file. */
+ * volumes are read-only unless QEMU passes this fw_cfg file. The one
+ * exception is D: on a partition named HADEED (partition_reader.writable). */
 static int blk_writable(const struct blkdev *dev)
 {
     return dev->write && dev->flush && fw_cfg_has_file("opt/hadeed/storage-rw");
@@ -3049,6 +3460,7 @@ static int mount_whole_disk(struct fat32_fs *fs, struct blkdev *dev)
 struct partition_reader {
     struct blkdev *dev;
     u64 first, sectors;
+    int writable; /* D: on the partition named HADEED */
 };
 static struct partition_reader disk_partition;
 #define PARTITION_SCAN_MAX 16
@@ -3075,11 +3487,13 @@ static int partition_fat32_flush(void *ctx)
 
 static int mount_partition(struct fat32_fs *fs, struct partition_reader *part)
 {
-    if (!blk_writable(part->dev))
+    const int own = part->writable && part->dev->write && part->dev->flush;
+    if (!own && !blk_writable(part->dev))
         return fat32_mount(fs, partition_fat32_read, part, part->sectors) == FAT32_OK;
     if (fat32_mount_rw(fs, partition_fat32_read, partition_fat32_write, part, part->sectors) != FAT32_OK)
         return 0;
     fat32_set_flush(fs, partition_fat32_flush);
+    if (own) debug_text("DISK_D_WRITABLE HADEED partition\n");
     return 1;
 }
 
@@ -3095,6 +3509,12 @@ static int partition_is_esp(const struct partition *p)
     for (unsigned i = 0; i < sizeof ESP_TYPE_GUID; ++i)
         if (p->type_guid[i] != ESP_TYPE_GUID[i]) return 0;
     return 1;
+}
+
+/* A GPT partition named HADEED is the one its owner made for this system. */
+static int partition_is_hadeed(const struct partition *p)
+{
+    return str_eq(p->name, "HADEED") && !partition_is_esp(p);
 }
 
 /* After a UEFI boot the disks are the machine's own: there is no IDE boot
@@ -3124,6 +3544,7 @@ static void find_storage_fat32(void)
             disk_partition.dev = dev;
             disk_partition.first = p->first_lba;
             disk_partition.sectors = p->last_lba - p->first_lba + 1U;
+            disk_partition.writable = partition_is_hadeed(p);
             if (mount_partition(&disk, &disk_partition)) {
                 disk_ready = 1;
                 volume_dev[0] = dev;
@@ -3233,7 +3654,7 @@ static int volume_source_used(const struct blkdev *dev, u64 first)
 }
 
 /* Mounts one source in the first free letter, D: then C:. */
-static int mount_source(struct blkdev *dev, u64 first, u64 sectors, int whole)
+static int mount_source(struct blkdev *dev, u64 first, u64 sectors, int whole, int hadeed)
 {
     if (volume_source_used(dev, first)) return 0;
     const int slot = !disk_ready ? 0 : !disk_c_ready ? 1 : -1;
@@ -3247,6 +3668,7 @@ static int mount_source(struct blkdev *dev, u64 first, u64 sectors, int whole)
         part->dev = dev;
         part->first = first;
         part->sectors = sectors;
+        part->writable = hadeed && slot == 0;
         mounted = mount_partition(fs, part);
     }
     if (!mounted) return 0;
@@ -3277,13 +3699,14 @@ static void mount_volumes(void)
     for (int i = 0; i < disk_count() && !(disk_ready && disk_c_ready); ++i) {
         struct blkdev *dev = disk_get(i);
         if (!dev || dev->sector_size != 512U) continue;
-        if (volume_source_used(dev, 0U) || mount_source(dev, 0U, dev->sectors, 1)) continue;
+        if (volume_source_used(dev, 0U) || mount_source(dev, 0U, dev->sectors, 1, 0)) continue;
         const int n = partition_scan(dev, parts, PARTITION_SCAN_MAX);
         for (int k = 0; k < n && k < PARTITION_SCAN_MAX; ++k) {
             const struct partition *p = &parts[k];
             if (p->first_lba == 0U || p->last_lba < p->first_lba || p->last_lba >= dev->sectors) continue;
             if (partition_is_esp(p)) continue;
-            (void)mount_source(dev, p->first_lba, p->last_lba - p->first_lba + 1U, 0);
+            (void)mount_source(dev, p->first_lba, p->last_lba - p->first_lba + 1U, 0,
+                               partition_is_hadeed(p));
         }
     }
 }
@@ -3350,7 +3773,8 @@ void kmain(void)
     boot_stage_mark(9);
     (void)nvme_probe_debug();
     boot_stage_mark(10);
-    (void)xhci_probe_debug();
+    usb_probe = xhci_probe_debug();
+    power_init();
     boot_stage_mark(11);
     if (compat_self_test(debug_text) != 0) fail("compat_pe_test");
     if (run_baremetal_exclusive_harness() != 0U) fail("exclusive_harness");
@@ -3440,7 +3864,12 @@ void kmain(void)
         fat32_persist_power_off();
     }
 
+    /* QEMU-only: power-test, which expects the machine to stop by itself. */
+    if (fw_cfg_has_file("opt/hadeed/power-off-test")) request_power(1);
+    if (fw_cfg_has_file("opt/hadeed/restart-test")) request_power(0);
+
     int irq_reported = 0;
+    unsigned usb_seen = xhci_generation(), keyboards = xhci_keyboard_count(), mice = xhci_mouse_count();
     for (;;) {
         const int old_x = input.x, old_y = input.y;
         int changed = 0;
@@ -3480,6 +3909,7 @@ void kmain(void)
             break;
         case DESKTOP_KEY_ESCAPE:
             if (launcher_open) set_launcher(0);
+            else if (panel_open) set_panel(0);
             else close_window(top_window());
             changed = 1;
             break;
@@ -3503,6 +3933,33 @@ void kmain(void)
                 else minimize_window(top_window());
                 changed = 1;
             }
+            break;
+        case DESKTOP_KEY_START:
+            set_launcher(!launcher_open);
+            changed = 1;
+            break;
+        case DESKTOP_KEY_CLOSE:
+            close_window(top_window());
+            changed = 1;
+            break;
+        case DESKTOP_KEY_SHOW_DESKTOP:
+            set_launcher(0);
+            set_panel(0);
+            show_desktop();
+            changed = 1;
+            break;
+        case DESKTOP_KEY_FILES:
+            set_launcher(0);
+            set_files(1);
+            changed = 1;
+            break;
+        case DESKTOP_KEY_INPUT_LANGUAGE:
+            if (editing) { set_document_keys(!doc_arabic_keys); changed = 1; }
+            break;
+        case DESKTOP_KEY_LINE_CANCEL:
+        case DESKTOP_KEY_LINE_ERASE:
+        case DESKTOP_KEY_CLEAR:
+            if (focus == WIN_TERMINAL) { term_control(input.key); changed = 1; }
             break;
         case DESKTOP_KEY_LEFT: input.x -= 12; break;
         case DESKTOP_KEY_RIGHT: input.x += 12; break;
@@ -3532,6 +3989,20 @@ void kmain(void)
             }
         }
         if (input.released & 1U) dragging = 0;
+        if (notice_shown() && g_ticks >= notice_end) { notice_end = 0UL; changed = 1; }
+        if (usb_seen != xhci_generation()) {
+            const unsigned k = xhci_keyboard_count(), n = xhci_mouse_count();
+            show_notice(k > keyboards ? tr("USB keyboard connected", "وُصلت لوحة مفاتيح USB")
+                      : n > mice ? tr("USB mouse connected", "وُصلت فأرة USB")
+                      : k < keyboards ? tr("USB keyboard removed", "أُزيلت لوحة مفاتيح USB")
+                      : n < mice ? tr("USB mouse removed", "أُزيلت فأرة USB")
+                      : tr("A USB port changed; no driver for the device",
+                           "تغير منفذ USB، ولا مشغّل للجهاز"));
+            usb_seen = xhci_generation();
+            keyboards = k;
+            mice = n;
+            changed = 1;
+        }
         /* Half-second steps: the clock and the terminal caret. */
         const u64 second = g_ticks / 50UL;
         const int moved = input.x != old_x || input.y != old_y;

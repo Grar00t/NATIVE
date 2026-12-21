@@ -21,7 +21,7 @@ CFLAGS := -std=c11 -Oz -ffunction-sections -fdata-sections -Wall -Wextra -Wpedan
           -fno-unwind-tables -Ikernel -Idesktop -I$(BUILD) -MMD -MP $(EXTRA_CFLAGS)
 
 C_SOURCES := kernel/idt.c kernel/pic.c kernel/pit.c kernel/memory.c \
-             kernel/heap.c kernel/ata.c kernel/fat32.c kernel/pci.c kernel/pci_cfg.c kernel/disk.c kernel/ahci.c kernel/nvme.c kernel/xhci.c \
+             kernel/heap.c kernel/ata.c kernel/fat32.c kernel/pci.c kernel/pci_cfg.c kernel/disk.c kernel/ahci.c kernel/nvme.c kernel/delay.c kernel/acpi_power.c kernel/power.c kernel/hid_mouse.c kernel/xhci.c \
              desktop/document.c desktop/media.c desktop/main.c desktop/input.c desktop/input_decode.c desktop/wm.c desktop/window_manager.c desktop/win32_input.c desktop/pe_info.c desktop/third_party_wiring.c desktop/native_app.c desktop/plutovg_stubs.c \
              kernel/native_object.c tests/exclusive_harness.c tests/fat32_persist.c \
              kernel/user_mode.c kernel/net_stack.c kernel/dhcp.c kernel/tcp.c kernel/dns.c kernel/http.c kernel/net_dev.c kernel/e1000.c kernel/virtio_net.c kernel/virtio_pci.c kernel/virtio_snd.c kernel/dma.c kernel/fw_cfg.c \
@@ -139,6 +139,40 @@ $(BUILD)/desktop-check: desktop/check.cpp $(BUILD)/qmp-json.o
 $(BUILD)/rtc-test: desktop/rtc_test.c desktop/rtc.h
 	mkdir -p $(dir $@)
 	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -Idesktop $< -o $@
+
+$(BUILD)/hid-mouse-test: tests/hid_mouse_test.c kernel/hid_mouse.c kernel/hid_mouse.h
+	mkdir -p $(dir $@)
+	$(HOSTCC) -std=c11 -O2 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
+	    -Wall -Wextra -Wpedantic -Werror -Ikernel tests/hid_mouse_test.c kernel/hid_mouse.c -o $@
+
+$(BUILD)/acpi-power-test: tests/acpi_power_test.c kernel/acpi_power.c kernel/acpi_power.h
+	mkdir -p $(dir $@)
+	$(HOSTCC) -std=c11 -O2 -g -fsanitize=undefined -fno-sanitize-recover=all \
+	    -Wall -Wextra -Wpedantic -Werror -Ikernel tests/acpi_power_test.c kernel/acpi_power.c -o $@
+
+# Restart and power off without the desktop: QEMU has to end by itself, and
+# the log says by which way.
+.PHONY: power-boot
+power-boot: $(IMAGE)
+	@set -eu; b=$(abspath $(BUILD)); \
+	for machine in pc q35; do for want in power-off:POWER_OFF restart:POWER_RESTART; do \
+	log=$$b/power-boot.log; : > $$log; \
+	case $$machine in pc) disk="-drive file=$(IMAGE),format=raw,if=ide,snapshot=on";; \
+	q35) disk="-drive file=$(IMAGE),format=raw,if=none,id=b,snapshot=on -device piix3-ide,id=p -device ide-hd,drive=b,bus=p.0";; esac; \
+	timeout -k 2 $(BOOT_TEST_TIMEOUT) $(QEMU) -machine $$machine,accel=tcg -m 64M -vga std -nic none $$disk -boot c \
+	    -fw_cfg name=opt/hadeed/$${want%%:*}-test,string=1 -display none -serial none -monitor none \
+	    -debugcon file:$$log -global isa-debugcon.iobase=0xe9 -no-reboot || \
+	    { echo "power-boot: $$machine $$want: QEMU did not end by itself" >&2; grep POWER $$log >&2; exit 1; }; \
+	grep -q "^$${want##*:}$$" $$log || { echo "power-boot: $$machine: no $${want##*:}" >&2; exit 1; }; \
+	echo "power-boot: $$machine $${want%%:*} passed"; done; done
+
+.PHONY: acpi-power-test
+acpi-power-test: $(BUILD)/acpi-power-test
+	$(BUILD)/acpi-power-test
+
+.PHONY: hid-mouse-test
+hid-mouse-test: $(BUILD)/hid-mouse-test
+	$(BUILD)/hid-mouse-test
 
 rtc-test: $(BUILD)/rtc-test
 	$(BUILD)/rtc-test
@@ -269,7 +303,7 @@ fat32-persist-boot: $(IMAGE) $(BUILD)/fat32-d.img $(BUILD)/fat32-persist-host
 	done; echo "fat32-persist-boot: $$dev passed"; done; \
 	test "$$golden" = "$$(sha256sum < $$b/fat32-d.img)"
 
-check: $(IMAGE) text-test rtc-test wm-test win32-input-test app-test net-stack-test ring3-boot fat32-test fat32-write-test $(BUILD)/desktop-check $(BUILD)/generate-tokens
+check: $(IMAGE) text-test rtc-test acpi-power-test power-boot wm-test win32-input-test app-test net-stack-test ring3-boot fat32-test fat32-write-test $(BUILD)/desktop-check $(BUILD)/generate-tokens
 	$(BUILD)/generate-icons --test desktop/icons.txt
 	$(BUILD)/generate-tokens --test desktop/identity/tokens/c11.tokens.json
 	$(MAKE) -C compat test
@@ -329,13 +363,16 @@ win32-file-boot: $(IMAGE) $(BUILD)/fat32-d.img
 	    -fw_cfg name=opt/hadeed/win32-file-test,string=1 -display none -serial none -monitor none \
 	    -debugcon file:$$log -global isa-debugcon.iobase=0xe9 -no-reboot || \
 	    { echo "win32-file-boot: QEMU did not exit by itself" >&2; tail -5 $$log >&2; exit 1; }; \
-	grep -aE '^(DEL |DESKTOP_WIN32_(EXIT|TRAP)|DESKTOP_FAIL)' $$log | tail -20; \
+	grep -aE '^(DEL |DESKTOP_WIN32_(EXIT|TRAP)|DESKTOP_FAIL)' $$log | tail -40; \
 	grep -aq '^DEL_PROBE=PASS' $$log || { echo "win32-file-boot: probe failed; log $$log" >&2; exit 1; }; \
 	$(FSCK_FAT) -n $$img; \
 	if mdir -b -i $$img ::/ | grep -q GONE.BIN; then echo "GONE.BIN is still there" >&2; exit 1; fi; \
 	mdir -b -i $$img ::/ | grep -q VICTIM.TXT; test "$$(mtype -i $$img ::/VICTIM.TXT | wc -c)" -eq 0; \
 	mtype -i $$img ::/HELLO.TXT | cmp - $$b/hello.txt; \
-	echo "win32-file-boot: passed, host sees GONE.BIN deleted and VICTIM.TXT new and empty"
+	mcopy -n -o -i $$img ::/WROTE.TXT $$b/win32-wrote.out; printf 'one two\n' | cmp - $$b/win32-wrote.out; \
+	mcopy -n -o -i $$img ::/SUB/DEEP.TXT $$b/win32-deep.out; \
+	head -c 5000 /dev/zero | tr '\0' w | cmp - $$b/win32-deep.out; \
+	echo "win32-file-boot: passed, host sees GONE.BIN deleted, VICTIM.TXT new and empty, writes intact"
 
 # Boots with PS/2 off and a USB keyboard and mouse on xHCI, sends input over
 # QMP on the emulator's stdio, and requires a HID report from each device.
@@ -344,7 +381,7 @@ $(BUILD)/check-usb: tests/check_usb.c $(BUILD)/qmp-json.o
 	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -I../third_party/yyjson $^ -o $@
 
 .PHONY: check-usb
-check-usb: $(IMAGE) $(BUILD)/fat32-d.img $(BUILD)/check-usb
+check-usb: hid-mouse-test $(IMAGE) $(BUILD)/fat32-d.img $(BUILD)/check-usb
 	QEMU="$(QEMU)" $(BUILD)/check-usb $(IMAGE) $(BUILD)/fat32-d.img
 
 # Boots the desktop image headless and requires every exclusive harness

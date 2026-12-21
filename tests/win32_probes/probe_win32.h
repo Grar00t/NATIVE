@@ -61,9 +61,14 @@ _Static_assert(sizeof(PAINTSTRUCT) == 72, "PAINTSTRUCT x64 size");
 
 #define INVALID_HANDLE_VALUE ((HANDLE)-1LL)
 #define GENERIC_READ 0x80000000UL
+#define GENERIC_WRITE 0x40000000UL
+#define FILE_APPEND_DATA 4
 #define FILE_SHARE_ALL 7
 #define CREATE_NEW 1
+#define CREATE_ALWAYS 2
 #define OPEN_EXISTING 3
+#define OPEN_ALWAYS 4
+#define TRUNCATE_EXISTING 5
 #define STD_ERROR_HANDLE ((DWORD)-12)
 #define WM_DESTROY 0x0002
 #define WM_PAINT 0x000F
@@ -103,6 +108,7 @@ IMPORT int atoi(const char *s);
 IMPORT DWORD GetTickCount(void);
 IMPORT HANDLE GetStdHandle(DWORD id);
 IMPORT BOOL WriteFile(HANDLE h, const void *buf, DWORD n, DWORD *written, void *overlapped);
+IMPORT BOOL ReadFile(HANDLE h, void *buf, DWORD n, DWORD *read, void *overlapped);
 IMPORT HINSTANCE GetModuleHandleA(const char *name);
 IMPORT char *GetCommandLineA(void);
 IMPORT HANDLE CreateFileA(const char *name, DWORD access, DWORD share, void *security, DWORD creation,

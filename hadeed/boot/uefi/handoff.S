@@ -53,6 +53,7 @@ hadeed_trampoline:
     movq %rax, %cr4
     movq $0x9000, %rax          /* PML4 written by finish() */
     movq %rax, %cr3
+    movq $0x80000, %rsp         /* the loader's stack may lie above the 1 GiB just mapped */
     pushq $0x18                 /* long mode code selector */
     leaq 2f(%rip), %rax
     pushq %rax

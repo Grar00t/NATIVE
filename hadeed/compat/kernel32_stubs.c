@@ -11,7 +11,7 @@ typedef enum {
     HND_CONSOLE_IN,
     HND_CONSOLE_OUT,
     HND_CONSOLE_ERR,
-    HND_FILE_RO,
+    HND_FILE,
     HND_MUTEX,
     HND_EVENT
 } k32_handle_kind_t;
@@ -21,15 +21,24 @@ typedef enum {
 typedef struct {
     k32_handle_kind_t kind;
     uint32_t          gen;
-    uint8_t          *data;
-    size_t            size;
     size_t            pos;
     uint32_t          granted_access; /* normalized specific+standard rights */
     uint32_t          share_mode;
     uint8_t           inherit;
     uint32_t          sync_idx;       /* g_sync index when kind is HND_MUTEX or HND_EVENT */
-    char              path[K32_MAX_PATH_BYTES];
+    uint32_t          file_idx;       /* g_files index when kind is HND_FILE */
 } k32_handle_entry_t;
+
+/* An open file. Handles whose paths k32_path_equal calls the same share one,
+ * each with its own position. data holds the file's size bytes; every write
+ * goes to the file_write hook first and then here. */
+typedef struct {
+    uint8_t *data;
+    size_t   size;
+    size_t   cap;
+    uint32_t refs;
+    char     path[K32_MAX_PATH_BYTES];
+} k32_file_t;
 
 /* Mutex and event objects. A handle points at one through sync_idx and the
  * object counts its handles; named objects are found again by name. There is
@@ -67,6 +76,7 @@ typedef struct {
 } k32_heap_entry_t;
 
 static k32_handle_entry_t g_handles[K32_MAX_HANDLES];
+static k32_file_t g_files[K32_MAX_HANDLES]; /* each has a handle, so a free handle means a free file */
 static k32_sync_t g_sync[K32_MAX_SYNC];
 #define K32_CONSOLE_PENDING_BYTES 1024U
 static char   g_console_pending[K32_CONSOLE_PENDING_BYTES];
@@ -106,7 +116,7 @@ uint32_t win32_kernel32_handle_file_type(win32_handle_t h) {
         case HND_CONSOLE_OUT:
         case HND_CONSOLE_ERR:
             return WIN32_FILE_TYPE_CHAR;
-        case HND_FILE_RO:
+        case HND_FILE:
             return WIN32_FILE_TYPE_DISK;
         default:
             return WIN32_FILE_TYPE_UNKNOWN;
@@ -116,6 +126,7 @@ uint32_t win32_kernel32_handle_file_type(win32_handle_t h) {
 void win32_kernel32_reset(win32_runtime_t *rt) {
     (void)rt;
     memset(g_handles, 0, sizeof(g_handles));
+    memset(g_files, 0, sizeof(g_files));
     memset(g_sync, 0, sizeof(g_sync));
     memset(g_vallocs, 0, sizeof(g_vallocs));
     memset(g_heap_blocks, 0, sizeof(g_heap_blocks));
@@ -624,12 +635,11 @@ static uint64_t k32_GetStdHandle(const uint64_t *args) {
     return WIN32_INVALID_HANDLE_VALUE;
 }
 
-/* CreateFileA opens a read-only snapshot of an existing file, or with
- * CREATE_NEW an empty file it creates. Access, share mode, flags and
- * security attributes are validated and enforced against the handle table;
- * anything this layer cannot actually do (write access, overlapped I/O,
- * delete-on-close, ACLs, truncating) fails instead of being silently
- * ignored. */
+/* CreateFileA opens, creates or truncates a file of up to
+ * K32_MAX_FILE_BYTES. Access, share mode, flags and security attributes are
+ * validated and enforced against the handle table; anything this layer
+ * cannot actually do (delete access, attribute writes, overlapped I/O,
+ * delete-on-close, ACLs) fails instead of being silently ignored. */
 #define K32_ACCESS_KNOWN_MASK \
     (WIN32_GENERIC_READ | WIN32_GENERIC_WRITE | WIN32_GENERIC_EXECUTE | \
      WIN32_GENERIC_ALL | WIN32_MAXIMUM_ALLOWED | \
@@ -639,13 +649,12 @@ static uint64_t k32_GetStdHandle(const uint64_t *args) {
      WIN32_FILE_APPEND_DATA | WIN32_FILE_READ_EA | WIN32_FILE_WRITE_EA | \
      WIN32_FILE_EXECUTE | WIN32_FILE_READ_ATTRIBUTES | \
      WIN32_FILE_WRITE_ATTRIBUTES)
-#define K32_ACCESS_WRITE_MASK \
-    (WIN32_GENERIC_WRITE | WIN32_GENERIC_ALL | \
-     WIN32_ACCESS_SYSTEM_SECURITY | WIN32_DELETE | WIN32_WRITE_DAC | \
-     WIN32_WRITE_OWNER | WIN32_FILE_WRITE_DATA | \
-     WIN32_FILE_APPEND_DATA | WIN32_FILE_WRITE_EA | \
+#define K32_ACCESS_DENIED_MASK \
+    (WIN32_GENERIC_ALL | WIN32_ACCESS_SYSTEM_SECURITY | WIN32_DELETE | \
+     WIN32_WRITE_DAC | WIN32_WRITE_OWNER | WIN32_FILE_WRITE_EA | \
      WIN32_FILE_WRITE_ATTRIBUTES)
-#define K32_ACCESS_GRANTABLE_MASK \
+#define K32_ACCESS_WRITE_MASK (WIN32_FILE_WRITE_DATA | WIN32_FILE_APPEND_DATA)
+#define K32_ACCESS_READ_MASK \
     (WIN32_FILE_READ_DATA | WIN32_FILE_READ_EA | WIN32_FILE_EXECUTE | \
      WIN32_FILE_READ_ATTRIBUTES | WIN32_READ_CONTROL | WIN32_SYNCHRONIZE)
 /* Attribute bits (low 23) plus the FILE_FLAG_* top byte; bit 23 unused. */
@@ -677,13 +686,19 @@ static uint32_t k32_normalize_access(uint32_t desired, uint32_t *out_granted)
     if ((desired & ~K32_ACCESS_KNOWN_MASK) != 0U) {
         return WIN32_ERROR_INVALID_PARAMETER;
     }
-    if ((desired & K32_ACCESS_WRITE_MASK) != 0U) {
+    if ((desired & K32_ACCESS_DENIED_MASK) != 0U) {
         return WIN32_ERROR_ACCESS_DENIED;
     }
-    uint32_t granted = desired & K32_ACCESS_GRANTABLE_MASK;
+    uint32_t granted = desired & (K32_ACCESS_READ_MASK | K32_ACCESS_WRITE_MASK);
     if ((desired & WIN32_GENERIC_READ) != 0U) {
         granted |= WIN32_FILE_READ_DATA | WIN32_FILE_READ_EA |
                    WIN32_FILE_READ_ATTRIBUTES | WIN32_READ_CONTROL |
+                   WIN32_SYNCHRONIZE;
+    }
+    if ((desired & WIN32_GENERIC_WRITE) != 0U) {
+        /* Without FILE_WRITE_EA and FILE_WRITE_ATTRIBUTES, which no call
+         * here could use. */
+        granted |= K32_ACCESS_WRITE_MASK | WIN32_READ_CONTROL |
                    WIN32_SYNCHRONIZE;
     }
     if ((desired & WIN32_GENERIC_EXECUTE) != 0U) {
@@ -691,7 +706,7 @@ static uint32_t k32_normalize_access(uint32_t desired, uint32_t *out_granted)
                    WIN32_READ_CONTROL | WIN32_SYNCHRONIZE;
     }
     if ((desired & WIN32_MAXIMUM_ALLOWED) != 0U) {
-        granted |= K32_ACCESS_GRANTABLE_MASK;
+        granted |= K32_ACCESS_READ_MASK;
     }
     *out_granted = granted;
     return WIN32_ERROR_SUCCESS;
@@ -744,26 +759,114 @@ static int k32_path_equal(const char *a, const char *b)
     }
 }
 
-/* Write/delete access is never granted, so only read sharing can
- * conflict between two open handles. */
+/* Delete access is never granted, so only reads and writes can conflict
+ * between two open handles. */
 static int k32_share_conflict(const char *path, uint32_t granted,
                               uint32_t share_mode)
 {
+    static const struct { uint32_t access, share; } rules[] = {
+        { WIN32_FILE_READ_DATA, WIN32_FILE_SHARE_READ },
+        { K32_ACCESS_WRITE_MASK, WIN32_FILE_SHARE_WRITE },
+    };
     for (uint32_t i = 3U; i < K32_MAX_HANDLES; ++i) {
-        if (g_handles[i].kind != HND_FILE_RO ||
-            !k32_path_equal(g_handles[i].path, path)) {
+        const k32_handle_entry_t *ent = &g_handles[i];
+        if (ent->kind != HND_FILE ||
+            !k32_path_equal(g_files[ent->file_idx].path, path)) {
             continue;
         }
-        if ((granted & WIN32_FILE_READ_DATA) != 0U &&
-            (g_handles[i].share_mode & WIN32_FILE_SHARE_READ) == 0U) {
-            return 1;
-        }
-        if ((g_handles[i].granted_access & WIN32_FILE_READ_DATA) != 0U &&
-            (share_mode & WIN32_FILE_SHARE_READ) == 0U) {
-            return 1;
+        for (size_t r = 0U; r < sizeof(rules) / sizeof(rules[0]); ++r) {
+            if (((granted & rules[r].access) != 0U && (ent->share_mode & rules[r].share) == 0U) ||
+                ((ent->granted_access & rules[r].access) != 0U && (share_mode & rules[r].share) == 0U)) {
+                return 1;
+            }
         }
     }
     return 0;
+}
+
+/* The open file path names, or K32_MAX_HANDLES. */
+static uint32_t k32_file_find(const char *path)
+{
+    uint32_t i = 0U;
+    while (i < K32_MAX_HANDLES &&
+           (g_files[i].refs == 0U || !k32_path_equal(g_files[i].path, path))) {
+        ++i;
+    }
+    return i;
+}
+
+/* Room for need bytes, need <= K32_MAX_FILE_BYTES. The pool cannot free the
+ * old buffer, so capacity doubles. */
+static int k32_file_reserve(win32_runtime_t *rt, k32_file_t *file, size_t need)
+{
+    size_t cap = 4096U;
+    void *data = NULL;
+    if (need <= file->cap) {
+        return 1;
+    }
+    while (cap < need) {
+        cap *= 2U;
+    }
+    if (mem_pool_alloc(rt->pool, cap, 16U, &data) != ERR_OK) {
+        return 0;
+    }
+    if (file->size > 0U) {
+        memcpy(data, file->data, file->size);
+    }
+    file->data = (uint8_t *)data;
+    file->cap = cap;
+    return 1;
+}
+
+/* A CreateFileA disposition: file_write with no data. */
+static uint32_t k32_file_dispose(win32_runtime_t *rt, const char *path, uint32_t flags)
+{
+    size_t done = 0U;
+    return rt->hooks->file_write(rt->hooks->ctx, path, 0ULL, NULL, 0U, flags, &done);
+}
+
+/* Reads path into file, or creates it when missing and creation allows. */
+static uint32_t k32_file_load(win32_runtime_t *rt, k32_file_t *file, const char *path,
+                              uint32_t creation, int writes, int plain, int *existed)
+{
+    const size_t mark = mem_pool_mark(rt->pool);
+    void *buf = NULL;
+    if (mem_pool_alloc(rt->pool, K32_MAX_FILE_BYTES, 16U, &buf) != ERR_OK) {
+        return WIN32_ERROR_NOT_ENOUGH_MEMORY;
+    }
+    size_t size = 0U;
+    uint32_t err = rt->hooks->file_read(
+        rt->hooks->ctx, path, (uint8_t *)buf, K32_MAX_FILE_BYTES, &size);
+    *existed = (err == WIN32_ERROR_SUCCESS);
+    if (err == WIN32_ERROR_FILE_NOT_FOUND && creation != WIN32_OPEN_EXISTING) {
+        size = 0U;
+        if (!writes && rt->hooks->file_create == NULL) {
+            err = WIN32_ERROR_ACCESS_DENIED;
+        } else if (!plain) {
+            err = WIN32_ERROR_NOT_SUPPORTED;
+        } else if (writes) {
+            err = k32_file_dispose(rt, path, WIN32_HOOK_WRITE_CREATE | WIN32_HOOK_WRITE_EXCL);
+        } else {
+            err = rt->hooks->file_create(rt->hooks->ctx, path);
+        }
+    } else if (err == WIN32_ERROR_SUCCESS && creation == WIN32_CREATE_NEW) {
+        err = WIN32_ERROR_FILE_EXISTS;
+    } else if (err == WIN32_ERROR_SUCCESS && size > K32_MAX_FILE_BYTES) {
+        err = WIN32_ERROR_NOT_ENOUGH_MEMORY;
+    }
+    if (err != WIN32_ERROR_SUCCESS) {
+        (void)mem_pool_rollback(rt->pool, mark);
+        return err;
+    }
+    /* Shrink the arena reservation from the 64 KiB cap to the actual size;
+     * the buffer is the latest allocation. */
+    const size_t aligned_mark = (mark + 15U) & ~(size_t)15U;
+    const size_t kept = (((size != 0U) ? size : 1U) + 15U) & ~(size_t)15U;
+    (void)mem_pool_rollback(rt->pool, aligned_mark + kept);
+    file->data = (uint8_t *)buf;
+    file->size = size;
+    file->cap = kept;
+    return WIN32_ERROR_SUCCESS;
 }
 
 static uint64_t k32_CreateFileA(const uint64_t *args) {
@@ -830,12 +933,18 @@ static uint64_t k32_CreateFileA(const uint64_t *args) {
         win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
         return WIN32_INVALID_HANDLE_VALUE;
     }
-    if (creation == WIN32_CREATE_ALWAYS ||
-        creation == WIN32_TRUNCATE_EXISTING) {
-        win32_set_last_error(rt, WIN32_ERROR_NOT_SUPPORTED);
+    const int writes = (granted & K32_ACCESS_WRITE_MASK) != 0U;
+    const int truncates = creation == WIN32_CREATE_ALWAYS ||
+                          creation == WIN32_TRUNCATE_EXISTING;
+    /* A new file would need these applied: refuse, do not drop them. */
+    const int plain = args[6] == 0ULL && (flags & K32_CREATE_UNSUPPORTED_MASK) == 0U;
+    if (truncates && (granted & WIN32_FILE_WRITE_DATA) == 0U) {
+        win32_set_last_error(rt, WIN32_ERROR_ACCESS_DENIED);
         return WIN32_INVALID_HANDLE_VALUE;
     }
-    if (rt->hooks == NULL || rt->hooks->file_read == NULL) {
+    if (rt->hooks == NULL || rt->hooks->file_read == NULL ||
+        (writes && rt->hooks->file_write == NULL) ||
+        (creation == WIN32_CREATE_ALWAYS && !plain)) {
         win32_set_last_error(rt, WIN32_ERROR_NOT_SUPPORTED);
         return WIN32_INVALID_HANDLE_VALUE;
     }
@@ -856,63 +965,49 @@ static uint64_t k32_CreateFileA(const uint64_t *args) {
         return WIN32_INVALID_HANDLE_VALUE;
     }
 
-    const size_t mark = mem_pool_mark(rt->pool);
-    void *buf = NULL;
-    if (mem_pool_alloc(rt->pool, K32_MAX_FILE_BYTES, 16U, &buf) != ERR_OK) {
-        win32_set_last_error(rt, WIN32_ERROR_NOT_ENOUGH_MEMORY);
-        return WIN32_INVALID_HANDLE_VALUE;
+    /* The handle and the file object are chosen above and here, before a hook
+     * may change the disk; nothing after a successful change can fail. */
+    uint32_t idx = k32_file_find(path);
+    int existed = (idx != K32_MAX_HANDLES);
+    if (!existed) {
+        idx = 0U;
+        while (g_files[idx].refs != 0U) {
+            ++idx;
+        }
     }
+    k32_file_t *file = &g_files[idx];
 
-    size_t read_size = 0U;
-    uint32_t err = rt->hooks->file_read(
-        rt->hooks->ctx, path, (uint8_t *)buf, K32_MAX_FILE_BYTES, &read_size);
-    int created = 0;
-    if (err == WIN32_ERROR_FILE_NOT_FOUND && creation == WIN32_CREATE_NEW &&
-        rt->hooks->file_create != NULL) {
-        read_size = 0U;
-        /* A new file would need these applied: refuse, do not drop them. */
-        err = (args[6] != 0ULL || (flags & K32_CREATE_UNSUPPORTED_MASK) != 0U)
-                  ? WIN32_ERROR_NOT_SUPPORTED
-                  : rt->hooks->file_create(rt->hooks->ctx, path);
-        created = (err == WIN32_ERROR_SUCCESS);
+    uint32_t err = WIN32_ERROR_SUCCESS;
+    if (truncates) {
+        err = k32_file_dispose(rt, path, WIN32_HOOK_WRITE_TRUNC);
+        existed = (err == WIN32_ERROR_SUCCESS);
+        if (err == WIN32_ERROR_FILE_NOT_FOUND && creation == WIN32_CREATE_ALWAYS) {
+            err = k32_file_dispose(rt, path, WIN32_HOOK_WRITE_CREATE | WIN32_HOOK_WRITE_EXCL);
+        }
+        if (err == WIN32_ERROR_SUCCESS) {
+            file->size = 0U;
+        }
+    } else if (!existed) {
+        err = k32_file_load(rt, file, path, creation, writes, plain, &existed);
+    } else if (creation == WIN32_CREATE_NEW) {
+        err = WIN32_ERROR_FILE_EXISTS;
     }
     if (err != WIN32_ERROR_SUCCESS) {
-        (void)mem_pool_rollback(rt->pool, mark);
-        if (err == WIN32_ERROR_FILE_NOT_FOUND &&
-            creation != WIN32_OPEN_EXISTING) {
-            /* OPEN_ALWAYS, or CREATE_NEW with no file_create hook. */
-            err = WIN32_ERROR_ACCESS_DENIED;
-        }
         win32_set_last_error(rt, err);
         return WIN32_INVALID_HANDLE_VALUE;
     }
-    if (read_size > K32_MAX_FILE_BYTES) {
-        (void)mem_pool_rollback(rt->pool, mark);
-        win32_set_last_error(rt, WIN32_ERROR_NOT_ENOUGH_MEMORY);
-        return WIN32_INVALID_HANDLE_VALUE;
-    }
-    if (creation == WIN32_CREATE_NEW && !created) {
-        (void)mem_pool_rollback(rt->pool, mark);
-        win32_set_last_error(rt, WIN32_ERROR_FILE_EXISTS);
-        return WIN32_INVALID_HANDLE_VALUE;
-    }
 
-    /* Shrink the arena reservation from the 64 KiB cap to the actual
-     * snapshot size; the buffer is the latest allocation. */
-    const size_t aligned_mark = (mark + 15U) & ~(size_t)15U;
-    const size_t kept =
-        (((read_size != 0U) ? read_size : 1U) + 15U) & ~(size_t)15U;
-    (void)mem_pool_rollback(rt->pool, aligned_mark + kept);
-
-    g_handles[slot].kind = HND_FILE_RO;
-    g_handles[slot].data = (uint8_t *)buf;
-    g_handles[slot].size = read_size;
+    if (file->refs++ == 0U) {
+        memcpy(file->path, path, path_len + 1U);
+    }
+    g_handles[slot].kind = HND_FILE;
+    g_handles[slot].file_idx = idx;
     g_handles[slot].pos = 0U;
     g_handles[slot].granted_access = granted;
     g_handles[slot].share_mode = share_mode;
     g_handles[slot].inherit = inherit;
-    memcpy(g_handles[slot].path, path, path_len + 1U);
-    win32_set_last_error(rt, (creation == WIN32_OPEN_ALWAYS)
+    win32_set_last_error(rt, (existed && (creation == WIN32_OPEN_ALWAYS ||
+                                          creation == WIN32_CREATE_ALWAYS))
                                  ? WIN32_ERROR_ALREADY_EXISTS
                                  : WIN32_ERROR_SUCCESS);
     return encode_handle(slot, g_handles[slot].gen);
@@ -1006,7 +1101,7 @@ static uint64_t k32_ReadFile(const uint64_t *args) {
         win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
         return WIN32_TRUE;
     }
-    if (ent->kind != HND_FILE_RO) {
+    if (ent->kind != HND_FILE) {
         win32_set_last_error(rt, WIN32_ERROR_INVALID_HANDLE);
         return WIN32_FALSE;
     }
@@ -1015,10 +1110,11 @@ static uint64_t k32_ReadFile(const uint64_t *args) {
         return WIN32_FALSE;
     }
 
-    const size_t avail = (ent->pos < ent->size) ? (ent->size - ent->pos) : 0U;
+    const k32_file_t *file = &g_files[ent->file_idx];
+    const size_t avail = (ent->pos < file->size) ? (file->size - ent->pos) : 0U;
     const size_t take = ((size_t)to_read < avail) ? (size_t)to_read : avail;
     if (take > 0U) {
-        memcpy(buf, ent->data + ent->pos, take);
+        memcpy(buf, file->data + ent->pos, take);
         ent->pos += take;
     }
     if (out_read != NULL) {
@@ -1026,6 +1122,51 @@ static uint64_t k32_ReadFile(const uint64_t *args) {
     }
     win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
     return WIN32_TRUE;
+}
+
+/* Writes to an open file: at the end with FILE_APPEND_DATA alone, else at
+ * the handle's position. The memory is there before the disk changes. */
+static uint32_t k32_file_write(win32_runtime_t *rt, k32_handle_entry_t *ent,
+                               const uint8_t *buf, size_t size, size_t *out_written)
+{
+    k32_file_t *file = &g_files[ent->file_idx];
+    const int append = (ent->granted_access & WIN32_FILE_WRITE_DATA) == 0U;
+    const size_t at = append ? file->size : ent->pos;
+    if (size == 0U) {
+        return WIN32_ERROR_SUCCESS;
+    }
+    if (rt->hooks == NULL || rt->hooks->file_write == NULL) {
+        return WIN32_ERROR_NOT_SUPPORTED;
+    }
+    if (at >= K32_MAX_FILE_BYTES) {
+        return WIN32_ERROR_NOT_ENOUGH_MEMORY;
+    }
+    if (size > K32_MAX_FILE_BYTES - at) {
+        size = K32_MAX_FILE_BYTES - at;
+    }
+    if (!k32_file_reserve(rt, file, at + size)) {
+        return WIN32_ERROR_NOT_ENOUGH_MEMORY;
+    }
+
+    size_t done = 0U;
+    const uint32_t err = rt->hooks->file_write(
+        rt->hooks->ctx, file->path, at, buf, size,
+        append ? WIN32_HOOK_WRITE_APPEND : 0U, &done);
+    if (done > size) {
+        done = size;
+    }
+    if (done > 0U) {
+        if (at > file->size) {
+            memset(file->data + file->size, 0, at - file->size);
+        }
+        memcpy(file->data + at, buf, done);
+        if (at + done > file->size) {
+            file->size = at + done;
+        }
+        ent->pos = at + done;
+    }
+    *out_written = done;
+    return err;
 }
 
 static uint64_t k32_WriteFile(const uint64_t *args) {
@@ -1043,18 +1184,30 @@ static uint64_t k32_WriteFile(const uint64_t *args) {
         win32_set_last_error(rt, WIN32_ERROR_NOT_SUPPORTED);
         return WIN32_FALSE;
     }
-    const k32_handle_entry_t *ent = resolve_handle(h);
+    k32_handle_entry_t *ent = resolve_handle(h);
     if (ent == NULL) {
         win32_set_last_error(rt, WIN32_ERROR_INVALID_HANDLE);
         return WIN32_FALSE;
     }
-    if (ent->kind != HND_CONSOLE_OUT && ent->kind != HND_CONSOLE_ERR) {
+    const int to_file = ent->kind == HND_FILE &&
+                        (ent->granted_access & K32_ACCESS_WRITE_MASK) != 0U;
+    if (!to_file && ent->kind != HND_CONSOLE_OUT && ent->kind != HND_CONSOLE_ERR) {
         win32_set_last_error(rt, WIN32_ERROR_ACCESS_DENIED);
         return WIN32_FALSE;
     }
     if (buf == NULL && to_write > 0U) {
         win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
         return WIN32_FALSE;
+    }
+
+    if (to_file) {
+        size_t done = 0U;
+        const uint32_t err = k32_file_write(rt, ent, (const uint8_t *)buf, to_write, &done);
+        if (out_written != NULL) {
+            *out_written = (uint32_t)done;
+        }
+        win32_set_last_error(rt, err);
+        return (err == WIN32_ERROR_SUCCESS) ? WIN32_TRUE : WIN32_FALSE;
     }
 
     if (to_write > 0U) {
@@ -1094,34 +1247,34 @@ static uint64_t k32_CloseHandle(const uint64_t *args) {
             memset(obj, 0, sizeof(*obj));
         }
     }
+    if (ent->kind == HND_FILE && --g_files[ent->file_idx].refs == 0U) {
+        memset(&g_files[ent->file_idx], 0, sizeof(g_files[ent->file_idx]));
+    }
     ent->kind = HND_NONE;
-    ent->data = NULL;
-    ent->size = 0U;
     ent->pos = 0U;
     ent->granted_access = 0U;
     ent->share_mode = 0U;
     ent->inherit = 0U;
     ent->sync_idx = 0U;
-    ent->path[0] = '\0';
+    ent->file_idx = 0U;
     ++ent->gen;
     win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
     return WIN32_TRUE;
 }
 
-/* Accepts any open disk file. Windows wants GENERIC_WRITE, which this layer
- * never grants, so there the call could not succeed; here it flushes the
- * file's volume, which is what makes a CREATE_NEW or DeleteFileA durable. */
+/* Accepts any open disk file, where Windows wants GENERIC_WRITE. It flushes
+ * the file's volume, which also makes a CREATE_NEW or DeleteFileA durable. */
 static uint64_t k32_FlushFileBuffers(const uint64_t *args) {
     win32_runtime_t *rt = win32_runtime_active();
     const k32_handle_entry_t *ent = resolve_handle(args[0]);
-    if (ent == NULL || ent->kind != HND_FILE_RO) {
+    if (ent == NULL || ent->kind != HND_FILE) {
         win32_set_last_error(rt, WIN32_ERROR_INVALID_HANDLE);
         return WIN32_FALSE;
     }
     const uint32_t err =
         (rt == NULL || rt->hooks == NULL || rt->hooks->file_sync == NULL)
             ? WIN32_ERROR_NOT_SUPPORTED
-            : rt->hooks->file_sync(rt->hooks->ctx, ent->path);
+            : rt->hooks->file_sync(rt->hooks->ctx, g_files[ent->file_idx].path);
     win32_set_last_error(rt, err);
     return (err == WIN32_ERROR_SUCCESS) ? WIN32_TRUE : WIN32_FALSE;
 }
@@ -1140,16 +1293,9 @@ static uint64_t k32_DeleteFileA(const uint64_t *args) {
     } else if (w32_strlen(path) >= K32_MAX_PATH_BYTES) {
         err = WIN32_ERROR_FILENAME_EXCED_RANGE;
     } else {
-        for (uint32_t i = 3U; i < K32_MAX_HANDLES; ++i) {
-            if (g_handles[i].kind == HND_FILE_RO &&
-                k32_path_equal(g_handles[i].path, path)) {
-                err = WIN32_ERROR_SHARING_VIOLATION;
-                break;
-            }
-        }
-        if (err == WIN32_ERROR_SUCCESS) {
-            err = rt->hooks->file_delete(rt->hooks->ctx, path);
-        }
+        err = (k32_file_find(path) != K32_MAX_HANDLES)
+                  ? WIN32_ERROR_SHARING_VIOLATION
+                  : rt->hooks->file_delete(rt->hooks->ctx, path);
     }
     win32_set_last_error(rt, err);
     return (err == WIN32_ERROR_SUCCESS) ? WIN32_TRUE : WIN32_FALSE;
@@ -1254,14 +1400,11 @@ static uint32_t k32_handle_slot_free(void) {
 static uint64_t k32_sync_handle_commit(uint32_t slot, uint32_t obj, int is_mutex, uint8_t inherit) {
     k32_handle_entry_t *ent = &g_handles[slot];
     ent->kind = is_mutex ? HND_MUTEX : HND_EVENT;
-    ent->data = NULL;
-    ent->size = 0U;
     ent->pos = 0U;
     ent->granted_access = is_mutex ? WIN32_MUTEX_ALL_ACCESS : WIN32_EVENT_ALL_ACCESS;
     ent->share_mode = 0U;
     ent->inherit = inherit;
     ent->sync_idx = obj;
-    ent->path[0] = '\0';
     return encode_handle(slot, ent->gen);
 }
 

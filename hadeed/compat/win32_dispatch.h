@@ -35,6 +35,13 @@ typedef struct {
     int         valid;
 } win32_last_shim_t;
 
+/* file_write flags, with the values and meaning of FAT32_WRITE_* in
+ * kernel/fat32.h. */
+#define WIN32_HOOK_WRITE_CREATE 0x01U /* create the file when it is missing */
+#define WIN32_HOOK_WRITE_TRUNC  0x02U /* replace the whole content */
+#define WIN32_HOOK_WRITE_APPEND 0x04U /* write at the end; offset is ignored */
+#define WIN32_HOOK_WRITE_EXCL   0x08U /* fail with FILE_EXISTS if it exists */
+
 typedef struct {
     void *ctx;
     void (*log_text)(void *ctx, const char *s);
@@ -81,10 +88,16 @@ typedef struct {
     /* Changes to files, by the paths file_read takes. Each returns
      * WIN32_ERROR_SUCCESS or a Win32 error, and NULL means the platform
      * cannot do it. file_create makes a new empty file; file_sync flushes
-     * the volume that holds path; file_delete removes a file. */
+     * the volume that holds path; file_delete removes a file; file_write
+     * writes size bytes at offset, zero-filling any gap after the old end.
+     * The caller sets *out_written to 0; file_write stores the bytes written,
+     * on an error too. With size 0, CREATE and TRUNC still take effect. */
     uint32_t (*file_create)(void *ctx, const char *path);
     uint32_t (*file_sync)(void *ctx, const char *path);
     uint32_t (*file_delete)(void *ctx, const char *path);
+    uint32_t (*file_write)(void *ctx, const char *path, uint64_t offset,
+                           const uint8_t *data, size_t size, uint32_t flags,
+                           size_t *out_written);
 } win32_platform_hooks_t;
 
 #ifndef PE_FREESTANDING

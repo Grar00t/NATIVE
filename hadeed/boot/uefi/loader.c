@@ -102,6 +102,8 @@ static uint64_t map_capacity = MAP_BYTES;
 static int boot_services_live = 1;
 static uint8_t e820[E820_MAX * E820_ENTRY_SIZE] __attribute__((aligned(8)));
 static uint32_t e820_count;
+/* Read from the ACPI tables before boot services end, for the kernel. */
+static struct acpi_power power;
 static uint64_t loader_pml4;
 static uint64_t fb_base;
 static uint32_t fb_pitch;
@@ -398,7 +400,9 @@ __attribute__((noreturn)) static void finish(void)
     wr16(video + 6, mode_w);
     wr16(video + 8, mode_h);
 
-    wr64((uint8_t *)(uintptr_t)BOOT_INFO_ADDR, BOOT_INFO_UEFI);
+    struct boot_info *boot = (struct boot_info *)(uintptr_t)BOOT_INFO_ADDR;
+    boot->magic = BOOT_INFO_UEFI;
+    copy_bytes((uint8_t *)&boot->power, (const uint8_t *)&power, sizeof power);
 
     uint8_t *gdt = (uint8_t *)(uintptr_t)GDT_ADDRESS;
     for (unsigned i = 0; i < GDT_WORDS; ++i) wr64(gdt + i * 8U, gdt_words[i]);
@@ -532,6 +536,20 @@ static int guid_equal(const efi_guid *a, const efi_guid *b)
     return 1;
 }
 
+/* The address of the ACPI root pointer, the 2.0 one when there is one, or 0. */
+static uint64_t find_rsdp(void)
+{
+    static const efi_guid acpi20 = EFI_ACPI_20_TABLE_GUID;
+    static const efi_guid acpi10 = EFI_ACPI_TABLE_GUID;
+    uint64_t rsdp = 0;
+    for (uint64_t i = 0; i < st->number_of_table_entries; ++i) {
+        const efi_config_table *t = &st->configuration_table[i];
+        if (guid_equal(&t->vendor_guid, &acpi20)) return (uint64_t)(uintptr_t)t->vendor_table;
+        if (guid_equal(&t->vendor_guid, &acpi10) && !rsdp) rsdp = (uint64_t)(uintptr_t)t->vendor_table;
+    }
+    return rsdp;
+}
+
 /* 0 when no key is waiting, KEY_OTHER for a key with no character, KEY_ESC,
  * '\r', or the upper-case letter of a letter key. */
 static unsigned MAYBE_UNUSED read_key(void)
@@ -571,8 +589,6 @@ static efi_status kernel_integrity_halt(uint64_t expected, uint64_t actual)
 static void show_diagnostics(void)
 {
     static const efi_guid gop_guid = EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID;
-    static const efi_guid acpi20 = EFI_ACPI_20_TABLE_GUID;
-    static const efi_guid acpi10 = EFI_ACPI_TABLE_GUID;
     uint64_t size = 0, key = 0, stride = 0;
     efi_gop *gop = NULL;
 
@@ -617,12 +633,7 @@ static void show_diagnostics(void)
         say("HADEED_UEFI_DIAG gop none\n");
     }
     {
-        uint64_t rsdp = 0;
-        for (uint64_t i = 0; i < st->number_of_table_entries; ++i) {
-            const efi_config_table *t = &st->configuration_table[i];
-            if (guid_equal(&t->vendor_guid, &acpi20)) { rsdp = (uint64_t)(uintptr_t)t->vendor_table; break; }
-            if (guid_equal(&t->vendor_guid, &acpi10) && !rsdp) rsdp = (uint64_t)(uintptr_t)t->vendor_table;
-        }
+        const uint64_t rsdp = find_rsdp();
         if (rsdp) say_kv("HADEED_UEFI_DIAG acpi rsdp ", rsdp);
         else say("HADEED_UEFI_DIAG acpi none\n");
     }
@@ -792,6 +803,9 @@ efi_status efi_main(efi_handle image, efi_system_table *system_table)
             return kernel_integrity_halt(expected, actual);
     }
     if (!boot_menu()) return EFI_SUCCESS;
+    /* The firmware maps every ACPI table; the kernel may not reach them. */
+    if (!acpi_power_read(find_rsdp(), ~0ULL, &power))
+        say("HADEED_UEFI_NOTE no ACPI power tables\n");
 
     const uint64_t stack = allocate_outside(STACK_PAGES);
     if (!stack) {

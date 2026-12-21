@@ -1,6 +1,8 @@
 /* Copyright (c) 2026 Sulaiman Alshammari. MIT; see ../../LICENSE.
  * File probe: DeleteFileA, FlushFileBuffers and CREATE_NEW on VICTIM.TXT and
- * GONE.BIN of a FAT32 D:. Leaves VICTIM.TXT new and empty, GONE.BIN deleted. */
+ * GONE.BIN of a FAT32 D:, and writes. Leaves VICTIM.TXT new and empty,
+ * GONE.BIN deleted, "one two" and a newline in WROTE.TXT, and 5000 bytes of
+ * 'w' in SUB/DEEP.TXT. */
 #include "probe_win32.h"
 
 static int failures;
@@ -14,6 +16,52 @@ static void check(const char *what, int ok)
 static HANDLE open_file(const char *name, DWORD creation)
 {
     return CreateFileA(name, GENERIC_READ, FILE_SHARE_ALL, NULL, creation, 0, NULL);
+}
+
+static HANDLE open_for(const char *name, DWORD access, DWORD creation)
+{
+    return CreateFileA(name, access, FILE_SHARE_ALL, NULL, creation, 0, NULL);
+}
+
+static int put(HANDLE h, const char *s, DWORD n)
+{
+    DWORD done = 99;
+    return WriteFile(h, s, n, &done, NULL) && done == n && GetLastError() == 0;
+}
+
+static void check_writes(void)
+{
+    static volatile char block[5000]; /* volatile: no memset to import */
+    char got[16];
+    DWORD n = 0;
+    HANDLE h = open_for("D:\\WROTE.TXT", GENERIC_READ | GENERIC_WRITE, CREATE_ALWAYS);
+    check("create always, new file", h != INVALID_HANDLE_VALUE && GetLastError() == 0);
+    check("write", put(h, "old content", 11));
+    check("close written file", CloseHandle(h));
+    h = open_for("D:\\WROTE.TXT", GENERIC_READ | GENERIC_WRITE, CREATE_ALWAYS);
+    check("create always, existing file", h != INVALID_HANDLE_VALUE && GetLastError() == 183);
+    check("write after truncate", put(h, "one", 3));
+    HANDLE a = open_for("D:\\WROTE.TXT", FILE_APPEND_DATA, OPEN_ALWAYS);
+    check("open always for append", a != INVALID_HANDLE_VALUE && GetLastError() == 183);
+    check("append", put(a, " two\n", 5));
+    check("read what another handle wrote", ReadFile(h, got, sizeof got, &n, NULL) && n == 5 && got[1] == 't');
+    check("flush writes", FlushFileBuffers(a) && CloseHandle(a) && CloseHandle(h));
+    h = open_for("D:\\WROTE.TXT", GENERIC_READ, OPEN_EXISTING);
+    check("read back", ReadFile(h, got, sizeof got, &n, NULL) && n == 8 && got[0] == 'o' && got[7] == '\n');
+    check("write to a read-only handle", !WriteFile(h, "x", 1, &n, NULL) && n == 0 && GetLastError() == 5);
+    check("close read handle", CloseHandle(h));
+    for (int i = 0; i < 5000; ++i) block[i] = 'w';
+    h = open_for("D:\\SUB\\DEEP.TXT", GENERIC_WRITE, CREATE_NEW);
+    check("create new for writing", h != INVALID_HANDLE_VALUE && GetLastError() == 0);
+    check("write several clusters", put(h, (const char *)block, 5000) && CloseHandle(h));
+    check("truncate missing file", open_for("D:\\NONE.TXT", GENERIC_WRITE, TRUNCATE_EXISTING) ==
+          INVALID_HANDLE_VALUE && GetLastError() == 2);
+    check("truncate missing file in SUB", open_for("D:\\SUB\\NONE.TXT", GENERIC_WRITE, TRUNCATE_EXISTING) ==
+          INVALID_HANDLE_VALUE && GetLastError() == 2);
+    check("truncate in missing directory", open_for("D:\\NODIR\\A.TXT", GENERIC_WRITE, TRUNCATE_EXISTING) ==
+          INVALID_HANDLE_VALUE && GetLastError() == 3);
+    check("create always in missing directory", open_for("D:\\NODIR\\A.TXT", GENERIC_WRITE, CREATE_ALWAYS) ==
+          INVALID_HANDLE_VALUE && GetLastError() == 3);
 }
 
 int main(void)
@@ -39,6 +87,7 @@ int main(void)
     check("delete directory", !DeleteFileA("D:\\SUB") && GetLastError() == 5);
     check("delete on unmounted drive", !DeleteFileA("C:\\VICTIM.TXT") && GetLastError() == 21);
     check("delete by bare name is on D:", DeleteFileA("GONE.BIN"));
+    check_writes();
     if (failures == 0) puts("DEL_PROBE=PASS");
     return failures;
 }

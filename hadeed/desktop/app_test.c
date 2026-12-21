@@ -174,6 +174,39 @@ static void keyboard_test(void)
     e = pop_key(&q); CHECK(e.repeat && input_key_command(&e) == DESKTOP_KEY_UP);
     CHECK(ps2_bytes(&q, (const unsigned char[]){0xe0, 0xc8}, 2) == 1); (void)pop_key(&q);
 
+    /* Window and terminal shortcuts. */
+    static const struct { unsigned char held[2], code; unsigned command; } shortcuts[] = {
+        {{0, 0x38}, 0x3e, DESKTOP_KEY_CLOSE},             /* Alt+F4 */
+        {{0xe0, 0x5b}, 0x20, DESKTOP_KEY_SHOW_DESKTOP},   /* GUI+D */
+        {{0xe0, 0x5b}, 0x12, DESKTOP_KEY_FILES},          /* GUI+E */
+        {{0xe0, 0x5b}, 0x39, DESKTOP_KEY_INPUT_LANGUAGE}, /* GUI+Space */
+        {{0, 0x1d}, 0x2e, DESKTOP_KEY_LINE_CANCEL},       /* Ctrl+C */
+        {{0, 0x1d}, 0x16, DESKTOP_KEY_LINE_ERASE},        /* Ctrl+U */
+        {{0, 0x1d}, 0x26, DESKTOP_KEY_CLEAR},             /* Ctrl+L */
+        {{0, 0x2a}, 0x3e, DESKTOP_KEY_NONE},              /* Shift+F4 */
+        {{0, 0x2a}, 0x26, DESKTOP_KEY_NONE},              /* Shift+L */
+    };
+    for (unsigned i = 0; i < sizeof shortcuts / sizeof shortcuts[0]; ++i) {
+        const unsigned char *held = shortcuts[i].held, code = shortcuts[i].code;
+        int alone = 0;
+        if (held[0]) (void)ps2_bytes(&q, held, 2); else (void)ps2_bytes(&q, held + 1, 1);
+        e = pop_key(&q); CHECK(!input_key_tap(&alone, &e));
+        (void)ps2_bytes(&q, &code, 1);
+        e = pop_key(&q); CHECK(input_key_command(&e) == shortcuts[i].command);
+        CHECK(!input_key_tap(&alone, &e));
+        (void)ps2_bytes(&q, (const unsigned char[]){(unsigned char)(code | 0x80U)}, 1);
+        e = pop_key(&q); CHECK(!input_key_tap(&alone, &e));
+        const unsigned char up[] = {held[0], (unsigned char)(held[1] | 0x80U)};
+        if (held[0]) (void)ps2_bytes(&q, up, 2); else (void)ps2_bytes(&q, up + 1, 1);
+        e = pop_key(&q); CHECK(!e.down && !input_key_tap(&alone, &e));
+    }
+    /* GUI by itself, also when held long enough to repeat. */
+    int alone = 0;
+    CHECK(ps2_bytes(&q, (const unsigned char[]){0xe0, 0x5b, 0xe0, 0x5b, 0xe0, 0xdb}, 6) == 3);
+    e = pop_key(&q); CHECK(!input_key_tap(&alone, &e));
+    e = pop_key(&q); CHECK(!input_key_tap(&alone, &e));
+    e = pop_key(&q); CHECK(input_key_tap(&alone, &e));
+
     /* GUI+Up and GUI+Down are window commands, once per press; GUI+Left does
      * not move the pointer. */
     CHECK(ps2_bytes(&q, (const unsigned char[]){0xe0, 0x5b, 0xe0, 0x48, 0xe0, 0x48, 0xe0, 0xc8,
@@ -355,9 +388,9 @@ static void layout_test(void)
         CHECK(same_box(task_box(slot, 0), boot_slots[slot]));
         CHECK(same_box(task_box(slot, 1), box_mirror_rtl(boot_slots[slot], SCREEN_W, 1)));
     }
-    CHECK(same_box(layout_launcher_menu(SCREEN_W, SCREEN_H, 0), (struct box){0, 490, 220, 240}));
-    CHECK(same_box(launcher_row_box(0, 0), (struct box){8, 498, 204, 32}));
-    CHECK(same_box(launcher_row_box(4, 1), (struct box){1024 - 8 - 204, 626, 204, 32}));
+    CHECK(same_box(layout_launcher_menu(SCREEN_W, SCREEN_H, 0), (struct box){0, 426, 220, 304}));
+    CHECK(same_box(launcher_row_box(0, 0), (struct box){8, 434, 204, 32}));
+    CHECK(same_box(launcher_row_box(4, 1), (struct box){1024 - 8 - 204, 562, 204, 32}));
     CHECK(same_box(layout_build_stamp(SCREEN_W, SCREEN_H, 0), (struct box){812, 702, 200, 16}));
     CHECK(same_box(layout_task_box(TASK_SLOT_COUNT, SCREEN_W, SCREEN_H, 0), (struct box){0, 0, 0, 0}));
 
@@ -383,6 +416,25 @@ static void layout_test(void)
             CHECK(rtl ? menu.x + menu.w == fw : menu.x == 0);
             for (int row = 0; row < LAUNCHER_ROWS; ++row)
                 CHECK(inside_box(layout_launcher_row(row, fw, fh, rtl), menu));
+            const struct box panel = layout_panel(fw, fh, rtl);
+            CHECK(inside_box(panel, work) && inside_box(layout_notice(fw, rtl), work));
+            struct box parts[PANEL_WEEK_DAYS * (PANEL_WEEKS + 1) + 7];
+            int n = 0;
+            for (int row = 0; row <= PANEL_WEEKS; ++row)
+                for (int day = 0; day < PANEL_WEEK_DAYS; ++day)
+                    parts[n++] = panel_day_box(panel, day, row, rtl);
+            for (int b = 0; b < 2; ++b) parts[n++] = panel_month_box(panel, b, rtl);
+            for (int b = 0; b < 2; ++b) parts[n++] = panel_power_box(panel, b, rtl);
+            for (int b = 0; b < 3; ++b) {
+                parts[n] = panel_sound_box(panel, b, rtl);
+                CHECK(inside_box(parts[n], panel_row_box(panel, 1)));
+                ++n;
+            }
+            for (int a = 0; a < n; ++a) {
+                CHECK(inside_box(parts[a], panel));
+                for (int c = a + 1; c < n; ++c) CHECK(!overlap(parts[a], parts[c]));
+            }
+            CHECK((panel_day_box(panel, 0, 1, rtl).x > panel_day_box(panel, 6, 1, rtl).x) == rtl);
             const struct box stamp = layout_build_stamp(fw, fh, rtl);
             CHECK(inside_box(stamp, work));
             for (int a = 0; a < 6; ++a) {
