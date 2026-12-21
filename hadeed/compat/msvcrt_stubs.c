@@ -162,6 +162,16 @@ static size_t msv_emit_u64(char *buf, size_t pos, size_t cap, uint64_t v,
     return pos;
 }
 
+static void msv_console_write(win32_runtime_t *rt, int is_stderr,
+                              const char *data, size_t len)
+{
+    if (rt != NULL && rt->hooks != NULL && rt->hooks->console_write != NULL) {
+        rt->hooks->console_write(rt->hooks->ctx, is_stderr, data, len);
+    } else {
+        w32_log(rt, data);
+    }
+}
+
 static int32_t msv_format_win64(win32_runtime_t *rt, uint64_t stream,
                                 const char *fmt, const uint8_t *ap,
                                 const uint64_t *arr, size_t arr_count)
@@ -270,7 +280,7 @@ static int32_t msv_format_win64(win32_runtime_t *rt, uint64_t stream,
 
     const size_t nterm = (pos < sizeof(buf)) ? pos : (sizeof(buf) - 1U);
     buf[nterm] = '\0';
-    w32_log(rt, buf);
+    msv_console_write(rt, fd == 2, buf, nterm);
     return (int32_t)pos;
 }
 
@@ -492,8 +502,8 @@ static uint64_t msv_puts(const uint64_t *args)
     if (s == NULL) {
         return (uint64_t)(int64_t)-1;
     }
-    w32_log(rt, s);
-    w32_log(rt, "\n");
+    msv_console_write(rt, 0, s, w32_strlen(s));
+    msv_console_write(rt, 0, "\n", 1U);
     return (uint64_t)(w32_strlen(s) + 1U);
 }
 
