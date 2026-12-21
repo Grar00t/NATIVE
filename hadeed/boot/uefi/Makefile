@@ -3,6 +3,7 @@
 # BOOTX64.EFI: the desktop kernel with a UEFI loader. Run from hadeed/:
 #   make -f boot/uefi/Makefile          build build/uefi/BOOTX64.EFI
 #   make -f boot/uefi/Makefile uefi-boot  boot it under OVMF from a GPT disk
+#   make -f boot/uefi/Makefile uefi-test  boot the two failure-path test builds
 #
 # uefi-boot builds a GPT disk with one FAT32 EFI System partition holding
 # EFI/BOOT/BOOTX64.EFI and HELLO.TXT, boots it with no network, and passes
@@ -32,7 +33,7 @@ PART_FIRST   := 2048
 PART_SECTORS := 131072
 DISK_SECTORS := 135168
 
-.PHONY: all uefi-boot FORCE
+.PHONY: all uefi-boot uefi-test uefi-test-stale-key uefi-test-small-map FORCE
 all: $(EFI)
 
 $(KERNEL): FORCE
@@ -50,18 +51,24 @@ $(EFI): $(BUILD)/loader.obj $(BUILD)/handoff.obj
 	$(LLD_LINK) /nologo /subsystem:efi_application /entry:efi_main /nodefaultlib \
 	    /out:$@ $(BUILD)/loader.obj $(BUILD)/handoff.obj
 
+# $(call esp_disk,efi,disk,esp,hello): a GPT disk whose one FAT32 EFI System
+# partition holds the EFI file as EFI/BOOT/BOOTX64.EFI and HELLO.TXT.
+define esp_disk
+rm -f $(2) $(3)
+printf 'HADEED FAT32 OK\n' > $(4)
+$(MKFS_FAT) -F 32 -s 1 -n HADEED -C $(3) $$(( $(PART_SECTORS) / 2 )) >/dev/null
+mmd -i $(3) ::/EFI ::/EFI/BOOT
+mcopy -i $(3) $(1) ::/EFI/BOOT/BOOTX64.EFI
+mcopy -i $(3) $(4) ::/HELLO.TXT
+truncate -s $$(( $(DISK_SECTORS) * 512 )) $(2)
+$(SGDISK) -n 1:$(PART_FIRST):+$(PART_SECTORS) -t 1:ef00 -c 1:HADEED $(2) >/dev/null
+$(SGDISK) -p $(2) | grep -q "^ *1 *$(PART_FIRST) " || { echo "uefi-disk: no partition 1" >&2; exit 1; }
+dd if=$(3) of=$(2) bs=512 seek=$(PART_FIRST) conv=notrunc status=none
+rm -f $(3)
+endef
+
 $(DISK): $(EFI) boot/uefi/Makefile
-	rm -f $@ $(BUILD)/esp.img
-	printf 'HADEED FAT32 OK\n' > $(BUILD)/hello.txt
-	$(MKFS_FAT) -F 32 -s 1 -n HADEED -C $(BUILD)/esp.img $$(( $(PART_SECTORS) / 2 )) >/dev/null
-	mmd -i $(BUILD)/esp.img ::/EFI ::/EFI/BOOT
-	mcopy -i $(BUILD)/esp.img $(EFI) ::/EFI/BOOT/BOOTX64.EFI
-	mcopy -i $(BUILD)/esp.img $(BUILD)/hello.txt ::/HELLO.TXT
-	truncate -s $$(( $(DISK_SECTORS) * 512 )) $@
-	$(SGDISK) -n 1:$(PART_FIRST):+$(PART_SECTORS) -t 1:ef00 -c 1:HADEED $@ >/dev/null
-	$(SGDISK) -p $@ | grep -q "^ *1 *$(PART_FIRST) " || { echo "uefi-disk: no partition 1" >&2; exit 1; }
-	dd if=$(BUILD)/esp.img of=$@ bs=512 seek=$(PART_FIRST) conv=notrunc status=none
-	rm -f $(BUILD)/esp.img
+	$(call esp_disk,$(EFI),$@,$(BUILD)/esp.img,$(BUILD)/hello.txt)
 
 uefi-boot: $(DISK)
 	@set -eu; log=$(abspath $(BUILD))/uefi-boot.log; : > $$log; \
@@ -78,5 +85,69 @@ uefi-boot: $(DISK)
 	grep -aq '^HADEED_UEFI_HANDOFF$$' $$log && grep -aq '^DISK_UEFI ahci0 partition ' $$log && \
 	    grep -aq 'HADEED_DESKTOP_READY' $$log || { echo "uefi-boot: failed; log $$log" >&2; exit 1; }; \
 	echo "uefi-boot: passed"
+
+# Test builds. Each variant has its own loader object, EFI file, disk, ESP
+# image, OVMF variable store and debugcon log, so the files of all and
+# uefi-boot are never rebuilt or overwritten by them.
+#   stale-key: every ExitBootServices call gets a wrong map key, so the
+#     loader must report the refusal and halt. The log proves the refusal
+#     path; the red squares on screen are not checked.
+#   small-map: the static memory-map buffer is 64 bytes, smaller than any
+#     OVMF map, so the desktop starts only if the AllocatePool growth works.
+VARIANTS := stale-key small-map
+$(BUILD)/loader-stale-key.obj: VARIANT_DEFS := -DHADEED_TEST_STALE_KEY
+$(BUILD)/loader-small-map.obj: VARIANT_DEFS := -DMAP_BYTES=64U
+
+$(BUILD)/loader-%.obj: boot/uefi/loader.c boot/uefi/uefi.h kernel/boot_info.h boot/uefi/Makefile
+	mkdir -p $(BUILD)
+	$(CLANG) $(EFI_CFLAGS) $(VARIANT_DEFS) -c boot/uefi/loader.c -o $@
+
+$(BUILD)/BOOTX64-%.EFI: $(BUILD)/loader-%.obj $(BUILD)/handoff.obj
+	$(LLD_LINK) /nologo /subsystem:efi_application /entry:efi_main /nodefaultlib \
+	    /out:$@ $(BUILD)/loader-$*.obj $(BUILD)/handoff.obj
+
+$(BUILD)/uefi-disk-%.img: $(BUILD)/BOOTX64-%.EFI boot/uefi/Makefile
+	$(call esp_disk,$<,$@,$(BUILD)/esp-$*.img,$(BUILD)/hello-$*.txt)
+
+.PRECIOUS: $(foreach v,$(VARIANTS),$(BUILD)/loader-$(v).obj $(BUILD)/BOOTX64-$(v).EFI $(BUILD)/uefi-disk-$(v).img)
+
+# $(call ovmf_run,variant,stop-regex): boots the variant's disk with no
+# network and a throwaway disk overlay, logging debugcon to uefi-variant.log,
+# until the log matches stop-regex, QEMU exits, or UEFI_BOOT_TIMEOUT seconds
+# pass; then stops QEMU and prints the log's result lines.
+define ovmf_run
+log=$(abspath $(BUILD))/uefi-$(1).log; : > $$log; \
+cp $(OVMF_VARS) $(BUILD)/vars-$(1).fd; \
+$(QEMU) -machine q35,accel=tcg -m 512M -nic none -snapshot \
+    -drive if=pflash,format=raw,readonly=on,file=$(OVMF_CODE) \
+    -drive if=pflash,format=raw,file=$(BUILD)/vars-$(1).fd \
+    -drive file=$(BUILD)/uefi-disk-$(1).img,format=raw -display none -serial none -monitor none \
+    -debugcon file:$$log -global isa-debugcon.iobase=0xe9 -no-reboot & qpid=$$!; \
+n=0; while [ $$n -lt $(UEFI_BOOT_TIMEOUT) ] && kill -0 $$qpid 2>/dev/null && \
+    ! grep -aEq '$(2)' $$log; do sleep 1; n=$$((n + 1)); done; \
+kill $$qpid 2>/dev/null || true; wait $$qpid 2>/dev/null || true; \
+grep -aE '^(HADEED_UEFI|HADEED_DESKTOP_READY|DISK_UEFI|DESKTOP_FAIL|EXC$$)' $$log || true
+endef
+
+uefi-test-stale-key: $(BUILD)/uefi-disk-stale-key.img
+	@set -eu; $(call ovmf_run,stale-key,^HADEED_UEFI_FAIL ExitBootServices refused$$|^HADEED_UEFI_HANDOFF$$|HADEED_DESKTOP_READY); \
+	grep -aqx 'HADEED_UEFI_FAIL ExitBootServices refused' $$log && \
+	    ! grep -aq 'HADEED_UEFI_HANDOFF' $$log && ! grep -aq 'HADEED_DESKTOP_READY' $$log || \
+	    { echo "uefi-test-stale-key: failed; log $$log" >&2; exit 1; }; \
+	echo "uefi-test-stale-key: passed"
+
+uefi-test-small-map: $(BUILD)/uefi-disk-small-map.img
+	@set -eu; $(call ovmf_run,small-map,HADEED_DESKTOP_READY|^DESKTOP_FAIL|^EXC$$|^HADEED_UEFI_FAIL); \
+	grep -aqx 'HADEED_UEFI_HANDOFF' $$log && grep -aq '^DISK_UEFI ahci0 partition ' $$log && \
+	    grep -aq 'HADEED_DESKTOP_READY' $$log && ! grep -aq '^HADEED_UEFI_FAIL' $$log && \
+	    ! grep -aq '^DESKTOP_FAIL' $$log && ! grep -aqx 'EXC' $$log || \
+	    { echo "uefi-test-small-map: failed; log $$log" >&2; exit 1; }; \
+	echo "uefi-test-small-map: passed"
+
+# One after the other, even under make -j: both build the same kernel and
+# each boots a QEMU.
+uefi-test:
+	$(MAKE) -f boot/uefi/Makefile uefi-test-stale-key
+	$(MAKE) -f boot/uefi/Makefile uefi-test-small-map
 
 FORCE:
