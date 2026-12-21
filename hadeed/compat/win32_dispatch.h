@@ -66,7 +66,18 @@ typedef struct {
      * on failure. NULL means no input source: reads fail
      * WIN32_ERROR_NOT_SUPPORTED instead of inventing input. */
     uint32_t (*console_read)(void *ctx, char *buf, size_t cap, size_t *out_len);
+    /* Enforce Win32 page protection on a page-aligned range. Return
+     * WIN32_ERROR_SUCCESS or a Win32 error. NULL means protection cannot
+     * be enforced: VirtualProtect fails instead of reporting success. */
+    uint32_t (*protect_memory)(void *ctx, uint64_t addr, uint64_t size,
+                               uint32_t protect);
 } win32_platform_hooks_t;
+
+#ifndef PE_FREESTANDING
+/* Host mprotect backend for protect_memory. */
+uint32_t win32_host_protect_memory(void *ctx, uint64_t addr, uint64_t size,
+                                   uint32_t protect);
+#endif
 
 typedef struct {
     mem_pool_t                   *pool;

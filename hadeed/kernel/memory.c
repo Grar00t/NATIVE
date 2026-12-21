@@ -10,6 +10,9 @@
 #define PTE_PWT 0x008UL
 #define PTE_PCD 0x010UL
 #define PTE_PS 0x080UL
+#define MEM_PTE_USER 0x004UL
+#define MEM_PTE_GLOBAL 0x100UL
+#define MEM_PTE_NX (1ULL << 63)
 #define PTE_ADDR_MASK 0x000ffffffffff000UL
 #define PT_POOL_TABLES 24U
 #define BUDDY_TOTAL_BITS 131071UL
@@ -334,4 +337,137 @@ int map_mmio_pages_4k(u64 physical_page, u64 virtual_address, usize count)
 int map_page_4k(u64 physical_page, u64 virtual_address)
 {
     return map_pages_4k(physical_page, virtual_address, 1);
+}
+
+#ifndef HADEED_HOST_TEST
+static u64 memory_read_msr(u32 msr)
+{
+    u32 lo;
+    u32 hi;
+    __asm__ volatile ("rdmsr" : "=a" (lo), "=d" (hi) : "c" (msr));
+    return ((u64)hi << 32) | (u64)lo;
+}
+
+static void memory_write_msr(u32 msr, u64 value)
+{
+    __asm__ volatile ("wrmsr" : : "c" (msr), "a" ((u32)value),
+                      "d" ((u32)(value >> 32)));
+}
+
+static int memory_enable_nx(void)
+{
+    u32 eax, ebx, ecx, edx;
+    u64 efer;
+    __asm__ volatile ("cpuid" : "=a" (eax), "=b" (ebx), "=c" (ecx), "=d" (edx)
+                      : "a" (0x80000000U));
+    if (eax < 0x80000001U) return -1;
+    __asm__ volatile ("cpuid" : "=a" (eax), "=b" (ebx), "=c" (ecx), "=d" (edx)
+                      : "a" (0x80000001U));
+    (void)ebx; (void)ecx;
+    if ((edx & (1U << 20)) == 0U) return -1;
+    efer = memory_read_msr(0xC0000080U);
+    if ((efer & (1ULL << 11)) == 0ULL)
+        memory_write_msr(0xC0000080U, efer | (1ULL << 11));
+    return 0;
+}
+
+static void memory_enable_write_protect(void)
+{
+    u64 cr0;
+    __asm__ volatile ("mov %%cr0, %0" : "=r" (cr0));
+    if ((cr0 & 0x00010000UL) == 0UL) {
+        __asm__ volatile ("mov %0, %%cr0" : : "r" (cr0 | 0x00010000UL) : "memory");
+    }
+}
+#endif
+
+static void memory_invlpg(u64 va)
+{
+#ifndef HADEED_HOST_TEST
+    __asm__ volatile ("invlpg (%0)" : : "r" (va) : "memory");
+#else
+    (void)va;
+#endif
+}
+
+/* Walk to the leaf entry for va, splitting a 2 MiB page when split is set.
+   Intermediate entries are normalized (writable, executable) only when
+   normalize is set, so the leaf alone decides access. */
+static int memory_walk_leaf(u64 va, int split, int normalize, u64 **out_leaf)
+{
+    u64 *table = PML4_PTR();
+    unsigned shift;
+
+    for (shift = 39U; shift >= 21U; shift -= 9U) {
+        u64 *slot = &table[(va >> shift) & 511UL];
+        const u64 entry = *slot;
+
+        if ((entry & PTE_PRESENT) == 0UL) return -1;
+        if ((entry & PTE_PS) != 0UL) {
+            u64 table_phys;
+            int from_buddy;
+            u64 *pt;
+            u64 base;
+            u64 flags;
+            unsigned i;
+
+            if (shift != 21U || !split) return -1;
+            pt = alloc_page_table(&table_phys, &from_buddy);
+            if (!pt) return -1;
+            base = entry & 0x000fffffffe00000UL;
+            flags = entry & (PTE_PRESENT | PTE_WRITE | MEM_PTE_USER |
+                             PTE_PWT | PTE_PCD | MEM_PTE_GLOBAL | MEM_PTE_NX);
+            for (i = 0U; i < 512U; ++i) {
+                pt[i] = (base + (u64)i * HADEED_PAGE_SIZE) | flags;
+            }
+            *slot = table_phys | PTE_PRESENT | PTE_WRITE | (entry & MEM_PTE_USER);
+            memory_invlpg(va);
+            table = pt;
+            break;
+        }
+        if (normalize) {
+            *slot = (entry | PTE_WRITE) & ~MEM_PTE_NX;
+        }
+        table = PHYS_TO_PTR(entry & PTE_ADDR_MASK);
+    }
+    *out_leaf = &table[(va >> 12) & 511UL];
+    return 0;
+}
+
+int memory_protect_4k(u64 virtual_address, usize count,
+                      int writable, int executable, int present)
+{
+    const u64 top = virtual_address >> 47;
+    usize i;
+
+    if (count == 0UL || (virtual_address & (HADEED_PAGE_SIZE - 1UL)) != 0UL ||
+        (top != 0UL && top != 0x1ffffUL) ||
+        count - 1UL > (~(u64)0 - virtual_address) / HADEED_PAGE_SIZE) return -1;
+
+#ifndef HADEED_HOST_TEST
+    if (present && !executable && memory_enable_nx() != 0) return -1;
+    if (present && !writable) memory_enable_write_protect();
+#endif
+
+    /* First pass splits large pages (access-neutral) and proves every
+       leaf exists, so a failure changes no access bits. */
+    for (i = 0UL; i < count; ++i) {
+        u64 *leaf = 0;
+        if (memory_walk_leaf(virtual_address + i * HADEED_PAGE_SIZE, 1, 0, &leaf) != 0 ||
+            *leaf == 0UL) return -1;
+    }
+    for (i = 0UL; i < count; ++i) {
+        const u64 va = virtual_address + i * HADEED_PAGE_SIZE;
+        u64 *leaf = 0;
+        u64 entry;
+
+        if (memory_walk_leaf(va, 0, 1, &leaf) != 0) return -1;
+        entry = *leaf & ~(PTE_PRESENT | PTE_WRITE | MEM_PTE_NX);
+        if (present) entry |= PTE_PRESENT;
+        if (writable) entry |= PTE_WRITE;
+        if (!executable) entry |= MEM_PTE_NX;
+        *leaf = entry;
+        memory_invlpg(va);
+    }
+    return 0;
 }

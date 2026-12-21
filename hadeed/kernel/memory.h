@@ -34,5 +34,10 @@ int map_pages_4k(u64 physical_page, u64 virtual_address, usize count);
 __attribute__((noinline)) int map_page_4k(u64 physical_page, u64 virtual_address);
 /* MMIO variant: PWT+PCD set, uncacheable. Same span limits. */
 int map_mmio_pages_4k(u64 physical_page, u64 virtual_address, usize count);
+/* Change access bits on existing mappings only; splits 2 MiB pages.
+   Returns -1 without changing access bits if any page is unmapped or
+   non-executable cannot be enforced (no NX support). */
+int memory_protect_4k(u64 virtual_address, usize count,
+                      int writable, int executable, int present);
 
 #endif

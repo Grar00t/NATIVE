@@ -1652,6 +1652,24 @@ static uint32_t win32_hook_console_read(void *ctx, char *buf, size_t cap, size_t
     }
 }
 
+static uint32_t win32_hook_protect_memory(void *ctx, uint64_t addr,
+                                          uint64_t size, uint32_t protect)
+{
+    int writable, executable, present;
+    (void)ctx;
+    switch (protect) {
+    case 0x01U: writable = 0; executable = 0; present = 0; break;
+    case 0x02U: writable = 0; executable = 0; present = 1; break;
+    case 0x04U: writable = 1; executable = 0; present = 1; break;
+    case 0x20U: writable = 0; executable = 1; present = 1; break;
+    case 0x40U: writable = 1; executable = 1; present = 1; break;
+    default: return 50U; /* write-copy/execute-only/modifiers: not enforced */
+    }
+    if ((size & 0xFFFULL) != 0ULL) return 87U;
+    return memory_protect_4k(addr, (usize)(size >> 12),
+                             writable, executable, present) == 0 ? 0U : 487U;
+}
+
 static void run_win32_file(const char *name)
 {
     static const win32_platform_hooks_t hooks = {
@@ -1659,7 +1677,7 @@ static void run_win32_file(const char *name)
         win32_hook_fill_rect, win32_hook_blit_pixels, win32_hook_text_out,
         win32_hook_fb_w, win32_hook_fb_h, 0, 0,
         win32_hook_tick_ms, win32_hook_unix_ms, win32_hook_sleep_ms,
-        win32_hook_console_read
+        win32_hook_console_read, win32_hook_protect_memory
     };
     char path[TERM_COLS + 4];
     size_t size = 0U;

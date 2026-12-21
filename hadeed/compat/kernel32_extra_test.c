@@ -122,7 +122,8 @@ static win32_platform_hooks_t g_test_hooks = {
     .file_read = test_file_read,
     .tick_ms = test_tick_ms,
     .unix_ms = test_unix_ms,
-    .sleep_ms = test_sleep_ms
+    .sleep_ms = test_sleep_ms,
+    .protect_memory = win32_host_protect_memory
 };
 
 static int __attribute__((ms_abi)) test_cmp_int(const void *a, const void *b)
@@ -740,7 +741,7 @@ int main(void)
         rt.image.image_base = g_pool_mem;
         rt.image.image_size = 0x10000U;
         uint32_t old_protect = 0U;
-        uint64_t vp_args[4] = { (uint64_t)(uintptr_t)(g_pool_mem + 0x123U), 0x100ULL,
+        uint64_t vp_args[4] = { (uint64_t)(uintptr_t)(g_pool_mem + 0xF123U), 0x100ULL,
                                 0x20ULL, (uint64_t)(uintptr_t)&old_protect };
         CHECK(fn_vprotect(vp_args) == WIN32_TRUE && old_protect == 0x40U, 168);
         vp_args[0] = 0ULL;
@@ -752,13 +753,19 @@ int main(void)
         uint32_t mbi_state = 0U;
         uint32_t mbi_protect = 0U;
         uint32_t mbi_type = 0U;
-        uint64_t vq_args[3] = { (uint64_t)(uintptr_t)(g_pool_mem + 0x1234U),
+        uint64_t vq_args[3] = { (uint64_t)(uintptr_t)(g_pool_mem + 0xF234U),
                                 (uint64_t)(uintptr_t)mbi, 48ULL };
         CHECK(fn_vquery(vq_args) == 48ULL, 171);
         memcpy(&mbi_state, mbi + 32, sizeof(mbi_state));
         memcpy(&mbi_protect, mbi + 36, sizeof(mbi_protect));
         memcpy(&mbi_type, mbi + 40, sizeof(mbi_type));
-        CHECK(mbi_type == 0x01000000U && mbi_state == 0x1000U && mbi_protect == 0x40U, 172);
+        CHECK(mbi_type == 0x01000000U && mbi_state == 0x1000U && mbi_protect == 0x20U, 172);
+        vp_args[0] = (uint64_t)(uintptr_t)(g_pool_mem + 0xF123U);
+        vp_args[2] = 0x40ULL;
+        g_test_hooks.protect_memory = NULL;
+        CHECK(fn_vprotect(vp_args) == WIN32_FALSE && win32_get_last_error(&rt) == 50U, 1169);
+        g_test_hooks.protect_memory = win32_host_protect_memory;
+        CHECK(fn_vprotect(vp_args) == WIN32_TRUE && old_protect == 0x20U, 1168);
         vq_args[0] = 0x1000ULL;
         CHECK(fn_vquery(vq_args) == 48ULL, 173);
         memcpy(&mbi_state, mbi + 32, sizeof(mbi_state));

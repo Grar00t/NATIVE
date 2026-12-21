@@ -1558,6 +1558,73 @@ static int k32x_valid_protect(uint32_t protect)
     }
 }
 
+#define K32X_MAX_PROTECT_RANGES 64U
+typedef struct {
+    uint64_t base;
+    uint64_t size;
+    uint32_t protect;
+} k32x_protect_range_t;
+static k32x_protect_range_t g_protect_ranges[K32X_MAX_PROTECT_RANGES];
+static size_t g_protect_range_count;
+
+static int k32x_protect_find(uint64_t addr, uint32_t *out_protect,
+                             uint64_t *out_end)
+{
+    size_t i = g_protect_range_count;
+    while (i > 0U) {
+        --i;
+        if (addr >= g_protect_ranges[i].base &&
+            addr - g_protect_ranges[i].base < g_protect_ranges[i].size) {
+            *out_protect = g_protect_ranges[i].protect;
+            if (out_end != NULL)
+                *out_end = g_protect_ranges[i].base + g_protect_ranges[i].size;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int k32x_protect_mergeable(uint64_t base, uint64_t size,
+                                  uint32_t protect)
+{
+    size_t i;
+    for (i = 0U; i < g_protect_range_count; ++i) {
+        if (g_protect_ranges[i].base == base &&
+            g_protect_ranges[i].size == size) return 1;
+        if (g_protect_ranges[i].protect == protect &&
+            (g_protect_ranges[i].base + g_protect_ranges[i].size == base ||
+             base + size == g_protect_ranges[i].base)) return 1;
+    }
+    return g_protect_range_count < K32X_MAX_PROTECT_RANGES;
+}
+
+static void k32x_protect_record(uint64_t base, uint64_t size, uint32_t protect)
+{
+    size_t i;
+    for (i = 0U; i < g_protect_range_count; ++i) {
+        if (g_protect_ranges[i].base == base &&
+            g_protect_ranges[i].size == size) {
+            g_protect_ranges[i].protect = protect;
+            return;
+        }
+        if (g_protect_ranges[i].protect == protect &&
+            g_protect_ranges[i].base + g_protect_ranges[i].size == base) {
+            g_protect_ranges[i].size += size;
+            return;
+        }
+        if (g_protect_ranges[i].protect == protect &&
+            base + size == g_protect_ranges[i].base) {
+            g_protect_ranges[i].base = base;
+            g_protect_ranges[i].size += size;
+            return;
+        }
+    }
+    g_protect_ranges[g_protect_range_count].base = base;
+    g_protect_ranges[g_protect_range_count].size = size;
+    g_protect_ranges[g_protect_range_count].protect = protect;
+    ++g_protect_range_count;
+}
+
 static uint64_t k32x_VirtualProtect(const uint64_t *args)
 {
     win32_runtime_t *rt = win32_runtime_active();
@@ -1582,9 +1649,28 @@ static uint64_t k32x_VirtualProtect(const uint64_t *args)
         win32_set_last_error(rt, 87U);
         return WIN32_FALSE;
     }
-    /* Current pool mapping is RWX: protection is reported, not enforced.
-     * Page-table enforcement is later work. */
-    *old_protect = K32X_PAGE_EXECUTE_READWRITE;
+    if ((protect & 0x700U) != 0U || !rt->hooks ||
+        !rt->hooks->protect_memory) {
+        win32_set_last_error(rt, 50U); /* ERROR_NOT_SUPPORTED */
+        return WIN32_FALSE;
+    }
+    const uint64_t page_base = addr & ~0xFFFULL;
+    const uint64_t page_end = (addr + size + 0xFFFULL) & ~0xFFFULL;
+    if (page_end <= page_base ||
+        !k32x_protect_mergeable(page_base, page_end - page_base, protect)) {
+        win32_set_last_error(rt, 50U);
+        return WIN32_FALSE;
+    }
+    uint32_t old = K32X_PAGE_EXECUTE_READWRITE;
+    (void)k32x_protect_find(addr, &old, NULL);
+    const uint32_t err = rt->hooks->protect_memory(
+        rt->hooks->ctx, page_base, page_end - page_base, protect);
+    if (err != 0U) {
+        win32_set_last_error(rt, err);
+        return WIN32_FALSE;
+    }
+    k32x_protect_record(page_base, page_end - page_base, protect);
+    *old_protect = old;
     win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
     return WIN32_TRUE;
 }
@@ -1631,6 +1717,16 @@ static uint64_t k32x_VirtualQuery(const uint64_t *args)
         mbi->region_size = 0x1000ULL;
         mbi->state = K32X_MEM_FREE;
         mbi->protect = K32X_PAGE_NOACCESS;
+    }
+    if (mbi->state == K32X_MEM_COMMIT) {
+        uint32_t tracked = 0U;
+        uint64_t end = 0ULL;
+        if (k32x_protect_find(addr, &tracked, &end)) {
+            mbi->protect = tracked;
+            if (end > mbi->base_address &&
+                end - mbi->base_address < mbi->region_size)
+                mbi->region_size = end - mbi->base_address;
+        }
     }
     win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
     return sizeof(*mbi);
@@ -1724,6 +1820,7 @@ void win32_kernel32_extra_reset(void)
     memset(g_tls_values, 0, sizeof(g_tls_values));
     g_console_mode = K32X_DEFAULT_CONSOLE_MODE;
     g_unhandled_filter = 0ULL;
+    g_protect_range_count = 0U;
     for (size_t i = 0U; i < K32X_MODULE_COUNT; ++i) {
         g_modules[i].load_count = 0U;
     }

@@ -75,6 +75,24 @@ static long host_mprotect(void *addr, size_t len, int prot) {
     return ret;
 }
 
+uint32_t win32_host_protect_memory(void *ctx, uint64_t addr, uint64_t size,
+                                   uint32_t protect)
+{
+    int prot;
+    (void)ctx;
+    switch (protect) {
+    case 0x01U: prot = 0; break; /* PAGE_NOACCESS */
+    case 0x02U: prot = 1; break; /* PAGE_READONLY */
+    case 0x04U: prot = 3; break; /* PAGE_READWRITE */
+    case 0x20U: prot = 5; break; /* PAGE_EXECUTE_READ */
+    case 0x40U: prot = 7; break; /* PAGE_EXECUTE_READWRITE */
+    default: return 50U; /* write-copy/execute-only/modifiers: not enforced */
+    }
+    if (host_mprotect((void *)(uintptr_t)addr, (size_t)size, prot) != 0L)
+        return 487U; /* ERROR_INVALID_ADDRESS */
+    return 0U;
+}
+
 int win32_bind_teb_gs(const WIN32_TEB *teb, uint64_t *out_prev_gs) {
     unsigned long prev = 0UL;
     if (teb == NULL) {

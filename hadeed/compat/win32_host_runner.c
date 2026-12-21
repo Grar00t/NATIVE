@@ -939,6 +939,7 @@ int main(int argc, char **argv) {
     hooks.log_text = hook_log_text;
     hooks.console_write = hook_console_write;
     hooks.console_read = hook_console_read;
+    hooks.protect_memory = win32_host_protect_memory;
     hooks.file_read = hook_file_read;
     hooks.fb_fill_rect = hook_fb_fill_rect;
     hooks.fb_blit_pixels = hook_fb_blit_pixels;
