@@ -60,15 +60,17 @@ static u64 usable_pages;
 static u32 backbuffer_order;
 
 enum window_id { WIN_MEMORY, WIN_TERMINAL, WIN_DOCUMENT, WIN_COUNT, WIN_NONE = WIN_COUNT };
-static struct { int open; struct box r; } windows[WIN_COUNT] = {
-    [WIN_MEMORY] = {0, {WINDOW_X, WINDOW_Y, WINDOW_W, WINDOW_H}},
-    [WIN_TERMINAL] = {0, {TERM_X, TERM_Y, TERM_W, TERM_H}},
-    [WIN_DOCUMENT] = {0, {DOC_X, DOC_Y, DOC_W, DOC_H}},
+/* Bounds of each window: its current bounds while it is open, and where it
+ * reopens while it is closed. */
+static struct { struct box r; } windows[WIN_COUNT] = {
+    [WIN_MEMORY] = {{WINDOW_X, WINDOW_Y, WINDOW_W, WINDOW_H}},
+    [WIN_TERMINAL] = {{TERM_X, TERM_Y, TERM_W, TERM_H}},
+    [WIN_DOCUMENT] = {{DOC_X, DOC_Y, DOC_W, DOC_H}},
 };
-static int z_order[WIN_COUNT] = {WIN_TERMINAL, WIN_MEMORY, WIN_DOCUMENT}; /* bottom to top */
 static int dragging, drag_dx, drag_dy, drag_window;
-/* Window modes (normal, minimized, maximized) and restore positions. main.c
- * keeps open/closed and the stacking order; wm.c keeps the modes. */
+/* wm.c owns which windows are open, their stacking order (shell_wm.windows,
+ * bottom to top), focus, modes and restore positions. A window exists in it
+ * only while it is open. */
 static struct wm shell_wm;
 /* Two presses on one titlebar within this many 100 Hz ticks maximize or
  * restore the window. */
@@ -1083,10 +1085,22 @@ static int window_mode(int id)
     return wm_mode(&shell_wm, (uint32_t)id);
 }
 
+/* Open, in any mode: it keeps its taskbar tab even while minimized. */
+static int window_open(int id)
+{
+    return window_mode(id) >= 0;
+}
+
 /* Open and not minimized: drawn, hit-tested and able to take focus. */
 static int window_visible(int id)
 {
-    return windows[id].open && window_mode(id) != WM_MINIMIZED;
+    return window_mode(id) >= 0 && window_mode(id) != WM_MINIMIZED;
+}
+
+/* Id of the window at a stacking position; 0 is the bottom. */
+static int stacked_window(uint32_t position)
+{
+    return (int)shell_wm.windows[position].id;
 }
 
 static void sync_window_bounds(int id)
@@ -1098,29 +1112,22 @@ static void sync_window_bounds(int id)
 
 static int top_window(void)
 {
-    for (int i = WIN_COUNT; i--;) if (window_visible(z_order[i])) return z_order[i];
+    for (uint32_t i = shell_wm.count; i--;)
+        if (window_visible(stacked_window(i))) return stacked_window(i);
     return WIN_NONE;
-}
-
-static void raise_window(int id)
-{
-    int i = 0;
-    while (z_order[i] != id) ++i;
-    for (; i + 1 < WIN_COUNT; ++i) z_order[i] = z_order[i + 1];
-    z_order[i] = id;
 }
 
 static void cycle_window(void)
 {
     int seen_top = 0;
-    for (int i = WIN_COUNT; i--;) {
-        const int id = z_order[i];
+    for (uint32_t i = shell_wm.count; i--;) {
+        const int id = stacked_window(i);
         if (!window_visible(id)) continue;
         if (!seen_top) {
             seen_top = 1;
             continue;
         }
-        raise_window(id);
+        (void)wm_focus(&shell_wm, (uint32_t)id);
         debug_text("DESKTOP_ALT_TAB\n");
         return;
     }
@@ -1130,7 +1137,6 @@ static void restore_window(int id)
 {
     if (wm_restore(&shell_wm, (uint32_t)id) != 0) return;
     sync_window_bounds(id);
-    raise_window(id);
     dragging = 0;
     debug_value("DESKTOP_WINDOW_RESTORE ", (u64)id);
 }
@@ -1140,7 +1146,6 @@ static void maximize_window(int id)
     if (!window_visible(id) || window_mode(id) == WM_MAXIMIZED) return;
     if (wm_maximize(&shell_wm, (uint32_t)id) != 0) return;
     sync_window_bounds(id);
-    raise_window(id);
     dragging = 0;
     debug_value("DESKTOP_WINDOW_MAXIMIZE ", (u64)id);
 }
@@ -1152,21 +1157,34 @@ static void minimize_window(int id)
     debug_value("DESKTOP_WINDOW_MINIMIZE ", (u64)id);
 }
 
-/* Returns 1 when the window changed state. Opening also raises it, and brings
- * a minimized window back; a closed window reopens in normal mode. */
+/* Returns 1 when the window changed state. Opening brings a minimized window
+ * back, focuses a visible one (returning 0), and creates a closed one in
+ * normal mode at its saved bounds, on top. Closing first restores the window
+ * to normal mode so its saved bounds are the normal ones, then removes it. */
 static int show_window(int id, int value)
 {
-    if (value && windows[id].open && window_mode(id) == WM_MINIMIZED) {
-        restore_window(id);
+    if (value) {
+        if (window_mode(id) == WM_MINIMIZED) {
+            restore_window(id);
+            return 1;
+        }
+        if (window_visible(id)) {
+            (void)wm_focus(&shell_wm, (uint32_t)id);
+            return 0;
+        }
+        const struct box r = windows[id].r;
+        if (wm_create(&shell_wm, (uint32_t)id, (struct wm_rect){r.x, r.y, r.w, r.h}) != 0)
+            return 0;
+        dragging = 0;
         return 1;
     }
-    if (windows[id].open == value) return 0;
-    if (!value)
-        for (int step = 0; step < 2 && window_mode(id) != WM_NORMAL; ++step)
-            if (wm_restore(&shell_wm, (uint32_t)id) == 0) sync_window_bounds(id);
-    windows[id].open = value;
+    if (!window_open(id)) return 0;
+    for (int step = 0; step < 2 && window_mode(id) > WM_NORMAL; ++step) {
+        if (wm_restore(&shell_wm, (uint32_t)id) != 0) break;
+        sync_window_bounds(id);
+    }
+    if (wm_close(&shell_wm, (uint32_t)id) != 0) return 0;
     dragging = 0;
-    if (value) raise_window(id);
     return 1;
 }
 
@@ -1181,7 +1199,6 @@ static void set_terminal(int value)
 static void open_terminal(void)
 {
     set_terminal(1);
-    raise_window(WIN_TERMINAL);
 }
 
 static void term_submit(const char *command)
@@ -1219,7 +1236,6 @@ static void set_window(int value)
 static void open_memory(void)
 {
     set_window(1);
-    raise_window(WIN_MEMORY);
 }
 
 static int measure_document(void *context, const char *utf8, int bytes, int right_to_left)
@@ -1254,7 +1270,6 @@ static void set_document(int value)
 static void open_document(void)
 {
     set_document(1);
-    raise_window(WIN_DOCUMENT);
 }
 
 static void set_document_keys(int arabic)
@@ -1488,7 +1503,11 @@ static void set_language(int rtl)
     dragging = 0;
     /* Every window, and where each would restore to, changes sides. */
     wm_mirror(&shell_wm);
-    for (int id = 0; id < WIN_COUNT; ++id) sync_window_bounds(id);
+    /* A closed window is not in the WM: mirror where it will reopen. */
+    for (int id = 0; id < WIN_COUNT; ++id) {
+        if (window_open(id)) sync_window_bounds(id);
+        else if (windows[id].r.w > 0) windows[id].r.x = SCREEN_W - (windows[id].r.x + windows[id].r.w);
+    }
     update_document();
     debug_text(rtl ? "DESKTOP_LANG ar\n" : "DESKTOP_LANG en\n");
 }
@@ -1579,7 +1598,7 @@ static void click_document(int x, int y)
 static void click_window(int id, int x, int y)
 {
     const struct box r = windows[id].r;
-    raise_window(id);
+    (void)wm_focus(&shell_wm, (uint32_t)id);
     if (box_has(window_close_box(r, ui.rtl), x, y)) {
         if (id == WIN_MEMORY) debug_text("DESKTOP_CLOSE_CLICK\n");
         close_window(id);
@@ -1614,7 +1633,7 @@ static void click_taskbar(int x, int y)
     } else if (box_has(task_box(TASK_TERMINAL, ui.rtl), x, y)) {
         if (top_window() == WIN_TERMINAL) set_terminal(0);
         else open_terminal();
-    } else if (windows[WIN_DOCUMENT].open &&
+    } else if (window_open(WIN_DOCUMENT) &&
                box_has(task_box(TASK_DOCUMENT, ui.rtl), x, y)) {
         if (top_window() == WIN_DOCUMENT) set_document(0);
         else open_document();
@@ -1648,8 +1667,8 @@ static void click(int x, int y)
         click_taskbar(x, y);
         return;
     }
-    for (int i = WIN_COUNT; i--;) {
-        const int id = z_order[i];
+    for (uint32_t i = shell_wm.count; i--;) {
+        const int id = stacked_window(i);
         if (window_visible(id) && box_has(windows[id].r, x, y)) {
             click_window(id, x, y);
             return;
@@ -1870,7 +1889,7 @@ static void draw_taskbar(const struct desktop_input *input)
     draw_task_item(input, TASK_TERMINAL, tr("Terminal", "الطرفية"),
                    top_window() == WIN_TERMINAL);
     /* This tab exists only while its window is open. */
-    if (windows[WIN_DOCUMENT].open)
+    if (window_open(WIN_DOCUMENT))
         draw_task_item(input, TASK_DOCUMENT, tr("Document", "المستند"),
                        top_window() == WIN_DOCUMENT);
     draw_task_item(input, TASK_LANGUAGE, ui.rtl ? "AR" : "EN", 0);
@@ -1953,9 +1972,14 @@ static int hover_id(int x, int y)
         if (box_has(task_box(fixed_slots[i], ui.rtl), x, y)) return id;
     for (int row = 0; row < LAUNCHER_ROWS; ++row, ++id)
         if (launcher_open && box_has(launcher_row_box(row, ui.rtl), x, y)) return id;
-    for (int w = 0; w < WIN_COUNT; ++w, ++id)
-        if (window_visible(w) && box_has(window_close_box(windows[w].r, ui.rtl), x, y)) return id;
-    if (windows[WIN_DOCUMENT].open) {
+    /* Close boxes, topmost window first; each window keeps its own value. */
+    for (uint32_t i = shell_wm.count; i--;) {
+        const int w = stacked_window(i);
+        if (window_visible(w) && box_has(window_close_box(windows[w].r, ui.rtl), x, y))
+            return id + w;
+    }
+    id += WIN_COUNT;
+    if (window_open(WIN_DOCUMENT)) {
         if (box_has(document_keys_box(document_rect(), ui.rtl), x, y)) return id;
         if (box_has(task_box(TASK_DOCUMENT, ui.rtl), x, y)) return id + 1;
     }
@@ -1974,11 +1998,12 @@ static void draw(const struct desktop_input *input)
     for (int action = 0; action < ICON_COUNT; ++action)
         icon_draw(canvas, action, ui.rtl, PAL,
                   box_has(icon_tile_box(action, ui.rtl), input->x, input->y));
-    for (int i = 0; i < WIN_COUNT; ++i) {
-        if (!window_visible(z_order[i])) continue;
-        if (z_order[i] == WIN_MEMORY) draw_window(input);
-        else if (z_order[i] == WIN_TERMINAL) draw_terminal(input);
-        else draw_document(input);
+    for (uint32_t i = 0; i < shell_wm.count; ++i) {
+        const int id = stacked_window(i);
+        if (!window_visible(id)) continue;
+        if (id == WIN_MEMORY) draw_window(input);
+        else if (id == WIN_TERMINAL) draw_terminal(input);
+        else if (id == WIN_DOCUMENT) draw_document(input);
     }
     draw_taskbar(input);
     if (launcher_open) draw_launcher(input);
@@ -2187,12 +2212,9 @@ void kmain(void)
     if (*(const volatile u64 *)BOOT_INFO_ADDR == BOOT_INFO_UEFI) find_storage_fat32();
     else check_storage_fat32();
     wm_init(&shell_wm, SCREEN_W, SCREEN_H, TASK_Y);
-    for (int id = 0; id < WIN_COUNT; ++id) {
+    /* Windows start closed; show_window creates each in the WM on first open. */
+    for (int id = 0; id < WIN_COUNT; ++id)
         windows[id].r = box_mirror_rtl(windows[id].r, SCREEN_W, ui.rtl);
-        const struct box r = windows[id].r;
-        if (wm_create(&shell_wm, (uint32_t)id, (struct wm_rect){r.x, r.y, r.w, r.h}) != 0)
-            fail("wm_create");
-    }
     document_load(&doc, 0, 0);
     update_document();
     if (desktop_input_init(&input, SCREEN_W, SCREEN_H) && !xhci_hid_count())

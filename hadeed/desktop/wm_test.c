@@ -64,6 +64,71 @@ int main(void) {
     assert(wm_mode(&m,9)==-1 && wm_bounds(&m,9,&r)==-1 && wm_bounds(&m,7,0)==-1);
     assert(wm_restore(&m,7)==0 && wm_mode(&m,7)==WM_NORMAL);
 
+    /* The shell's sequences: windows are created on open, stacked bottom to
+     * top, raised by focus, and removed on close. Ids 0..2 as in main.c. */
+    wm_init(&m,1024,768,730);
+    assert(wm_create(&m,1,(struct wm_rect){10,10,300,200})==0);
+    assert(wm_create(&m,0,(struct wm_rect){50,50,300,200})==0);
+    assert(wm_create(&m,2,(struct wm_rect){90,90,300,200})==0);
+    /* Create order is bottom to top; the last created is focused. */
+    assert(m.count==3 && m.windows[0].id==1 && m.windows[1].id==0 && m.windows[2].id==2);
+    assert(find(&m,2)->focused && !find(&m,0)->focused && !find(&m,1)->focused);
+    assert(m.focused_id==2);
+    /* Focus raises to the top and moves nothing else. */
+    assert(wm_focus(&m,1)==0);
+    assert(m.windows[0].id==0 && m.windows[1].id==2 && m.windows[2].id==1);
+    assert(find(&m,1)->focused && m.focused_id==1 && !find(&m,2)->focused);
+    /* Focusing the top window again changes nothing. */
+    assert(wm_focus(&m,1)==0 && m.windows[2].id==1 && m.count==3);
+    /* Closing the focused (top) window compacts the array and focuses the
+     * next visible window down. */
+    assert(wm_close(&m,1)==0 && m.count==2);
+    assert(m.windows[0].id==0 && m.windows[1].id==2);
+    assert(m.windows[2].id==0 && !m.windows[2].open);
+    assert(find(&m,2)->focused && m.focused_id==2 && wm_mode(&m,1)==-1);
+    /* With the top window minimized, closing it focuses the next visible one;
+     * id 0 is focused through its flag. */
+    assert(wm_minimize(&m,2)==0 && find(&m,0)->focused && m.focused_id==0);
+    assert(wm_create(&m,1,(struct wm_rect){10,10,300,200})==0);
+    assert(m.windows[0].id==0 && m.windows[1].id==2 && m.windows[2].id==1);
+    assert(find(&m,1)->focused);
+    assert(wm_close(&m,1)==0 && m.count==2 && find(&m,0)->focused && m.focused_id==0);
+    assert(!find(&m,2)->focused && wm_mode(&m,2)==WM_MINIMIZED);
+    /* Closing an unfocused window keeps focus and the order of the rest. */
+    assert(wm_restore(&m,2)==0 && wm_create(&m,1,(struct wm_rect){10,10,300,200})==0);
+    assert(m.windows[0].id==0 && m.windows[1].id==2 && m.windows[2].id==1);
+    assert(wm_close(&m,0)==0 && m.count==2);
+    assert(m.windows[0].id==2 && m.windows[1].id==1 && find(&m,1)->focused);
+    /* As show_window closes: an unfocused maximized window is restored first
+     * (which raises it), then closed; focus and order return to before. */
+    assert(wm_create(&m,0,(struct wm_rect){50,50,300,200})==0);
+    assert(wm_maximize(&m,2)==0 && wm_focus(&m,0)==0);
+    assert(m.windows[0].id==1 && m.windows[1].id==2 && m.windows[2].id==0);
+    assert(find(&m,0)->focused && wm_mode(&m,2)==WM_MAXIMIZED);
+    assert(wm_restore(&m,2)==0 && wm_mode(&m,2)==WM_NORMAL);
+    assert(wm_bounds(&m,2,&r)==0 && r.x==90 && r.w==300);
+    assert(wm_close(&m,2)==0 && m.count==2);
+    assert(m.windows[0].id==1 && m.windows[1].id==0 && find(&m,0)->focused);
+    /* The same for an unfocused window minimized from maximized: two restores
+     * bring it back to normal, then it closes. */
+    assert(wm_create(&m,2,(struct wm_rect){90,90,300,200})==0);
+    assert(wm_maximize(&m,2)==0 && wm_minimize(&m,2)==0 && find(&m,0)->focused);
+    assert(wm_restore(&m,2)==0 && wm_mode(&m,2)==WM_MAXIMIZED);
+    assert(wm_restore(&m,2)==0 && wm_mode(&m,2)==WM_NORMAL);
+    assert(wm_bounds(&m,2,&r)==0 && r.x==90 && r.y==90);
+    assert(wm_close(&m,2)==0);
+    assert(m.count==2 && m.windows[0].id==1 && m.windows[1].id==0 && find(&m,0)->focused);
+    /* Closing a window that is not open fails and changes nothing. */
+    assert(wm_close(&m,2)==-1 && m.count==2 && find(&m,0)->focused);
+    /* Close then create reopens in normal mode, on top, with focus, at the
+     * given bounds, even after closing while maximized. */
+    assert(wm_maximize(&m,1)==0 && wm_close(&m,1)==0 && m.count==1);
+    assert(wm_create(&m,1,(struct wm_rect){10,10,300,200})==0);
+    assert(wm_mode(&m,1)==WM_NORMAL && m.windows[m.count-1].id==1 && find(&m,1)->focused);
+    assert(!find(&m,0)->focused && m.focused_id==1);
+    assert(wm_bounds(&m,1,&r)==0 && r.x==10 && r.y==10 && r.w==300 && r.h==200);
+    assert(!find(&m,1)->minimized_from_maximized);
+
     puts("HADEED_WM_STATE_TEST=PASS");
     return 0;
 }
