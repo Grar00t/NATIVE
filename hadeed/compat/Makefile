@@ -21,8 +21,8 @@ FREE_CFLAGS := -std=c11 -Os -Wall -Wextra -Wpedantic -Werror -ffreestanding -nos
                -fno-pic -fno-pie -mno-red-zone -m64 -mgeneral-regs-only \
                -fno-tree-loop-distribute-patterns -DPE_FREESTANDING
 
-SRCS := mem_pool.c pe_loader.c test_pe_loader.c
-HDRS := err.h mem_pool.h pe_loader.h
+SRCS := mem_pool.c pe_loader.c pe_page_permissions.c test_pe_loader.c
+HDRS := err.h mem_pool.h pe_loader.h pe_page_permissions.h
 
 TEXT_DIR   := ../desktop/text
 SHEEN_DIR  := ../desktop/third_party/sheenbidi
@@ -45,8 +45,8 @@ WIN32_HDRS := win32_abi.h win32_dispatch.h win32_internal.h kernel32_extra.h
 WIN32_WRAP_LDFLAGS := -Wl,--wrap=win32_kernel32_exports -Wl,--wrap=win32_kernel32_reset
 
 # Module set and unwinder. Their test runs real PE files built by clang and lld-link.
-MOD_SRCS := mem_pool.c pe_loader.c pe_modules.c pe_unwind.c test_pe_modules.c
-MOD_HDRS := err.h mem_pool.h pe_loader.h pe_modules.h pe_unwind.h
+MOD_SRCS := mem_pool.c pe_loader.c pe_page_permissions.c pe_modules.c pe_unwind.c test_pe_modules.c
+MOD_HDRS := err.h mem_pool.h pe_loader.h pe_page_permissions.h pe_modules.h pe_unwind.h
 
 FX_DIR    := fixtures
 FX_BUILD  := $(BUILD)/fixtures
@@ -72,10 +72,16 @@ $(BUILD)/test_pe_loader: $(SRCS) $(HDRS) $(BUILD)/scrub_avx512.o Makefile | $(BU
 $(BUILD)/test_pe_loader_san: $(SRCS) $(HDRS) $(BUILD)/scrub_avx512.o Makefile | $(BUILD)
 	$(CC) $(SAN_CFLAGS) $(SRCS) $(BUILD)/scrub_avx512.o -o $@
 
+$(BUILD)/test_pe_page_permissions_san: pe_page_permissions.c test_pe_page_permissions.c $(HDRS) Makefile | $(BUILD)
+	$(CC) $(SAN_CFLAGS) pe_page_permissions.c test_pe_page_permissions.c -o $@
+
 $(BUILD)/free_mem_pool.o: mem_pool.c err.h mem_pool.h Makefile | $(BUILD)
 	$(CC) $(FREE_CFLAGS) -c $< -o $@
 
-$(BUILD)/free_pe_loader.o: pe_loader.c err.h mem_pool.h pe_loader.h Makefile | $(BUILD)
+$(BUILD)/free_pe_loader.o: pe_loader.c err.h mem_pool.h pe_loader.h pe_page_permissions.h Makefile | $(BUILD)
+	$(CC) $(FREE_CFLAGS) -c $< -o $@
+
+$(BUILD)/free_pe_page_permissions.o: pe_page_permissions.c err.h mem_pool.h pe_loader.h pe_page_permissions.h Makefile | $(BUILD)
 	$(CC) $(FREE_CFLAGS) -c $< -o $@
 
 $(BUILD)/free_test_pe_loader.o: test_pe_loader.c err.h mem_pool.h pe_loader.h Makefile | $(BUILD)
@@ -92,7 +98,7 @@ $(BUILD)/free_pe_unwind.o: pe_unwind.c err.h mem_pool.h pe_loader.h pe_unwind.h 
 
 # The module set and unwinder are linked in, unreferenced, so a libc call in them fails
 # the link like one in the loader.
-FREE_OBJS := $(BUILD)/free_mem_pool.o $(BUILD)/free_pe_loader.o \
+FREE_OBJS := $(BUILD)/free_mem_pool.o $(BUILD)/free_pe_loader.o $(BUILD)/free_pe_page_permissions.o \
              $(BUILD)/free_test_pe_loader.o $(BUILD)/scrub_avx512.o \
              $(BUILD)/free_pe_modules.o $(BUILD)/free_pe_unwind.o
 
@@ -166,24 +172,24 @@ $(BUILD)/text_host.o: $(TEXT_DIR)/text.c $(TEXT_DIR)/text.h $(TEXT_DIR)/arabic_f
 $(BUILD)/media_host.o: ../desktop/media.c ../desktop/media.h | $(BUILD)
 	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -c $< -o $@
 
-$(BUILD)/win32_e2e_test: win32_e2e_test.c $(WIN32_SRCS) $(WIN32_HDRS) mem_pool.c pe_loader.c $(HDRS) \
+$(BUILD)/win32_e2e_test: win32_e2e_test.c $(WIN32_SRCS) $(WIN32_HDRS) mem_pool.c pe_loader.c pe_page_permissions.c $(HDRS) \
                          $(BUILD)/scrub_avx512.o $(BUILD)/win32_trampoline.o \
                          $(BUILD)/text_host.o $(BUILD)/media_host.o $(SHEEN_HOST_OBJS) $(BUILD)/atlas.h Makefile | $(BUILD)
 	$(CC) $(HOST_CFLAGS) -I. -I$(BUILD) -I$(TEXT_DIR) -I../desktop \
-	    win32_e2e_test.c $(WIN32_SRCS) mem_pool.c pe_loader.c \
+	    win32_e2e_test.c $(WIN32_SRCS) mem_pool.c pe_loader.c pe_page_permissions.c \
 	    $(BUILD)/scrub_avx512.o $(BUILD)/win32_trampoline.o \
 	    $(BUILD)/text_host.o $(BUILD)/media_host.o $(SHEEN_HOST_OBJS) $(WIN32_WRAP_LDFLAGS) -o $@
 
 $(BUILD)/kernel32_extra_test: kernel32_extra_test.c kernel32_extra.c kernel32_stubs.c win32_dispatch.c \
-                              user32_gdi_bridge.c msvcrt_stubs.c mem_pool.c pe_loader.c $(HDRS) $(WIN32_HDRS) \
+                              user32_gdi_bridge.c msvcrt_stubs.c mem_pool.c pe_loader.c pe_page_permissions.c $(HDRS) $(WIN32_HDRS) \
                               $(BUILD)/scrub_avx512.o $(BUILD)/win32_trampoline.o Makefile | $(BUILD)
 	$(CC) $(HOST_CFLAGS) -I. kernel32_extra_test.c win32_dispatch.c kernel32_stubs.c kernel32_extra.c \
-	    user32_gdi_bridge.c msvcrt_stubs.c mem_pool.c pe_loader.c $(BUILD)/scrub_avx512.o $(BUILD)/win32_trampoline.o \
+	    user32_gdi_bridge.c msvcrt_stubs.c mem_pool.c pe_loader.c pe_page_permissions.c $(BUILD)/scrub_avx512.o $(BUILD)/win32_trampoline.o \
 	    $(WIN32_WRAP_LDFLAGS) -o $@
 
-$(BUILD)/win32_host_runner: win32_host_runner.c $(WIN32_SRCS) $(WIN32_HDRS) mem_pool.c pe_loader.c $(HDRS) \
+$(BUILD)/win32_host_runner: win32_host_runner.c $(WIN32_SRCS) $(WIN32_HDRS) mem_pool.c pe_loader.c pe_page_permissions.c $(HDRS) \
                          $(BUILD)/scrub_avx512.o $(BUILD)/win32_trampoline.o Makefile | $(BUILD)
-	$(CC) $(HOST_CFLAGS) -I. win32_host_runner.c $(WIN32_SRCS) mem_pool.c pe_loader.c \
+	$(CC) $(HOST_CFLAGS) -I. win32_host_runner.c $(WIN32_SRCS) mem_pool.c pe_loader.c pe_page_permissions.c \
 	    $(BUILD)/scrub_avx512.o $(BUILD)/win32_trampoline.o $(WIN32_WRAP_LDFLAGS) -o $@
 
 test-win32-runner: $(BUILD)/win32_host_runner $(BUILD)/test_cli.exe $(BUILD)/test_gui.exe $(BUILD)/test_unresolved.exe
@@ -198,12 +204,12 @@ $(BUILD)/sheenbidi-host-san/%.o: $(SHEEN_DIR)/Source/%.c $(SHEEN_FILES)
 	mkdir -p $(dir $@)
 	$(HOSTCC) $(SAN_CFLAGS) $(SHEEN_DEFS) -I$(SHEEN_DIR)/Headers -I$(SHEEN_DIR)/Source -c $< -o $@
 
-$(BUILD)/win32_e2e_test_san: win32_e2e_test.c $(WIN32_SRCS) $(WIN32_HDRS) mem_pool.c pe_loader.c $(HDRS) \
+$(BUILD)/win32_e2e_test_san: win32_e2e_test.c $(WIN32_SRCS) $(WIN32_HDRS) mem_pool.c pe_loader.c pe_page_permissions.c $(HDRS) \
                              $(BUILD)/scrub_avx512.o $(BUILD)/win32_trampoline.o \
                              $(TEXT_DIR)/text.c ../desktop/media.c $(BUILD)/atlas.h \
                              $(patsubst $(SHEEN_DIR)/Source/%.c,$(BUILD)/sheenbidi-host-san/%.o,$(addprefix $(SHEEN_DIR)/Source/,$(SHEEN_SRCS))) Makefile | $(BUILD)
 	$(CC) $(SAN_CFLAGS) -I. -I$(BUILD) -I$(TEXT_DIR) -I../desktop -I$(SHEEN_DIR)/Headers \
-	    win32_e2e_test.c $(WIN32_SRCS) mem_pool.c pe_loader.c $(TEXT_DIR)/text.c ../desktop/media.c \
+	    win32_e2e_test.c $(WIN32_SRCS) mem_pool.c pe_loader.c pe_page_permissions.c $(TEXT_DIR)/text.c ../desktop/media.c \
 	    $(BUILD)/scrub_avx512.o $(BUILD)/win32_trampoline.o \
 	    $(patsubst $(SHEEN_DIR)/Source/%.c,$(BUILD)/sheenbidi-host-san/%.o,$(addprefix $(SHEEN_DIR)/Source/,$(SHEEN_SRCS))) \
 	    $(WIN32_WRAP_LDFLAGS) -o $@
@@ -247,7 +253,7 @@ $(BUILD)/free_win32_elf_main.o: win32_elf_main.c | $(BUILD)
 $(BUILD)/win32_elf_entry.o: win32_elf_entry.asm $(BUILD)/test_cli.exe $(BUILD)/test_gui.exe $(BUILD)/test_unresolved.exe | $(BUILD)
 	$(NASM) -f elf64 -Werror -i $(BUILD)/ $< -o $@
 
-WIN32_FREE_OBJS := $(BUILD)/free_mem_pool.o $(BUILD)/free_pe_loader.o \
+WIN32_FREE_OBJS := $(BUILD)/free_mem_pool.o $(BUILD)/free_pe_loader.o $(BUILD)/free_pe_page_permissions.o \
                    $(BUILD)/free_win32_dispatch.o $(BUILD)/free_kernel32_stubs.o \
                    $(BUILD)/free_kernel32_extra.o $(BUILD)/free_user32_gdi_bridge.o \
                    $(BUILD)/free_msvcrt_stubs.o \
@@ -291,6 +297,9 @@ sanitize: $(BUILD)/test_pe_loader_san test-win32-san
 
 test-host: $(BUILD)/test_pe_loader
 	$(BUILD)/test_pe_loader
+
+test-permissions: $(BUILD)/test_pe_page_permissions_san
+	ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 $(BUILD)/test_pe_page_permissions_san
 
 $(FX_BUILD)/%.obj: $(FX_DIR)/%.c Makefile
 	mkdir -p $(FX_BUILD)
@@ -340,7 +349,7 @@ test-modules-san: $(BUILD)/test_pe_modules_san $(FX_FILES)
 	ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
 	    $(BUILD)/test_pe_modules_san $(FX_BUILD)
 
-test-p1: test-host test-modules test-modules-san $(BUILD)/test_pe_loader_san check-freestanding-objdump test-elf test-wat
+test-p1: test-host test-permissions test-modules test-modules-san $(BUILD)/test_pe_loader_san check-freestanding-objdump test-elf test-wat
 	ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 $(BUILD)/test_pe_loader_san
 
 test-p2: test-win32-host test-win32-runner test-win32-san test-win32-extra check-win32-objdump test-win32-elf test-win32-wat

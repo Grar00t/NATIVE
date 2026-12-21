@@ -171,6 +171,7 @@ static void build_test_pe(uint8_t *buf, size_t len) {
     wr_u32(buf + sec + 12U, FIX_TEXT_RVA);
     wr_u32(buf + sec + 16U, 0x200U);
     wr_u32(buf + sec + 20U, FIX_TEXT_RAW);
+    wr_u32(buf + sec + 36U, IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_EXECUTE);
 
     /* .data (VirtualSize 0x300 > SizeOfRawData 0x200 => BSS tail at 0x2200..0x22FF) */
     const size_t s1 = sec + 40U;
@@ -179,6 +180,7 @@ static void build_test_pe(uint8_t *buf, size_t len) {
     wr_u32(buf + s1 + 12U, FIX_DATA_RVA);
     wr_u32(buf + s1 + 16U, 0x200U);
     wr_u32(buf + s1 + 20U, FIX_DATA_RAW);
+    wr_u32(buf + s1 + 36U, IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE);
 
     /* .reloc */
     const size_t s2 = sec + 80U;
@@ -187,6 +189,7 @@ static void build_test_pe(uint8_t *buf, size_t len) {
     wr_u32(buf + s2 + 12U, FIX_RELOC_RVA);
     wr_u32(buf + s2 + 16U, 0x200U);
     wr_u32(buf + s2 + 20U, FIX_RELOC_RAW);
+    wr_u32(buf + s2 + 36U, IMAGE_SCN_MEM_READ);
 
     /* .text payload */
     buf[FIX_TEXT_RAW] = 0xC3U;
@@ -335,6 +338,11 @@ static int test_rva_and_loader(void) {
     const uint64_t mapped = (uint64_t)(uintptr_t)loaded.image_base;
     CHECK_OK(loaded.actual_base == mapped && (mapped & 4095ULL) == 0ULL, 58);
     CHECK_OK(loaded.preferred_base == FIX_PREF_BASE && loaded.section_count == 3U, 57);
+    CHECK_OK(loaded.permissions.count == 4U, 113);
+    CHECK_OK(loaded.permissions.flags[0] == PE_PERM_READ &&
+             loaded.permissions.flags[1] == (PE_PERM_READ | PE_PERM_EXEC) &&
+             loaded.permissions.flags[2] == (PE_PERM_READ | PE_PERM_WRITE) &&
+             loaded.permissions.flags[3] == PE_PERM_READ, 114);
     CHECK_OK(rd_u64(loaded.image_base + FIX_DATA_RVA + FIX_RELOC_TARGET_OFF) ==
              FIX_RELOC_TARGET_VAL + (mapped - FIX_PREF_BASE), 52);
     CHECK_OK(rd_u64(loaded.image_base + FIX_DATA_RVA + FIX_IAT_OFF) == (uint64_t)(uintptr_t)SENTINEL_EXITPROC, 53);

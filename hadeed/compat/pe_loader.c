@@ -1,4 +1,5 @@
 #include "pe_loader.h"
+#include "pe_page_permissions.h"
 
 #ifndef PE_FREESTANDING
 #include <string.h>
@@ -607,6 +608,15 @@ int pe_map_image(
         }
     }
 
+    pe_permission_plan_t permissions;
+    rc = pe_plan_permissions(sections, coff.number_of_sections, opt.size_of_image,
+                             opt.size_of_headers, opt.address_of_entry_point,
+                             &permissions);
+    if (rc != ERR_OK) {
+        mem_pool_rollback(pool, rollback_mark);
+        return rc;
+    }
+
     rc = mem_pool_alloc_zero(pool, image_size, MEM_POOL_MAX_ALIGN, &block);
     if (rc != ERR_OK) {
         mem_pool_rollback(pool, rollback_mark);
@@ -647,6 +657,7 @@ int pe_map_image(
     out_image->opt = opt;
     out_image->sections = sections;
     out_image->section_count = coff.number_of_sections;
+    out_image->permissions = permissions;
     return ERR_OK;
 }
 

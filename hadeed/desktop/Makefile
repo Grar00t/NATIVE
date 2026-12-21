@@ -27,7 +27,7 @@ C_SOURCES := kernel/idt.c kernel/pic.c kernel/pit.c kernel/memory.c \
              kernel/user_mode.c kernel/net_stack.c kernel/dhcp.c kernel/tcp.c kernel/dns.c kernel/http.c kernel/net_dev.c kernel/e1000.c kernel/virtio_net.c kernel/virtio_pci.c kernel/virtio_snd.c kernel/dma.c kernel/fw_cfg.c \
              kernel/audio_ring.c kernel/audio_dev.c kernel/hda.c
 ASM_SOURCES := kernel/entry.asm kernel/isr.asm desktop/ps2_irq.asm kernel/user_entry.asm desktop/user_programs.asm
-COMPAT_C_SOURCES := compat/mem_pool.c compat/pe_loader.c compat/test_pe_loader.c \
+COMPAT_C_SOURCES := compat/mem_pool.c compat/pe_loader.c compat/pe_page_permissions.c compat/test_pe_loader.c \
                     compat/win32_dispatch.c compat/kernel32_stubs.c compat/user32_gdi_bridge.c compat/msvcrt_stubs.c
 COMPAT_OBJS := $(addprefix $(BUILD)/,$(COMPAT_C_SOURCES:.c=.o)) \
                $(BUILD)/compat/scrub_avx512.o $(BUILD)/compat/win32_trampoline.o
@@ -155,12 +155,12 @@ APP_TEST_CFLAGS ?=
 $(BUILD)/app-test: desktop/app_test.c desktop/document.c desktop/document.h desktop/media.c \
                    desktop/media.h desktop/input_ring.h desktop/input.h desktop/input_decode.c \
                    desktop/input_decode.h desktop/text/utf8.h desktop/box.h desktop/layout.h \
-                   desktop/pe_info.c desktop/pe_info.h compat/pe_loader.c compat/pe_loader.h \
+                   desktop/pe_info.c desktop/pe_info.h compat/pe_loader.c compat/pe_loader.h compat/pe_page_permissions.c compat/pe_page_permissions.h \
                    compat/mem_pool.c compat/mem_pool.h
 	mkdir -p $(dir $@)
 	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror $(APP_TEST_CFLAGS) -Idesktop -Icompat \
 	    desktop/app_test.c desktop/document.c desktop/media.c desktop/input_decode.c \
-	    desktop/pe_info.c compat/pe_loader.c compat/mem_pool.c -o $@
+	    desktop/pe_info.c compat/pe_loader.c compat/pe_page_permissions.c compat/mem_pool.c -o $@
 
 app-test: $(BUILD)/app-test
 	$(BUILD)/app-test

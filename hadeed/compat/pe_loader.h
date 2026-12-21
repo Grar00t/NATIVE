@@ -26,6 +26,18 @@
 #define IMAGE_SCN_MEM_READ    0x40000000U
 #define IMAGE_SCN_MEM_WRITE   0x80000000U
 
+/* Per-page permissions planned from section characteristics. 0 = no access. */
+#define PE_PERM_PAGE_SIZE 4096U
+#define PE_PERM_MAX_PAGES 512U
+#define PE_PERM_READ  1U
+#define PE_PERM_WRITE 2U
+#define PE_PERM_EXEC  4U
+
+typedef struct {
+    uint8_t  flags[PE_PERM_MAX_PAGES];
+    uint32_t count;
+} pe_permission_plan_t;
+
 #define IMAGE_FILE_DLL                 ((uint16_t)0x2000U)
 
 #define IMAGE_REL_BASED_ABSOLUTE       ((uint16_t)0x0U)
@@ -164,6 +176,7 @@ typedef struct {
     image_optional_header64_t opt;
     image_section_header_t   *sections;
     uint16_t                  section_count;
+    pe_permission_plan_t      permissions;
 } pe_loaded_image_t;
 
 /*
