@@ -11,7 +11,8 @@
 #define PCI_SUBCLASS_AC97 0x01U
 #define PCI_SUBCLASS_HDA 0x03U
 
-typedef enum { AUDIO_BACKEND_SILENT = 0, AUDIO_BACKEND_HDA } audio_backend_t;
+typedef enum { AUDIO_BACKEND_SILENT = 0, AUDIO_BACKEND_HDA,
+               AUDIO_BACKEND_VIRTIO } audio_backend_t;
 
 /*
  * Finds an HDA controller and starts output through it. Without one (no

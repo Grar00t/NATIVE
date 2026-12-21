@@ -2,6 +2,7 @@
 #include "audio_dev.h"
 
 #include "hda.h"
+#include "virtio_snd.h"
 #include "hw_io.h"
 #include "pci.h"
 
@@ -21,15 +22,39 @@ static unsigned effective_gain(void)
     return g_muted ? 0U : g_volume;
 }
 
+static uint64_t backend_played_bytes(void)
+{
+    if (g_backend == AUDIO_BACKEND_HDA)
+        return hda_played_bytes();
+    if (g_backend == AUDIO_BACKEND_VIRTIO)
+        return virtio_snd_played_bytes();
+    return 0U;
+}
+
 audio_backend_t audio_dev_probe(void)
 {
     struct pci_device devs[32];
     const int n = pci_scan(pci_cfg_read32, 0, devs, 32);
     const int stored = n < 0 ? 0 : (n < 32 ? n : 32);
     audio_ring_init(&g_ring);
+    /* VirtIO first: virtio-sound reports subclass 0x01, the AC97 value. */
     for (int i = 0; i < stored; ++i) {
         const struct pci_device *d = &devs[i];
-        if (d->class_code != PCI_CLASS_MULTIMEDIA)
+        if (!virtio_snd_match(d))
+            continue;
+        const int rc = virtio_snd_init(d);
+        if (rc == 0) {
+            g_backend = AUDIO_BACKEND_VIRTIO;
+            return g_backend;
+        }
+        hw_debug_str("AUDIO_VIRTIO_INIT_FAIL rc=");
+        hw_debug_dec((uint64_t)(-rc));
+        hw_debug_str("\n");
+    }
+    for (int i = 0; i < stored; ++i) {
+        const struct pci_device *d = &devs[i];
+        if (d->vendor == VIRTIO_PCI_VENDOR_ID ||
+            d->class_code != PCI_CLASS_MULTIMEDIA)
             continue;
         if (d->subclass == PCI_SUBCLASS_AC97) {
             hw_debug_str("AUDIO_AC97 id=");
@@ -91,6 +116,10 @@ void audio_dev_pump(void)
         hda_pump(&g_ring, effective_gain());
         return;
     }
+    if (g_backend == AUDIO_BACKEND_VIRTIO) {
+        virtio_snd_pump(&g_ring, effective_gain());
+        return;
+    }
     static int16_t discard[TONE_CHUNK * AUDIO_CHANNELS];
     uint32_t queued;
     while ((queued = audio_ring_queued(&g_ring)) != 0U)
@@ -99,13 +128,13 @@ void audio_dev_pump(void)
 
 int audio_dev_self_test(void)
 {
-    if (g_backend != AUDIO_BACKEND_HDA) {
+    if (g_backend == AUDIO_BACKEND_SILENT) {
         hw_debug_str("AUDIO_SELF_TEST=FAIL no-device\n");
         return -1;
     }
     static int16_t chunk[TONE_CHUNK * AUDIO_CHANNELS];
     uint32_t phase = 0, generated = 0, pending = 0, offset = 0;
-    const uint64_t start = hda_played_bytes();
+    const uint64_t start = backend_played_bytes();
     const uint32_t underruns = g_ring.underrun_frames;
     const uint64_t target =
         (uint64_t)(TONE_FRAMES + AUDIO_RING_FRAMES) * AUDIO_BYTES_PER_FRAME + 16384U;
@@ -123,10 +152,10 @@ int audio_dev_self_test(void)
             generated += took;
         }
         audio_dev_pump();
-        if (generated == TONE_FRAMES && hda_played_bytes() - start >= target)
+        if (generated == TONE_FRAMES && backend_played_bytes() - start >= target)
             break;
     }
-    const uint64_t played = hda_played_bytes() - start;
+    const uint64_t played = backend_played_bytes() - start;
     hw_debug_str("AUDIO_TONE frames=");
     hw_debug_dec(generated);
     hw_debug_str(" hz=");

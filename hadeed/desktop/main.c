@@ -1046,7 +1046,8 @@ static void term_audio_status(void)
     char out[96];
     usize used = append(out, 0, sizeof out, "audio ");
     used = append(out, used, sizeof out,
-                  audio_dev_backend() == AUDIO_BACKEND_HDA ? "hda" : "silent");
+                  audio_dev_backend() == AUDIO_BACKEND_HDA ? "hda" :
+                  audio_dev_backend() == AUDIO_BACKEND_VIRTIO ? "virtio" : "silent");
     used = append(out, used, sizeof out, " volume ");
     used = append_number(out, used, sizeof out, audio_dev_volume());
     if (audio_dev_muted())
@@ -1204,7 +1205,7 @@ static void term_run(const char *cmd)
         }
     } else if ((arg = after_word(cmd, "tone"))) {
         if (*arg) term_print("usage: tone");
-        else if (audio_dev_backend() != AUDIO_BACKEND_HDA) term_print("tone: no HDA device");
+        else if (audio_dev_backend() == AUDIO_BACKEND_SILENT) term_print("tone: no audio device");
         else if (audio_dev_self_test() != 0) term_print("tone: playback failed");
         else term_print("tone: 441 Hz played");
     } else if (str_eq(cmd, "clear")) {
@@ -2353,7 +2354,7 @@ void kmain(void)
     if (net_dev_probe() == 0 && fw_cfg_has_file("opt/hadeed/net-test") &&
         net_dev_self_test() != 0)
         fail("net_self_test");
-    if (audio_dev_probe() == AUDIO_BACKEND_HDA && fw_cfg_has_file("opt/hadeed/audio-tone")) {
+    if (audio_dev_probe() != AUDIO_BACKEND_SILENT && fw_cfg_has_file("opt/hadeed/audio-tone")) {
         audio_dev_set_volume(50U);
         debug_text("AUDIO_VOLUME percent=50\n");
         if (audio_dev_self_test() != 0)

@@ -24,7 +24,7 @@ C_SOURCES := kernel/idt.c kernel/pic.c kernel/pit.c kernel/memory.c \
              kernel/heap.c kernel/ata.c kernel/fat32.c kernel/pci.c kernel/pci_cfg.c kernel/disk.c kernel/ahci.c kernel/nvme.c kernel/xhci.c \
              desktop/document.c desktop/media.c desktop/main.c desktop/input.c desktop/input_decode.c desktop/wm.c desktop/pe_info.c desktop/third_party_wiring.c desktop/native_app.c desktop/plutovg_stubs.c \
              kernel/native_object.c tests/exclusive_harness.c \
-             kernel/user_mode.c kernel/net_stack.c kernel/dhcp.c kernel/tcp.c kernel/dns.c kernel/http.c kernel/net_dev.c kernel/e1000.c kernel/virtio_net.c kernel/dma.c kernel/fw_cfg.c \
+             kernel/user_mode.c kernel/net_stack.c kernel/dhcp.c kernel/tcp.c kernel/dns.c kernel/http.c kernel/net_dev.c kernel/e1000.c kernel/virtio_net.c kernel/virtio_pci.c kernel/virtio_snd.c kernel/dma.c kernel/fw_cfg.c \
              kernel/audio_ring.c kernel/audio_dev.c kernel/hda.c
 ASM_SOURCES := kernel/entry.asm kernel/isr.asm desktop/ps2_irq.asm kernel/user_entry.asm desktop/user_programs.asm
 COMPAT_C_SOURCES := compat/mem_pool.c compat/pe_loader.c compat/test_pe_loader.c \
@@ -382,4 +382,22 @@ audio-boot: $(IMAGE) $(BUILD)/check-audio-wav
 	kill $$qpid 2>/dev/null || true; wait $$qpid 2>/dev/null || true; \
 	grep -E '^(AUDIO_|DESKTOP_FAIL)' $$log || true; \
 	grep -q '^AUDIO_SELF_TEST=PASS$$' $$log || { echo "audio-boot: self test failed" >&2; exit 1; }; \
+	$(BUILD)/check-audio-wav $$wav 441 4000
+
+# Same tone gate as audio-boot, through virtio-sound instead of HDA.
+.PHONY: virtio-audio-boot
+virtio-audio-boot: $(IMAGE) $(BUILD)/check-audio-wav
+	@set -eu; log=$(BUILD)/virtio-audio-boot.log; wav=$(BUILD)/virtio-audio-boot.wav; \
+	: > $$log; rm -f $$wav; \
+	$(QEMU) -machine pc,accel=tcg -m 64M -vga std -nic none -snapshot \
+	    -device virtio-sound-pci,audiodev=snd0 -audiodev wav,id=snd0,path=$$wav \
+	    -fw_cfg name=opt/hadeed/audio-tone,string=1 \
+	    -drive file=$(IMAGE),format=raw -display none -serial none -monitor none \
+	    -debugcon file:$$log -global isa-debugcon.iobase=0xe9 -no-reboot & qpid=$$!; \
+	n=0; while [ $$n -lt $(BOOT_TEST_TIMEOUT) ] && kill -0 $$qpid 2>/dev/null && \
+	    ! grep -Eq 'AUDIO_SELF_TEST=|DESKTOP_FAIL' $$log; do sleep 1; n=$$((n + 1)); done; \
+	kill $$qpid 2>/dev/null || true; wait $$qpid 2>/dev/null || true; \
+	grep -E '^(AUDIO_|DESKTOP_FAIL)' $$log || true; \
+	grep -q '^AUDIO_VIRTIO ' $$log || { echo "virtio-audio-boot: virtio backend not active" >&2; exit 1; }; \
+	grep -q '^AUDIO_SELF_TEST=PASS$$' $$log || { echo "virtio-audio-boot: self test failed" >&2; exit 1; }; \
 	$(BUILD)/check-audio-wav $$wav 441 4000
