@@ -28,6 +28,14 @@ typedef struct {
 } win32_import_diag_t;
 
 typedef struct {
+    const char *dll_name;
+    const char *proc_name;
+    uint32_t    slot;
+    uint64_t    call_count;
+    int         valid;
+} win32_last_shim_t;
+
+typedef struct {
     void *ctx;
     void (*log_text)(void *ctx, const char *s);
     void (*console_write)(void *ctx, int is_stderr, const char *data, size_t len);
@@ -100,6 +108,7 @@ void *win32_import_resolver(
 uint32_t win32_dispatch_resolved_count(void);
 uint32_t win32_dispatch_unresolved_count(void);
 const win32_import_diag_t *win32_dispatch_get_diag(uint32_t index);
+const win32_last_shim_t *win32_dispatch_last_shim(void);
 void win32_dispatch_dump_unresolved(void);
 
 /* Subsystem registration tables (kernel32_stubs.c, user32_gdi_bridge.c, msvcrt_stubs.c). */

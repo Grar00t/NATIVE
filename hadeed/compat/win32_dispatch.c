@@ -13,6 +13,7 @@ static win32_import_diag_t   g_diags[WIN32_MAX_IMPORT_DIAG];
 static uint32_t              g_diag_count = 0U;
 static uint32_t              g_unresolved_slots[WIN32_MAX_UNRESOLVED_SLOTS];
 static uint32_t              g_unresolved_count = 0U;
+static win32_last_shim_t     g_last_shim;
 
 static uint32_t rd_u32_le(const uint8_t *p) {
     return ((uint32_t)p[0]) | ((uint32_t)p[1] << 8U) |
@@ -261,6 +262,7 @@ int win32_runtime_init(
     memset(g_slots, 0, sizeof(g_slots));
     memset(g_diags, 0, sizeof(g_diags));
     memset(g_unresolved_slots, 0, sizeof(g_unresolved_slots));
+    memset(&g_last_shim, 0, sizeof(g_last_shim));
 
     g_active_rt = rt;
     win32_kernel32_reset(rt);
@@ -490,6 +492,11 @@ uint64_t win32_dispatch_invoke(uint32_t slot, const uint64_t *args) {
         win32_unresolved_trap(slot);
         return 0ULL;
     }
+    g_last_shim.dll_name = g_slots[slot].entry->dll_name;
+    g_last_shim.proc_name = g_slots[slot].entry->proc_name;
+    g_last_shim.slot = slot;
+    g_last_shim.call_count++;
+    g_last_shim.valid = 1;
     return g_slots[slot].entry->fn(args);
 }
 
@@ -524,6 +531,12 @@ void win32_unresolved_trap(uint32_t slot) {
     }
 
     if (slot < g_unresolved_count && g_unresolved_slots[slot] < g_diag_count) {
+        const win32_import_diag_t *d = &g_diags[g_unresolved_slots[slot]];
+        g_last_shim.dll_name = d->dll_name;
+        g_last_shim.proc_name = d->is_ordinal ? NULL : d->func_name;
+        g_last_shim.slot = slot;
+        g_last_shim.call_count++;
+        g_last_shim.valid = 1;
         format_diag_line(line, sizeof(line), "WIN32_TRAP_UNRESOLVED_API",
                          &g_diags[g_unresolved_slots[slot]]);
     } else {
@@ -553,6 +566,10 @@ const win32_import_diag_t *win32_dispatch_get_diag(uint32_t index) {
         return NULL;
     }
     return &g_diags[index];
+}
+
+const win32_last_shim_t *win32_dispatch_last_shim(void) {
+    return &g_last_shim;
 }
 
 void win32_dispatch_dump_unresolved(void) {

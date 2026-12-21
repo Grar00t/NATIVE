@@ -57,8 +57,8 @@ FX_DLL    := $(FX_LINK) /dll /entry:DllMain
 FX_FILES  := $(addprefix $(FX_BUILD)/,fx_base.dll fx_mid.dll fx_cyc_a.dll fx_cyc_b.dll fx_fail.dll \
              fx_unwind.dll fx_app.exe)
 
-.PHONY: all test test-host test-modules test-modules-san test-p1 test-p2 test-elf test-wat test-win32-host test-win32-extra test-win32-san test-win32-elf test-win32-wat sanitize freestanding-check check-freestanding-objdump check-win32-objdump clean
-all: $(BUILD)/test_pe_loader $(BUILD)/win32_e2e_test $(BUILD)/kernel32_extra_test $(BUILD)/test_cli.exe $(BUILD)/test_gui.exe $(BUILD)/test_unresolved.exe
+.PHONY: all test test-host test-modules test-modules-san test-p1 test-p2 test-elf test-wat test-win32-host test-win32-runner test-win32-extra test-win32-san test-win32-elf test-win32-wat sanitize freestanding-check check-freestanding-objdump check-win32-objdump clean
+all: $(BUILD)/test_pe_loader $(BUILD)/win32_e2e_test $(BUILD)/win32_host_runner $(BUILD)/kernel32_extra_test $(BUILD)/test_cli.exe $(BUILD)/test_gui.exe $(BUILD)/test_unresolved.exe
 
 $(BUILD):
 	mkdir -p $(BUILD)
@@ -180,6 +180,19 @@ $(BUILD)/kernel32_extra_test: kernel32_extra_test.c kernel32_extra.c kernel32_st
 	$(CC) $(HOST_CFLAGS) -I. kernel32_extra_test.c win32_dispatch.c kernel32_stubs.c kernel32_extra.c \
 	    user32_gdi_bridge.c msvcrt_stubs.c mem_pool.c pe_loader.c $(BUILD)/scrub_avx512.o $(BUILD)/win32_trampoline.o \
 	    $(WIN32_WRAP_LDFLAGS) -o $@
+
+$(BUILD)/win32_host_runner: win32_host_runner.c $(WIN32_SRCS) $(WIN32_HDRS) mem_pool.c pe_loader.c $(HDRS) \
+                         $(BUILD)/scrub_avx512.o $(BUILD)/win32_trampoline.o Makefile | $(BUILD)
+	$(CC) $(HOST_CFLAGS) -I. win32_host_runner.c $(WIN32_SRCS) mem_pool.c pe_loader.c \
+	    $(BUILD)/scrub_avx512.o $(BUILD)/win32_trampoline.o $(WIN32_WRAP_LDFLAGS) -o $@
+
+test-win32-runner: $(BUILD)/win32_host_runner $(BUILD)/test_cli.exe $(BUILD)/test_gui.exe $(BUILD)/test_unresolved.exe
+	@$(BUILD)/win32_host_runner --timeout-ms 5000 $(BUILD)/test_cli.exe; rc=$$?; \
+	if [ "$$rc" -ne 42 ]; then echo "WIN32_RUNNER_CLI_TEST=FAIL exit=$$rc" >&2; exit 1; fi
+	$(BUILD)/win32_host_runner --timeout-ms 5000 $(BUILD)/test_gui.exe
+	@$(BUILD)/win32_host_runner --timeout-ms 5000 $(BUILD)/test_unresolved.exe; rc=$$?; \
+	if [ "$$rc" -ne 127 ]; then echo "WIN32_RUNNER_TRAP_TEST=FAIL exit=$$rc" >&2; exit 1; fi; \
+	echo "WIN32_RUNNER_TEST=PASS"
 
 $(BUILD)/sheenbidi-host-san/%.o: $(SHEEN_DIR)/Source/%.c $(SHEEN_FILES)
 	mkdir -p $(dir $@)
@@ -330,7 +343,7 @@ test-modules-san: $(BUILD)/test_pe_modules_san $(FX_FILES)
 test-p1: test-host test-modules test-modules-san $(BUILD)/test_pe_loader_san check-freestanding-objdump test-elf test-wat
 	ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 $(BUILD)/test_pe_loader_san
 
-test-p2: test-win32-host test-win32-san test-win32-extra check-win32-objdump test-win32-elf test-win32-wat
+test-p2: test-win32-host test-win32-runner test-win32-san test-win32-extra check-win32-objdump test-win32-elf test-win32-wat
 
 test: test-p1 test-p2
 
