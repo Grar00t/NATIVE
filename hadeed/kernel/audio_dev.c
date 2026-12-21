@@ -13,6 +13,13 @@
 
 static audio_ring_t g_ring;
 static audio_backend_t g_backend = AUDIO_BACKEND_SILENT;
+static unsigned g_volume = 100U;
+static bool g_muted;
+
+static unsigned effective_gain(void)
+{
+    return g_muted ? 0U : g_volume;
+}
 
 audio_backend_t audio_dev_probe(void)
 {
@@ -52,6 +59,27 @@ audio_backend_t audio_dev_backend(void)
     return g_backend;
 }
 
+unsigned audio_dev_volume(void)
+{
+    return g_volume;
+}
+
+unsigned audio_dev_set_volume(unsigned percent)
+{
+    g_volume = percent > 100U ? 100U : percent;
+    return g_volume;
+}
+
+bool audio_dev_muted(void)
+{
+    return g_muted;
+}
+
+void audio_dev_set_muted(bool muted)
+{
+    g_muted = muted;
+}
+
 audio_ring_t *audio_dev_ring(void)
 {
     return &g_ring;
@@ -60,7 +88,7 @@ audio_ring_t *audio_dev_ring(void)
 void audio_dev_pump(void)
 {
     if (g_backend == AUDIO_BACKEND_HDA) {
-        hda_pump(&g_ring);
+        hda_pump(&g_ring, effective_gain());
         return;
     }
     static int16_t discard[TONE_CHUNK * AUDIO_CHANNELS];

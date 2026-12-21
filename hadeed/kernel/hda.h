@@ -15,7 +15,7 @@
 int hda_init(const struct pci_device *d);
 
 /* Refills the part of the DMA buffer the controller has already played. */
-void hda_pump(audio_ring_t *ring);
+void hda_pump(audio_ring_t *ring, unsigned gain_percent);
 
 /* Bytes the controller has consumed since the stream started. */
 uint64_t hda_played_bytes(void);

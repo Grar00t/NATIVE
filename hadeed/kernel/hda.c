@@ -369,8 +369,10 @@ static void path_configure(const hda_path_t *p)
         (void)verb12(p->pin, VERB_SET_EAPD, 0x02U);
 }
 
-static void fill(audio_ring_t *ring, uint64_t until)
+static void fill(audio_ring_t *ring, unsigned gain_percent, uint64_t until)
 {
+    if (gain_percent > 100U)
+        gain_percent = 100U;
     while (filled_bytes < until) {
         const uint32_t at = (uint32_t)(filled_bytes % DMA_BYTES);
         uint32_t bytes = (uint32_t)(until - filled_bytes);
@@ -381,12 +383,17 @@ static void fill(audio_ring_t *ring, uint64_t until)
             break;
         (void)audio_ring_read(ring, (int16_t *)(void *)(dma + at),
                               bytes / AUDIO_BYTES_PER_FRAME);
+        if (gain_percent != 100U) {
+            int16_t *pcm = (int16_t *)(void *)(dma + at);
+            for (uint32_t s = 0; s < bytes / 2U; ++s)
+                pcm[s] = (int16_t)((int32_t)pcm[s] * (int32_t)gain_percent / 100);
+        }
         filled_bytes += bytes;
     }
     hw_barrier();
 }
 
-static bool stream_start(audio_ring_t *ring)
+static bool stream_start(audio_ring_t *ring, unsigned gain_percent)
 {
     const uint16_t gcap = r16(GCAP);
     const uint32_t iss = (gcap >> 8) & 0xfU, oss = (gcap >> 12) & 0xfU;
@@ -412,7 +419,7 @@ static bool stream_start(audio_ring_t *ring)
     played_bytes = 0U;
     filled_bytes = 0U;
     last_lpib = 0U;
-    fill(ring, DMA_BYTES);
+    fill(ring, gain_percent, DMA_BYTES);
     w8(sd + SD_STS, 0x1cU);
     w32(sd + SD_CBL, DMA_BYTES);
     w16(sd + SD_LVI, BDL_ENTRIES - 1U);
@@ -450,7 +457,7 @@ int hda_init(const struct pci_device *d)
         return -6;
     path_configure(&path);
     audio_ring_init(&prefill);
-    if (!stream_start(&prefill))
+    if (!stream_start(&prefill, 100U))
         return -7;
     running = true;
     hw_debug_str("AUDIO_HDA codec=");
@@ -473,7 +480,7 @@ int hda_init(const struct pci_device *d)
     return 0;
 }
 
-void hda_pump(audio_ring_t *ring)
+void hda_pump(audio_ring_t *ring, unsigned gain_percent)
 {
     if (!running || !ring)
         return;
@@ -481,7 +488,7 @@ void hda_pump(audio_ring_t *ring)
     played_bytes += (lpib + DMA_BYTES - last_lpib) % DMA_BYTES;
     last_lpib = lpib;
     /* Stay one guard behind the read position: the FIFO prefetches. */
-    fill(ring, played_bytes + DMA_BYTES - DMA_GUARD_BYTES);
+    fill(ring, gain_percent, played_bytes + DMA_BYTES - DMA_GUARD_BYTES);
 }
 
 uint64_t hda_played_bytes(void)

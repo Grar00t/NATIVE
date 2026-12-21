@@ -382,4 +382,4 @@ audio-boot: $(IMAGE) $(BUILD)/check-audio-wav
 	kill $$qpid 2>/dev/null || true; wait $$qpid 2>/dev/null || true; \
 	grep -E '^(AUDIO_|DESKTOP_FAIL)' $$log || true; \
 	grep -q '^AUDIO_SELF_TEST=PASS$$' $$log || { echo "audio-boot: self test failed" >&2; exit 1; }; \
-	$(BUILD)/check-audio-wav $$wav 441
+	$(BUILD)/check-audio-wav $$wav 441 4000

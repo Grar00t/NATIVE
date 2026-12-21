@@ -2,6 +2,7 @@
 #ifndef HADEED_KERNEL_AUDIO_DEV_H
 #define HADEED_KERNEL_AUDIO_DEV_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "audio_ring.h"
@@ -20,6 +21,12 @@ typedef enum { AUDIO_BACKEND_SILENT = 0, AUDIO_BACKEND_HDA } audio_backend_t;
 audio_backend_t audio_dev_probe(void);
 audio_backend_t audio_dev_backend(void);
 audio_ring_t *audio_dev_ring(void);
+
+/* Playback volume in percent, 0..100. Mute silences without losing it. */
+unsigned audio_dev_volume(void);
+unsigned audio_dev_set_volume(unsigned percent);
+bool audio_dev_muted(void);
+void audio_dev_set_muted(bool muted);
 
 /* Moves queued frames to the active sink. Call often (< 90 ms apart). */
 void audio_dev_pump(void);

@@ -1041,6 +1041,19 @@ static void term_about(void)
     debug_value("DESKTOP_ABOUT kernel_bytes=", kernel_bytes);
 }
 
+static void term_audio_status(void)
+{
+    char out[96];
+    usize used = append(out, 0, sizeof out, "audio ");
+    used = append(out, used, sizeof out,
+                  audio_dev_backend() == AUDIO_BACKEND_HDA ? "hda" : "silent");
+    used = append(out, used, sizeof out, " volume ");
+    used = append_number(out, used, sizeof out, audio_dev_volume());
+    if (audio_dev_muted())
+        used = append(out, used, sizeof out, " muted");
+    term_print(out);
+}
+
 static void term_run(const char *cmd)
 {
     char out[160];
@@ -1069,6 +1082,7 @@ static void term_run(const char *cmd)
                    "ping H   ICMP echo to host H (ping H N: N times)\n"
                    "resolve N  IPv4 address of DNS name N\n"
                    "fetch H[:P] [/path]  HTTP GET, plain HTTP only\n"
+                   "audio    sound: audio | volume N|mute|unmute | tone\n"
                    "clear    clear the screen\n"
                    "reboot   restart the machine");
     } else if (str_eq(cmd, "Get-Memory") ||
@@ -1159,6 +1173,40 @@ static void term_run(const char *cmd)
     } else if ((arg = after_word(cmd, "about"))) {
         if (*arg) term_print("usage: about");
         else term_about();
+    } else if ((arg = after_word(cmd, "audio"))) {
+        if (*arg) term_print("usage: audio");
+        else term_audio_status();
+    } else if ((arg = after_word(cmd, "volume"))) {
+        if (!*arg) {
+            term_audio_status();
+        } else if (str_eq(arg, "mute")) {
+            audio_dev_set_muted(1);
+            term_audio_status();
+        } else if (str_eq(arg, "unmute")) {
+            audio_dev_set_muted(0);
+            term_audio_status();
+        } else {
+            unsigned value = 0;
+            int valid = *arg != 0;
+            for (const char *p = arg; *p && valid; ++p) {
+                if (*p < '0' || *p > '9') valid = 0;
+                else {
+                    value = value * 10U + (unsigned)(*p - '0');
+                    if (value > 100U) valid = 0;
+                }
+            }
+            if (!valid) term_print("usage: volume [0-100|mute|unmute]");
+            else {
+                audio_dev_set_volume(value);
+                audio_dev_set_muted(0);
+                term_audio_status();
+            }
+        }
+    } else if ((arg = after_word(cmd, "tone"))) {
+        if (*arg) term_print("usage: tone");
+        else if (audio_dev_backend() != AUDIO_BACKEND_HDA) term_print("tone: no HDA device");
+        else if (audio_dev_self_test() != 0) term_print("tone: playback failed");
+        else term_print("tone: 441 Hz played");
     } else if (str_eq(cmd, "clear")) {
         term_count = 0;
     } else if (str_eq(cmd, "reboot")) {
@@ -2305,9 +2353,12 @@ void kmain(void)
     if (net_dev_probe() == 0 && fw_cfg_has_file("opt/hadeed/net-test") &&
         net_dev_self_test() != 0)
         fail("net_self_test");
-    if (audio_dev_probe() == AUDIO_BACKEND_HDA && fw_cfg_has_file("opt/hadeed/audio-tone") &&
-        audio_dev_self_test() != 0)
-        fail("audio_self_test");
+    if (audio_dev_probe() == AUDIO_BACKEND_HDA && fw_cfg_has_file("opt/hadeed/audio-tone")) {
+        audio_dev_set_volume(50U);
+        debug_text("AUDIO_VOLUME percent=50\n");
+        if (audio_dev_self_test() != 0)
+            fail("audio_self_test");
+    }
     boot_stage_mark(13);
     if (*(const volatile u64 *)BOOT_INFO_ADDR == BOOT_INFO_UEFI) find_storage_fat32();
     else check_storage_fat32();

@@ -2,7 +2,7 @@
  *
  * Checks a 16-bit PCM WAV recorded by QEMU's wav audiodev for a square wave.
  *
- * Usage: check-audio-wav FILE HZ
+ * Usage: check-audio-wav FILE HZ [PEAK]
  * Passes when the file holds at least 0.4 s of non-silent audio whose
  * zero-crossing rate (left channel) matches HZ within 5 percent. */
 #include <stdint.h>
@@ -52,14 +52,20 @@ static unsigned char *read_file(const char *path, size_t *size)
 
 int main(int argc, char **argv)
 {
-    if (argc != 3) {
-        fputs("usage: check-audio-wav FILE HZ\n", stderr);
+    if (argc != 3 && argc != 4) {
+        fputs("usage: check-audio-wav FILE HZ [PEAK]\n", stderr);
         return 2;
     }
     const char *path = argv[1];
     char *end = NULL;
     const double want_hz = strtod(argv[2], &end);
     if (!end || *end || want_hz <= 0) fail(argv[2], "HZ must be a positive number");
+    long want_peak = 0;
+    if (argc == 4) {
+        want_peak = strtol(argv[3], &end, 10);
+        if (!end || *end || want_peak <= 0 || want_peak > 32767)
+            fail(argv[3], "PEAK must be 1..32767");
+    }
 
     size_t size = 0;
     unsigned char *data = read_file(path, &size);
@@ -119,6 +125,10 @@ int main(int argc, char **argv)
     printf("AUDIO_WAV rate=%u frames=%zu peak=%d tone_seconds=%.3f measured_hz=%.1f\n",
            (unsigned)rate, frames, peak, seconds, hz);
     free(data);
+    if (want_peak && (peak < want_peak * 9 / 10 || peak > want_peak * 11 / 10)) {
+        fprintf(stderr, "%s: expected peak about %ld, got %d\n", path, want_peak, peak);
+        return 1;
+    }
     if (seconds < 0.4 || hz < want_hz * 0.95 || hz > want_hz * 1.05) {
         fprintf(stderr, "%s: expected about %g Hz for 0.5 s\n", path, want_hz);
         return 1;
