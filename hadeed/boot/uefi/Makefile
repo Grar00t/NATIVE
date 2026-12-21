@@ -22,7 +22,7 @@ MKFS_FAT  := $(shell command -v mkfs.fat 2>/dev/null || echo /usr/sbin/mkfs.fat)
 SGDISK    := $(shell command -v sgdisk 2>/dev/null || echo /usr/sbin/sgdisk)
 UEFI_BOOT_TIMEOUT ?= 90
 
-EFI_CFLAGS := -target x86_64-unknown-windows -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror \
+EFI_CFLAGS := -I$(BUILD) -target x86_64-unknown-windows -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror \
               -ffreestanding -fno-builtin -fno-stack-protector -fno-stack-check \
               -mno-stack-arg-probe -mno-red-zone -mgeneral-regs-only
 
@@ -33,13 +33,20 @@ PART_FIRST   := 2048
 PART_SECTORS := 131072
 DISK_SECTORS := 135168
 
-.PHONY: all uefi-boot uefi-test uefi-test-stale-key uefi-test-small-map uefi-test-diag FORCE
+.PHONY: all uefi-boot uefi-test uefi-test-stale-key uefi-test-small-map uefi-test-diag uefi-test-bad-kernel FORCE
 all: $(EFI)
 
 $(KERNEL): FORCE
 	$(MAKE) -f desktop/Makefile $(KERNEL)
 
-$(BUILD)/loader.obj: boot/uefi/loader.c boot/uefi/uefi.h kernel/boot_info.h
+# The size and hash of the kernel the loader carries. The file is rewritten
+# only when they change, so an unchanged kernel does not rebuild the loader.
+$(BUILD)/kernel_hash.h: $(KERNEL) boot/uefi/kernel_hash.py
+	mkdir -p $(BUILD)
+	python3 boot/uefi/kernel_hash.py $(KERNEL) > $@.tmp
+	if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv $@.tmp $@; fi
+
+$(BUILD)/loader.obj: boot/uefi/loader.c boot/uefi/uefi.h kernel/boot_info.h $(BUILD)/kernel_hash.h
 	mkdir -p $(BUILD)
 	$(CLANG) $(EFI_CFLAGS) -c boot/uefi/loader.c -o $@
 
@@ -98,12 +105,15 @@ uefi-boot: $(DISK)
 #     diagnostics screen runs without waiting for a key, so the log proves the
 #     diagnostics code and that the boot still completes after it. A real
 #     key press is not exercised by this test.
-VARIANTS := stale-key small-map diag
+#   bad-kernel: the expected kernel hash is wrong, so the loader must refuse
+#     to jump to the kernel and halt on its error screen.
+VARIANTS := stale-key small-map diag bad-kernel
+$(BUILD)/loader-bad-kernel.obj: VARIANT_DEFS := -DHADEED_TEST_BAD_KERNEL
 $(BUILD)/loader-diag.obj: VARIANT_DEFS := -DHADEED_TEST_DIAG
 $(BUILD)/loader-stale-key.obj: VARIANT_DEFS := -DHADEED_TEST_STALE_KEY
 $(BUILD)/loader-small-map.obj: VARIANT_DEFS := -DMAP_BYTES=64U
 
-$(BUILD)/loader-%.obj: boot/uefi/loader.c boot/uefi/uefi.h kernel/boot_info.h boot/uefi/Makefile
+$(BUILD)/loader-%.obj: boot/uefi/loader.c boot/uefi/uefi.h kernel/boot_info.h boot/uefi/Makefile $(BUILD)/kernel_hash.h
 	mkdir -p $(BUILD)
 	$(CLANG) $(EFI_CFLAGS) $(VARIANT_DEFS) -c boot/uefi/loader.c -o $@
 
@@ -162,11 +172,19 @@ uefi-test-diag: $(BUILD)/uefi-disk-diag.img
 	    { echo "uefi-test-diag: failed; log $$log" >&2; exit 1; }; \
 	echo "uefi-test-diag: passed"
 
+uefi-test-bad-kernel: $(BUILD)/uefi-disk-bad-kernel.img
+	@set -eu; $(call ovmf_run,bad-kernel,^HADEED_UEFI_FAIL kernel integrity|^HADEED_UEFI_HANDOFF$$|HADEED_DESKTOP_READY); \
+	grep -aq '^HADEED_UEFI_FAIL kernel integrity check failed' $$log && \
+	    ! grep -aq 'HADEED_UEFI_HANDOFF' $$log && ! grep -aq 'HADEED_DESKTOP_READY' $$log || \
+	    { echo "uefi-test-bad-kernel: failed; log $$log" >&2; exit 1; }; \
+	echo "uefi-test-bad-kernel: passed"
+
 # One after the other, even under make -j: all build the same kernel and
 # each boots a QEMU.
 uefi-test:
 	$(MAKE) -f boot/uefi/Makefile uefi-test-stale-key
 	$(MAKE) -f boot/uefi/Makefile uefi-test-small-map
 	$(MAKE) -f boot/uefi/Makefile uefi-test-diag
+	$(MAKE) -f boot/uefi/Makefile uefi-test-bad-kernel
 
 FORCE:
