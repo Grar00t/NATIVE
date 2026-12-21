@@ -23,7 +23,7 @@ CFLAGS := -std=c11 -Oz -ffunction-sections -fdata-sections -Wall -Wextra -Wpedan
 C_SOURCES := kernel/idt.c kernel/pic.c kernel/pit.c kernel/memory.c \
              kernel/heap.c kernel/ata.c kernel/fat32.c kernel/pci.c kernel/pci_cfg.c kernel/disk.c kernel/ahci.c kernel/nvme.c kernel/xhci.c \
              desktop/document.c desktop/media.c desktop/main.c desktop/input.c desktop/input_decode.c desktop/wm.c desktop/window_manager.c desktop/win32_input.c desktop/pe_info.c desktop/third_party_wiring.c desktop/native_app.c desktop/plutovg_stubs.c \
-             kernel/native_object.c tests/exclusive_harness.c \
+             kernel/native_object.c tests/exclusive_harness.c tests/fat32_persist.c \
              kernel/user_mode.c kernel/net_stack.c kernel/dhcp.c kernel/tcp.c kernel/dns.c kernel/http.c kernel/net_dev.c kernel/e1000.c kernel/virtio_net.c kernel/virtio_pci.c kernel/virtio_snd.c kernel/dma.c kernel/fw_cfg.c \
              kernel/audio_ring.c kernel/audio_dev.c kernel/hda.c
 ASM_SOURCES := kernel/entry.asm kernel/isr.asm desktop/ps2_irq.asm kernel/user_entry.asm desktop/user_programs.asm
@@ -220,7 +220,56 @@ $(BUILD)/fat32-d.img: $(BUILD)/gen-fat32-fixture $(BUILD)/gen-app-fixture build/
 fat32-test: $(BUILD)/fat32-test $(BUILD)/fat32-d.img
 	$(BUILD)/fat32-test $(BUILD)/fat32-d.img
 
-check: $(IMAGE) text-test rtc-test wm-test win32-input-test app-test net-stack-test ring3-boot fat32-test $(BUILD)/desktop-check $(BUILD)/generate-tokens
+# The write path on RAM volumes, with injected failures, then fsck.fat on the
+# volume it leaves.
+$(BUILD)/fat32-write-test: tests/fat32_write_test.c kernel/fat32.c kernel/fat32.h
+	mkdir -p $(dir $@)
+	$(HOSTCC) -std=c11 -O1 -g -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined \
+	    -fno-sanitize-recover=all -Ikernel tests/fat32_write_test.c kernel/fat32.c -o $@
+
+.PHONY: fat32-write-test
+fat32-write-test: $(BUILD)/fat32-write-test
+	$(BUILD)/fat32-write-test $(BUILD)/fat32-write-test.img
+	$(FSCK_FAT) -n $(BUILD)/fat32-write-test.img
+
+$(BUILD)/fat32-persist-host: tests/fat32_persist_host.c tests/fat32_persist.h
+	mkdir -p $(dir $@)
+	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror $< -o $@
+
+# Writes to a scratch copy of the D: image in one boot, checks the image on
+# the host, then reads it in a second boot. Once for each disk controller.
+FAT32_PERSIST_DISKS := ata ahci nvme
+.PHONY: fat32-persist-boot
+fat32-persist-boot: $(IMAGE) $(BUILD)/fat32-d.img $(BUILD)/fat32-persist-host
+	@set -eu; b=$(abspath $(BUILD)); golden=$$(sha256sum < $$b/fat32-d.img); \
+	want=$$($$b/fat32-persist-host $$b/fat32-persist.want); echo "host: $$want"; \
+	for dev in $(FAT32_PERSIST_DISKS); do \
+	img=$$b/fat32-persist-$$dev.img; cp $$b/fat32-d.img $$img; \
+	case $$dev in \
+	ata) disk="-drive file=$$img,format=raw,if=ide,index=1,media=disk";; \
+	ahci) disk="-drive file=$$img,format=raw,if=none,id=d0 -device ich9-ahci,id=ahci -device ide-hd,drive=d0,bus=ahci.0 -fw_cfg name=opt/hadeed/storage-rw,string=1";; \
+	nvme) disk="-drive file=$$img,format=raw,if=none,id=d0 -device nvme,drive=d0,serial=d0 -fw_cfg name=opt/hadeed/storage-rw,string=1";; \
+	esac; \
+	for step in write verify; do \
+	log=$$b/fat32-persist-$$dev-$$step.log; : > $$log; \
+	timeout -k 2 $(BOOT_TEST_TIMEOUT) $(QEMU) -machine pc,accel=tcg -m 64M -vga std -nic none \
+	    -drive file=$(IMAGE),format=raw,if=ide,index=0,media=disk,snapshot=on $$disk -boot c \
+	    -fw_cfg name=opt/hadeed/fat32-$$step,string=1 -display none -serial none -monitor none \
+	    -debugcon file:$$log -global isa-debugcon.iobase=0xe9 -no-reboot || \
+	    { echo "fat32-persist-boot: $$dev $$step: QEMU did not exit by itself" >&2; tail -5 $$log >&2; exit 1; }; \
+	grep -E '^(FAT32_PERSIST|DESKTOP_(MKDIR|WRITE|APPEND|RM|SYNC|FAIL))' $$log | sed "s/^/$$dev $$step: /"; \
+	grep -q "^FAT32_PERSIST_$$step=PASS$$" $$log && grep -qxF "FAT32_PERSIST $$want" $$log || \
+	    { echo "fat32-persist-boot: $$dev $$step failed" >&2; exit 1; }; \
+	$(FSCK_FAT) -n $$img; \
+	rm -f $$b/fat32-persist.got; mcopy -n -i $$img ::/TESTDIR/PERSIST.TXT $$b/fat32-persist.got; \
+	cmp $$b/fat32-persist.got $$b/fat32-persist.want; \
+	test "$$(mtype -i $$img ::/TESTDIR/SHELL.TXT)" = "$$(printf 'hello\nworld')"; \
+	if mdir -b -i $$img ::/ | grep -q TMP.TXT; then echo "TMP.TXT is still there" >&2; exit 1; fi; \
+	echo "host after $$dev $$step: fsck.fat clean, PERSIST.TXT matches, TMP.TXT absent"; \
+	done; echo "fat32-persist-boot: $$dev passed"; done; \
+	test "$$golden" = "$$(sha256sum < $$b/fat32-d.img)"
+
+check: $(IMAGE) text-test rtc-test wm-test win32-input-test app-test net-stack-test ring3-boot fat32-test fat32-write-test $(BUILD)/desktop-check $(BUILD)/generate-tokens
 	$(BUILD)/generate-icons --test desktop/icons.txt
 	$(BUILD)/generate-tokens --test desktop/identity/tokens/c11.tokens.json
 	$(MAKE) -C compat test

@@ -13,7 +13,9 @@ static uint64_t data_phys;
 static struct blkdev nvme_dev;
 static unsigned next_cid = 1;
 
-struct nvme_queue { uint64_t sq, cq; unsigned tail, head, phase, qid; };
+/* dead: a command timed out. Its completion may still arrive and its data
+ * may still move, so the queue takes no further command. */
+struct nvme_queue { uint64_t sq, cq; unsigned tail, head, phase, qid, dead; };
 static struct nvme_queue admin_q, io_q;
 
 static inline void outb(uint16_t p,uint8_t v){__asm__ volatile("outb %0,%1"::"a"(v),"Nd"(p):"memory");}
@@ -24,8 +26,11 @@ static void zero(void*p,usize n){uint8_t*b=(uint8_t*)p;for(usize i=0;i<n;i++)b[i
 static uint32_t rd(unsigned off){return regs[off/4u];}
 static void wr(unsigned off,uint32_t v){regs[off/4u]=v;}
 
-static int submit(struct nvme_queue *q,uint8_t op,uint32_t nsid,uint64_t prp1,
-                  uint32_t cdw10,uint32_t cdw11,uint32_t cdw12){
+/* slow: each poll also reads CSTS, which paces the wait for commands that
+ * reach the medium and reports a controller fatal status. */
+static int submit_wait(struct nvme_queue *q,uint8_t op,uint32_t nsid,uint64_t prp1,
+                       uint32_t cdw10,uint32_t cdw11,uint32_t cdw12,int slow){
+    if(q->dead) return -1;
     uint32_t *c=(uint32_t*)(usize)(q->sq+(uint64_t)q->tail*64u);
     zero(c,64);
     c[0]=(uint32_t)op|((next_cid++&0xFFFFu)<<16);
@@ -33,9 +38,11 @@ static int submit(struct nvme_queue *q,uint8_t op,uint32_t nsid,uint64_t prp1,
     c[6]=(uint32_t)prp1; c[7]=(uint32_t)(prp1>>32);
     c[10]=cdw10; c[11]=cdw11; c[12]=cdw12;
     q->tail=(q->tail+1u)&(QSIZE-1u);
+    __asm__ volatile("":::"memory");
     wr(0x1000u+(2u*q->qid)*stride_bytes,q->tail);
     volatile uint32_t *e=(volatile uint32_t*)(usize)(q->cq+(uint64_t)q->head*16u);
     for(unsigned i=0;i<10000000u;i++){
+        if(slow&&(rd(0x1C)&2u)) break;
         uint32_t dw3=e[3];
         if(((dw3>>16)&1u)==q->phase){
             uint32_t status=dw3>>17;
@@ -43,10 +50,16 @@ static int submit(struct nvme_queue *q,uint8_t op,uint32_t nsid,uint64_t prp1,
             if(q->head==QSIZE){q->head=0;q->phase^=1u;}
             wr(0x1000u+(2u*q->qid+1u)*stride_bytes,q->head);
             if(status){dbg("NVME_STATUS ");dbg_hex(status,4);dbg("\n");return -2;}
+            __asm__ volatile("":::"memory");
             return 0;
         }
     }
+    q->dead=1;
     return -1;
+}
+static int submit(struct nvme_queue *q,uint8_t op,uint32_t nsid,uint64_t prp1,
+                  uint32_t cdw10,uint32_t cdw11,uint32_t cdw12){
+    return submit_wait(q,op,nsid,prp1,cdw10,cdw11,cdw12,0);
 }
 static int nvme_read(void*ctx,uint64_t lba,uint32_t count,void*buf){
     (void)ctx; uint8_t*out=(uint8_t*)buf;
@@ -59,6 +72,25 @@ static int nvme_read(void*ctx,uint64_t lba,uint32_t count,void*buf){
         out+=n*512u; lba+=n; count-=n;
     }
     return 0;
+}
+/* At most 8 sectors a command: one page-aligned 4 KiB buffer, so PRP2 is 0. */
+static int nvme_write(void*ctx,uint64_t lba,uint32_t count,const void*buf){
+    (void)ctx; const uint8_t*in=(const uint8_t*)buf;
+    if(!buf||!count||lba>=nvme_dev.sectors||count>nvme_dev.sectors-lba) return -1;
+    while(count){
+        uint32_t n=count>8u?8u:count;
+        uint8_t*dst=(uint8_t*)(usize)data_phys;
+        if(io_q.dead) return -1;
+        for(uint32_t i=0;i<n*512u;i++) dst[i]=in[i];
+        if(submit_wait(&io_q,0x01,1,data_phys,(uint32_t)lba,(uint32_t)(lba>>32),n-1u,1))
+            return -1;
+        in+=n*512u; lba+=n; count-=n;
+    }
+    return 0;
+}
+static int nvme_flush(void*ctx){
+    (void)ctx;
+    return submit_wait(&io_q,0x00,1,0,0,0,0,1)?-1:0;
 }
 int nvme_probe_debug(void){
     struct pci_device devs[32]; struct pci_device *d=0; uint64_t bar=0;
@@ -130,6 +162,7 @@ ready:
     nvme_dev.name[3]='e';nvme_dev.name[4]='0';
     nvme_dev.sectors=nsze;nvme_dev.sector_size=512;
     nvme_dev.read=nvme_read;nvme_dev.ctx=0;
+    nvme_dev.write=nvme_write;nvme_dev.flush=nvme_flush;
     if(disk_register(&nvme_dev)<0){dbg("NVME_REGISTER_FAIL\n");return -2;}
     dbg("NVME_TEST=PASS\n");
     return 0;

@@ -31,7 +31,15 @@ cr_clear:
     for(unsigned i=0;i<1000000u;i++) if(!(rd(poff(port,0x18))&0x4000u)) return 0;
     return -1;
 }
-static int issue(int port,uint8_t command,uint64_t lba,uint16_t count,uint32_t bytes){
+static uint8_t flush_command; /* 0: the disk reports no flush command */
+static void port_start(int port){
+    wr(poff(port,0x30),0xFFFFFFFFu);
+    wr(poff(port,0x10),0xFFFFFFFFu);
+    wr(poff(port,0x18),rd(poff(port,0x18))|0x10u);
+    wr(poff(port,0x18),rd(poff(port,0x18))|1u);
+}
+static int issue_once(int port,uint8_t command,uint64_t lba,uint16_t count,uint32_t bytes,
+                      int write,unsigned spins){
     uint32_t *hdr=(uint32_t*)(usize)cmd_phys;
     uint8_t *tbl=(uint8_t*)(usize)(cmd_phys+1280u);
     uint32_t *prdt=(uint32_t*)(usize)(cmd_phys+1280u+128u);
@@ -40,24 +48,39 @@ static int issue(int port,uint8_t command,uint64_t lba,uint16_t count,uint32_t b
     return -1;
 ready:
     zero(hdr,32); zero(tbl,256);
-    hdr[0]=5u|(1u<<16); hdr[2]=(uint32_t)(cmd_phys+1280u);
+    hdr[0]=5u|(write?0x40u:0u)|(bytes?1u<<16:0u); hdr[2]=(uint32_t)(cmd_phys+1280u);
     hdr[3]=(uint32_t)((cmd_phys+1280u)>>32);
     tbl[0]=0x27; tbl[1]=0x80; tbl[2]=command;
     tbl[4]=(uint8_t)lba; tbl[5]=(uint8_t)(lba>>8); tbl[6]=(uint8_t)(lba>>16);
     tbl[7]=0x40;
     tbl[8]=(uint8_t)(lba>>24); tbl[9]=(uint8_t)(lba>>32); tbl[10]=(uint8_t)(lba>>40);
     tbl[12]=(uint8_t)count; tbl[13]=(uint8_t)(count>>8);
-    prdt[0]=(uint32_t)data_phys; prdt[1]=(uint32_t)(data_phys>>32);
-    prdt[2]=0; prdt[3]=(bytes-1u)|(1u<<31);
+    if(bytes){
+        prdt[0]=(uint32_t)data_phys; prdt[1]=(uint32_t)(data_phys>>32);
+        prdt[2]=0; prdt[3]=(bytes-1u)|(1u<<31);
+    }
     wr(poff(port,0x10),0xFFFFFFFFu);
+    __asm__ volatile("":::"memory");
     wr(poff(port,0x38),1u);
-    for(unsigned i=0;i<10000000u;i++){
+    for(unsigned i=0;i<spins;i++){
         if(rd(poff(port,0x10))&0x40000000u) return -2;
         if(!(rd(poff(port,0x38))&1u)){
+            __asm__ volatile("":::"memory");
             return (rd(poff(port,0x20))&0x21u)?-3:0;
         }
     }
     return -4;
+}
+/* A task file error or a timeout stops the port's command engine; it is
+ * restarted so the next command can run. The error is still returned. */
+static int issue_dir(int port,uint8_t command,uint64_t lba,uint16_t count,uint32_t bytes,
+                     int write,unsigned spins){
+    const int rc=issue_once(port,command,lba,count,bytes,write,spins);
+    if(rc&&port_stop(port)==0) port_start(port);
+    return rc;
+}
+static int issue(int port,uint8_t command,uint64_t lba,uint16_t count,uint32_t bytes){
+    return issue_dir(port,command,lba,count,bytes,0,10000000u);
 }
 static int ahci_read(void*ctx,uint64_t lba,uint32_t count,void*buf){
     (void)ctx; uint8_t*out=(uint8_t*)buf;
@@ -69,6 +92,22 @@ static int ahci_read(void*ctx,uint64_t lba,uint32_t count,void*buf){
         out+=n*512u; lba+=n; count-=n;
     }
     return 0;
+}
+static int ahci_write(void*ctx,uint64_t lba,uint32_t count,const void*buf){
+    (void)ctx; const uint8_t*in=(const uint8_t*)buf;
+    if(!buf||!count||lba>=ahci_dev.sectors||count>ahci_dev.sectors-lba) return -1;
+    while(count){
+        uint32_t n=count>8u?8u:count;
+        uint8_t*dst=(uint8_t*)(usize)data_phys;
+        for(uint32_t i=0;i<n*512u;i++) dst[i]=in[i];
+        if(issue_dir(ahci_port,0x35,lba,(uint16_t)n,n*512u,1,60000000u)) return -1;
+        in+=n*512u; lba+=n; count-=n;
+    }
+    return 0;
+}
+static int ahci_flush(void*ctx){
+    (void)ctx;
+    return issue_dir(ahci_port,flush_command,0,0,0,0,60000000u)?-1:0;
 }
 int ahci_probe_debug(void){
     struct pci_device devs[32]; struct pci_device *d=0; uint64_t bar=0;
@@ -115,6 +154,8 @@ int ahci_probe_debug(void){
         sectors=(uint64_t)id[100]|((uint64_t)id[101]<<16)|
                 ((uint64_t)id[102]<<32)|((uint64_t)id[103]<<48);
     else sectors=(uint64_t)id[60]|((uint64_t)id[61]<<16);
+    const int lba48=(id[83]>>10)&1;
+    flush_command=(id[83]&(1u<<13))?0xEAu:(id[83]&(1u<<12))?0xE7u:0u;
     dbg("AHCI_IDENTIFY sectors=");dbg_hex(sectors,16);dbg("\n");
     if(issue(ahci_port,0x25,0,1,512)){dbg("AHCI_READ0_FAIL\n");return -2;}
     uint8_t *sec=(uint8_t*)(usize)data_phys;
@@ -124,6 +165,8 @@ int ahci_probe_debug(void){
     ahci_dev.name[3]='i';ahci_dev.name[4]='0';
     ahci_dev.sectors=sectors; ahci_dev.sector_size=512;
     ahci_dev.read=ahci_read; ahci_dev.ctx=0;
+    /* WRITE DMA EXT needs LBA48; without a flush there is no safe order. */
+    if(lba48&&flush_command){ahci_dev.write=ahci_write;ahci_dev.flush=ahci_flush;}
     if(disk_register(&ahci_dev)<0){dbg("AHCI_REGISTER_FAIL\n");return -2;}
     dbg("AHCI_TEST=PASS\n");
     return 0;

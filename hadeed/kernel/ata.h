@@ -20,5 +20,7 @@ int ata_identify(uint8_t drive, struct ata_device *dev);
 int ata_read_sectors(const struct ata_device *dev, uint64_t lba, uint16_t count, uint8_t *buf);
 int ata_read_sectors_lba28(const struct ata_device *dev, uint32_t lba, uint8_t count, uint8_t *buf);
 int ata_read_sectors_lba48(const struct ata_device *dev, uint64_t lba, uint16_t count, uint8_t *buf);
+int ata_write_sectors(const struct ata_device *dev, uint64_t lba, uint16_t count, const uint8_t *buf);
+int ata_flush(const struct ata_device *dev);
 
 #endif /* HADEED_ATA_H */

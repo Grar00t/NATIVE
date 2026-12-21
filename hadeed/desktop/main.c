@@ -696,6 +696,87 @@ static void term_ls(const char *arg)
     debug_value("DESKTOP_LS entries=", ctx.entries);
 }
 
+/* The file commands: mkfile (create only), write, append, mkdir and rm. The
+ * text commands store the text and a newline. A volume that is not mounted
+ * for writing returns READ_ONLY (9). */
+enum file_command { FILE_MKFILE, FILE_WRITE, FILE_APPEND, FILE_MKDIR, FILE_RM };
+
+static int run_file_command(enum file_command command, const char *arg,
+                            char *path, usize path_size, usize *bytes)
+{
+    char token[TERM_COLS + 4];
+    char content[TERM_COLS + 2];
+    const char *text;
+    usize n = 0, len = 0;
+
+    path[0] = '\0';
+    *bytes = 0;
+    while (*arg == ' ') ++arg;
+    while (arg[n] && arg[n] != ' ') {
+        if (n + 1 >= sizeof token) return FAT32_ERR_ARG;
+        token[n] = arg[n];
+        ++n;
+    }
+    token[n] = '\0';
+    if (!n) return FAT32_ERR_ARG;
+    for (text = arg + n; *text == ' ';) ++text;
+    while (text[len]) {
+        if (len + 2 >= sizeof content) return FAT32_ERR_ARG;
+        content[len] = text[len];
+        ++len;
+    }
+    if (len) content[len++] = '\n';
+
+    const struct fat32_fs *fs = drive_path(token, path, path_size);
+    if (!fs) return FAT32_ERR_READ_ONLY;
+    if (command == FILE_MKDIR || command == FILE_RM) {
+        if (len) return FAT32_ERR_ARG;
+        return command == FILE_MKDIR ? fat32_mkdir(fs, path) : fat32_unlink(fs, path);
+    }
+    *bytes = len;
+    if (command == FILE_MKFILE)
+        return fat32_create_file(fs, path, (const uint8_t *)content, len);
+    return fat32_write_file(fs, path, 0U, (const uint8_t *)content, len,
+                            FAT32_WRITE_CREATE |
+                            (command == FILE_WRITE ? FAT32_WRITE_TRUNC : FAT32_WRITE_APPEND));
+}
+
+static void term_file_command(enum file_command command, const char *arg)
+{
+    static const char *const names[] = {"MKFILE", "WRITE", "APPEND", "MKDIR", "RM"};
+    char path[TERM_COLS + 4];
+    char out[TERM_COLS + 48];
+    usize bytes;
+    const int rc = run_file_command(command, arg, path, sizeof path, &bytes);
+    usize used = append(out, 0, sizeof out, "DESKTOP_");
+    used = append(out, used, sizeof out, names[command]);
+    if (rc == FAT32_OK) {
+        used = append(out, used, sizeof out, "_OK ");
+        used = append(out, used, sizeof out, path);
+        if (command <= FILE_APPEND) {
+            used = append(out, used, sizeof out, " bytes=");
+            append_number(out, used, sizeof out, bytes);
+        }
+    } else {
+        used = append(out, used, sizeof out, "_ERROR ");
+        append_number(out, used, sizeof out, (u64)rc);
+    }
+    term_print(out);
+    debug_text(out);
+    debug_text("\n");
+}
+
+/* sync: flushes the cache of every volume mounted for writing. */
+static void term_sync(void)
+{
+    const char *out = "DESKTOP_SYNC_OK";
+    if (disk_ready && disk.write_sector && fat32_sync(&disk) != FAT32_OK) out = "DESKTOP_SYNC_ERROR";
+    if (disk_c_ready && disk_c.write_sector && fat32_sync(&disk_c) != FAT32_OK) out = "DESKTOP_SYNC_ERROR";
+    term_print(out);
+    debug_text(out);
+    debug_text("\n");
+}
+
 /* peinfo FILE: the PE32+ headers of a file on disk D. */
 static void term_peinfo(const char *arg)
 {
@@ -1103,6 +1184,10 @@ static void term_run(const char *cmd)
                    "open X   show text or picture X (D: unless X names C:)\n"
                    "win32 X  run PE32+ X (D: unless X names C:)\n"
                    "ls [P]   list directory P, C:\\ or D:\\ (dir, Get-ChildItem)\n"
+                   "mkfile   create file: mkfile <path> [text]\n"
+                   "write P T   replace file P with text T; append P T adds\n"
+                   "mkdir P  create directory P; rm P deletes a file\n"
+                   "sync     flush the disk caches\n"
                    "peinfo X PE32+ headers of file X\n"
                    "files [C:|D:] open the file browser\n"
                    "settings open settings: theme, language, network, devices\n"
@@ -1221,6 +1306,19 @@ static void term_run(const char *cmd)
         term_fetch(arg);
     } else if ((arg = after_word(cmd, "ls"))) {
         term_ls(arg);
+    } else if ((arg = after_word(cmd, "mkfile"))) {
+        term_file_command(FILE_MKFILE, arg);
+    } else if ((arg = after_word(cmd, "write"))) {
+        term_file_command(FILE_WRITE, arg);
+    } else if ((arg = after_word(cmd, "append"))) {
+        term_file_command(FILE_APPEND, arg);
+    } else if ((arg = after_word(cmd, "mkdir"))) {
+        term_file_command(FILE_MKDIR, arg);
+    } else if ((arg = after_word(cmd, "rm"))) {
+        term_file_command(FILE_RM, arg);
+    } else if ((arg = after_word(cmd, "sync"))) {
+        if (*arg) term_print("usage: sync");
+        else term_sync();
     } else if ((arg = after_word(cmd, "peinfo"))) {
         term_peinfo(arg);
     } else if ((arg = after_word(cmd, "about"))) {
@@ -2847,16 +2945,70 @@ static void check_framebuffer(void)
 
 extern int compat_self_test(void (*log_fn)(const char *));
 extern unsigned int run_baremetal_exclusive_harness(void);
+extern int fat32_persist_write(const struct fat32_fs *fs, void (*run)(const char *), void (*log)(const char *));
+extern int fat32_persist_verify(const struct fat32_fs *fs, void (*log)(const char *));
+extern void fat32_persist_power_off(void);
 
 static int ata_fat32_read(void *ctx, uint64_t lba, uint8_t *buf512)
 {
     return ata_read_sectors((const struct ata_device *)ctx, lba, 1U, buf512);
 }
 
+/* The boot master is never writable through this path. */
+static int ata_fat32_write(void *ctx, uint64_t lba, const uint8_t *buf512)
+{
+    const struct ata_device *dev = (const struct ata_device *)ctx;
+    if (!dev || dev->drive != ATA_DRIVE_SLAVE) return -1;
+    return ata_write_sectors(dev, lba, 1U, buf512);
+}
+
+static int ata_fat32_flush(void *ctx)
+{
+    return ata_flush((const struct ata_device *)ctx);
+}
+
+/* The IDE slave, the one disk that is writable without the QEMU switch. */
+static int mount_ide_slave(void)
+{
+    if (fat32_mount_rw(&disk, ata_fat32_read, ata_fat32_write, &disk_device,
+                       disk_device.sectors) != FAT32_OK) return 0;
+    fat32_set_flush(&disk, ata_fat32_flush);
+    return 1;
+}
+
 static int blk_fat32_read(void *ctx, uint64_t lba, uint8_t *buf)
 {
     struct blkdev *dev = ctx;
     return dev->read(dev->ctx, lba, 1U, buf);
+}
+
+static int blk_fat32_write(void *ctx, uint64_t lba, const uint8_t *buf)
+{
+    struct blkdev *dev = ctx;
+    return dev->write(dev->ctx, lba, 1U, buf);
+}
+
+static int blk_fat32_flush(void *ctx)
+{
+    struct blkdev *dev = ctx;
+    return dev->flush(dev->ctx);
+}
+
+/* AHCI and NVMe disks are the machine's own on real hardware, so their
+ * volumes are read-only unless QEMU passes this fw_cfg file. */
+static int blk_writable(const struct blkdev *dev)
+{
+    return dev->write && dev->flush && fw_cfg_has_file("opt/hadeed/storage-rw");
+}
+
+static int mount_whole_disk(struct fat32_fs *fs, struct blkdev *dev)
+{
+    if (!blk_writable(dev))
+        return fat32_mount(fs, blk_fat32_read, dev, dev->sectors) == FAT32_OK;
+    if (fat32_mount_rw(fs, blk_fat32_read, blk_fat32_write, dev, dev->sectors) != FAT32_OK)
+        return 0;
+    fat32_set_flush(fs, blk_fat32_flush);
+    return 1;
 }
 
 /* A partition as a FAT32 sector source: LBA 0 is the partition's first. */
@@ -2874,6 +3026,29 @@ static int partition_fat32_read(void *ctx, uint64_t lba, uint8_t *buf)
     return p->dev->read(p->dev->ctx, p->first + lba, 1U, buf);
 }
 
+static int partition_fat32_write(void *ctx, uint64_t lba, const uint8_t *buf)
+{
+    const struct partition_reader *p = ctx;
+    if (lba >= p->sectors || !fat32_range_ok(p->first, p->sectors, p->first + lba, 1U)) return -1;
+    return p->dev->write(p->dev->ctx, p->first + lba, 1U, buf);
+}
+
+static int partition_fat32_flush(void *ctx)
+{
+    const struct partition_reader *p = ctx;
+    return p->dev->flush(p->dev->ctx);
+}
+
+static int mount_partition(struct fat32_fs *fs, struct partition_reader *part)
+{
+    if (!blk_writable(part->dev))
+        return fat32_mount(fs, partition_fat32_read, part, part->sectors) == FAT32_OK;
+    if (fat32_mount_rw(fs, partition_fat32_read, partition_fat32_write, part, part->sectors) != FAT32_OK)
+        return 0;
+    fat32_set_flush(fs, partition_fat32_flush);
+    return 1;
+}
+
 /* After a UEFI boot the disks are the machine's own: there is no IDE boot
  * image or test volume. Uses the first FAT32 volume found, on a whole disk
  * or in a GPT or MBR partition, as D:, and starts without one otherwise. */
@@ -2883,7 +3058,7 @@ static void find_storage_fat32(void)
     for (int i = 0; i < disk_count() && !disk_ready; ++i) {
         struct blkdev *dev = disk_get(i);
         if (!dev || dev->sector_size != 512U) continue;
-        if (fat32_mount(&disk, blk_fat32_read, dev, dev->sectors) == FAT32_OK) {
+        if (mount_whole_disk(&disk, dev)) {
             disk_ready = 1;
             volume_dev[0] = dev;
             volume_first[0] = 0U;
@@ -2899,7 +3074,7 @@ static void find_storage_fat32(void)
             disk_partition.dev = dev;
             disk_partition.first = p->first_lba;
             disk_partition.sectors = p->last_lba - p->first_lba + 1U;
-            if (fat32_mount(&disk, partition_fat32_read, &disk_partition, disk_partition.sectors) == FAT32_OK) {
+            if (mount_partition(&disk, &disk_partition)) {
                 disk_ready = 1;
                 volume_dev[0] = dev;
                 volume_first[0] = p->first_lba;
@@ -2937,7 +3112,7 @@ static void check_storage_fat32(void)
                 if (s0_28[i] != s0_48[i]) fail("ata_lba28_48_mismatch");
             }
         }
-        if (fat32_mount(&disk, ata_fat32_read, &disk_device, disk_device.sectors) != FAT32_OK) {
+        if (!mount_ide_slave()) {
             fail("fat32_slave_mount");
         }
         if (fat32_read_file(&disk, "D:\\HELLO.TXT", small_buf, sizeof(small_buf), &out_sz) != FAT32_OK ||
@@ -2971,7 +3146,7 @@ static void check_storage_fat32(void)
         if (!dev || dev->sector_size != 512U) continue;
         /* A disk that is not the storage test's own is still a volume: it
          * only does not report PASS. mount_volumes finds partitions. */
-        if (fat32_mount(&bfs, blk_fat32_read, dev, dev->sectors) != FAT32_OK) {
+        if (!mount_whole_disk(&bfs, dev)) {
             debug_text("BLKDEV_FAT32 ");
             debug_text(dev->name);
             debug_text(" whole disk is not FAT32\n");
@@ -3017,12 +3192,12 @@ static int mount_source(struct blkdev *dev, u64 first, u64 sectors, int whole)
     struct partition_reader *part = slot ? &disk_c_partition : &disk_partition;
     int mounted;
     if (whole) {
-        mounted = fat32_mount(fs, blk_fat32_read, dev, dev->sectors) == FAT32_OK;
+        mounted = mount_whole_disk(fs, dev);
     } else {
         part->dev = dev;
         part->first = first;
         part->sectors = sectors;
-        mounted = fat32_mount(fs, partition_fat32_read, part, sectors) == FAT32_OK;
+        mounted = mount_partition(fs, part);
     }
     if (!mounted) return 0;
     volume_dev[slot] = dev;
@@ -3043,7 +3218,7 @@ static void mount_volumes(void)
     static struct partition parts[PARTITION_SCAN_MAX];
     if (*(const volatile u64 *)BOOT_INFO_ADDR != BOOT_INFO_UEFI && !disk_ready &&
         ata_identify(ATA_DRIVE_SLAVE, &disk_device) == 0 && disk_device.present &&
-        fat32_mount(&disk, ata_fat32_read, &disk_device, disk_device.sectors) == FAT32_OK) {
+        mount_ide_slave()) {
         disk_ready = 1;
         volume_dev[0] = &disk_device;
         volume_first[0] = 0U;
@@ -3176,6 +3351,15 @@ void kmain(void)
     if (net_dev_iface() && fw_cfg_has_file("opt/hadeed/net-stack-test") &&
         net_dev_stack_test() != 0)
         fail("net_stack_test");
+    /* QEMU-only: the two boots of fat32-persist-boot, on a scratch D:. */
+    if (fw_cfg_has_file("opt/hadeed/fat32-write")) {
+        if (fat32_persist_write(volume_of('D'), term_run, debug_text) != 0) fail("fat32_persist_write");
+        fat32_persist_power_off();
+    }
+    if (fw_cfg_has_file("opt/hadeed/fat32-verify")) {
+        if (fat32_persist_verify(volume_of('D'), debug_text) != 0) fail("fat32_persist_verify");
+        fat32_persist_power_off();
+    }
     draw(&input);
     check_framebuffer();
     last_second = g_ticks / 50UL;
