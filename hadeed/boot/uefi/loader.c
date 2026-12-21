@@ -244,6 +244,29 @@ static void fail_mark(unsigned code)
         }
 }
 
+/* Marks how far the handoff got, where no console may be used: one 32 by 32
+ * square per stage reached, 16 pixels apart, along the bottom left of the
+ * screen. The count of squares is the last stage passed: 1 blue, boot
+ * services still live; 2 green, ExitBootServices accepted; 3 yellow, on the
+ * handoff stack in finish(); 4 cyan, on the loader's own page tables; 5
+ * magenta, kernel and tables in place, jumping to the trampoline. Each call
+ * draws all the squares up to its stage again, in case the firmware cleared
+ * the screen while leaving boot services. The desktop draws over this row
+ * once it starts; red squares along the top remain the failure code. Plain
+ * stores to the framebuffer chosen above; no firmware call. */
+static void stage_mark(unsigned stage)
+{
+    static const uint32_t colors[] = {
+        0x000000FFU, 0x0000FF00U, 0x00FFFF00U, 0x0000FFFFU, 0x00FF00FFU,
+    };
+    if (!fb_base || !fb_pitch) return;
+    for (unsigned c = 0; c <= stage && c < sizeof colors / sizeof colors[0]; ++c)
+        for (unsigned y = 720; y < 752; ++y) {
+            volatile uint32_t *row = (volatile uint32_t *)(uintptr_t)(fb_base + (uint64_t)y * fb_pitch);
+            for (unsigned x = 16 + c * 48U; x < 48 + c * 48U; ++x) row[x] = colors[c];
+        }
+}
+
 /* ------------------------------------------------------------ memory map */
 
 /* Reads the firmware memory map into memory_map, growing it from pool memory
@@ -331,11 +354,13 @@ static int build_e820(uint64_t map_size, uint64_t stride)
 
 __attribute__((noreturn)) static void finish(void)
 {
+    stage_mark(2);
     /* Clearing PGE drops global translations; loading CR3 drops the rest. */
     uint64_t cr4;
     __asm__ volatile ("mov %%cr4, %0" : "=r"(cr4));
     __asm__ volatile ("mov %0, %%cr4" : : "r"(cr4 & ~CR4_PGE) : "memory");
     __asm__ volatile ("mov %0, %%cr3" : : "r"(loader_pml4) : "memory");
+    stage_mark(3);
     const uint64_t kernel_bytes = (uint64_t)(hadeed_kernel_end - hadeed_kernel);
     copy_bytes((uint8_t *)(uintptr_t)KERNEL_ADDRESS, hadeed_kernel, kernel_bytes);
 
@@ -368,6 +393,7 @@ __attribute__((noreturn)) static void finish(void)
 
     copy_bytes((uint8_t *)(uintptr_t)TRAMPOLINE, hadeed_trampoline,
                (uint64_t)(hadeed_trampoline_end - hadeed_trampoline));
+    stage_mark(4);
     debugcon("HADEED_UEFI_HANDOFF\n");
     void (*jump)(uint64_t) = (void (*)(uint64_t))(uintptr_t)TRAMPOLINE;
     jump(GDT_DESCRIPTOR);
@@ -469,6 +495,7 @@ efi_status efi_main(efi_handle image, efi_system_table *system_table)
     }
     if (build_loader_tables() != EFI_SUCCESS) return EFI_LOAD_ERROR;
     say("HADEED_UEFI_READY 1024x768; leaving boot services\n");
+    stage_mark(0);
     bs->set_watchdog_timer(0, 0, 0, NULL);
 
     /* No output between GetMemoryMap and ExitBootServices: it could change
@@ -505,5 +532,6 @@ efi_status efi_main(efi_handle image, efi_system_table *system_table)
         if (!boot_services_live) for (;;) __asm__ volatile ("hlt");
         return EFI_LOAD_ERROR;
     }
+    stage_mark(1);
     hadeed_switch_stack(stack + STACK_PAGES * EFI_PAGE_BYTES, finish);
 }

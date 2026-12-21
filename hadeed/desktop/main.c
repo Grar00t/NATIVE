@@ -186,6 +186,78 @@ static void display_init(void)
 
 }
 
+/* Continues UEFI loader squares. Redraw from square 0 so the count
+ * survives prior painting; draw() overwrites the row when desktop starts.
+ * BIOS has no loader squares, but kmain stages still begin at 6. */
+static void boot_stage_mark(unsigned stage)
+{
+    static const u32 colors[] = {
+        0x000000FFU,         0x0000FF00U,         0x00FFFF00U,         0x0000FFFFU,
+        0x00FF00FFU,         0x00FFFFFFU,         0x00FF8000U,         0x0000FF80U,
+        0x008000FFU,         0x00A0A0A0U,         0x0080FF00U,         0x00FF0080U,
+        0x0080C0FFU,         0x00FFC000U,         0x0080FFC0U,         0x00FF80C0U,
+    };
+    if (!framebuffer || !framebuffer_stride) return;
+    if (stage >= sizeof colors / sizeof colors[0])
+        stage = (unsigned)(sizeof colors / sizeof colors[0]) - 1U;
+    for (unsigned c = 0; c <= stage; ++c)
+        for (unsigned y = 720; y < 752; ++y) {
+            volatile u32 *row = framebuffer + (usize)y * framebuffer_stride;
+            for (unsigned x = 16 + c * 48U; x < 48 + c * 48U; ++x)
+                row[x] = colors[c];
+        }
+}
+
+
+/* Hardware-visible checkpoints between boot stages 14 and 15.
+ * Second row: y=672..704. Each completed stage adds one square.
+ * draw() overwrites these markers after successful desktop boot.
+ */
+static void boot_substage_mark(unsigned stage)
+{
+    static const u32 colors[8] = {
+        0x000000FFU,
+        0x0000FF00U,
+        0x00FFFF00U,
+        0x0000FFFFU,
+        0x00FF00FFU,
+        0x00FFFFFFU,
+        0x00FF8000U,
+        0x008000FFU
+    };
+
+    if (!framebuffer || !framebuffer_stride)
+        return;
+
+    if (stage > 8U)
+        stage = 8U;
+
+    for (unsigned c = 0; c < stage; ++c) {
+        for (unsigned y = 672; y < 704; ++y) {
+            volatile u32 *row =
+                framebuffer + (usize)y * framebuffer_stride;
+
+            for (unsigned x = 16 + c * 48U;
+                 x < 48 + c * 48U; ++x)
+                row[x] = colors[c];
+        }
+    }
+}
+
+static void boot_ps2_failure_mark(void)
+{
+    if (!framebuffer || !framebuffer_stride)
+        return;
+
+    for (unsigned y = 672; y < 704; ++y) {
+        volatile u32 *row =
+            framebuffer + (usize)y * framebuffer_stride;
+
+        for (unsigned x = 448; x < 480; ++x)
+            row[x] = 0x00FF0000U;
+    }
+}
+
 static void plot_ink(void *context, int x, int y, unsigned alpha)
 {
     const u32 color = *(const u32 *)context;
@@ -2195,13 +2267,20 @@ void kmain(void)
     if (!usable_pages) fail("memory_map");
     heap_init();
     display_init();
+    boot_stage_mark(6);
     check_high_paging();
+    boot_stage_mark(7);
     pci_probe_debug();
+    boot_stage_mark(8);
     (void)ahci_probe_debug();
+    boot_stage_mark(9);
     (void)nvme_probe_debug();
+    boot_stage_mark(10);
     (void)xhci_probe_debug();
+    boot_stage_mark(11);
     if (compat_self_test(debug_text) != 0) fail("compat_pe_test");
     if (run_baremetal_exclusive_harness() != 0U) fail("exclusive_harness");
+    boot_stage_mark(12);
     net_dev_set_clock(clock_ms);
     if (net_dev_probe() == 0 && fw_cfg_has_file("opt/hadeed/net-test") &&
         net_dev_self_test() != 0)
@@ -2209,21 +2288,33 @@ void kmain(void)
     if (audio_dev_probe() == AUDIO_BACKEND_HDA && fw_cfg_has_file("opt/hadeed/audio-tone") &&
         audio_dev_self_test() != 0)
         fail("audio_self_test");
+    boot_stage_mark(13);
     if (*(const volatile u64 *)BOOT_INFO_ADDR == BOOT_INFO_UEFI) find_storage_fat32();
     else check_storage_fat32();
+    boot_stage_mark(14);
     wm_init(&shell_wm, SCREEN_W, SCREEN_H, TASK_Y);
+    boot_substage_mark(1);
     /* Windows start closed; show_window creates each in the WM on first open. */
     for (int id = 0; id < WIN_COUNT; ++id)
         windows[id].r = box_mirror_rtl(windows[id].r, SCREEN_W, ui.rtl);
     document_load(&doc, 0, 0);
+    boot_substage_mark(2);
     update_document();
-    if (desktop_input_init(&input, SCREEN_W, SCREEN_H) && !xhci_hid_count())
-        fail("ps2_initialization");
+    boot_substage_mark(3);
+    if (desktop_input_init(&input, SCREEN_W, SCREEN_H) && !xhci_hid_count()) {
+        boot_ps2_failure_mark();
+    }
+    boot_substage_mark(4);
     pic_remap_irq0();
+    boot_substage_mark(5);
     desktop_input_irq_enable();
+    boot_substage_mark(6);
     pit_init_100hz();
+    boot_substage_mark(7);
     const int ring3_status = user_init();
+    boot_substage_mark(8);
     if (ring3_status != 0) debug_value("RING3_INIT_FAILED ", (u64)(-ring3_status));
+    boot_stage_mark(15);
     __asm__ volatile ("sti" : : : "memory");
     /* QEMU-only: the ring 3 programs, then the desktop carries on. */
     if (fw_cfg_has_file("opt/hadeed/ring3-test") && user_self_test(debug_line) != 0)

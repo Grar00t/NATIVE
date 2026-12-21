@@ -22,6 +22,31 @@ hadeed_switch_stack:
     .globl hadeed_trampoline_end
 hadeed_trampoline:
     cli
+    /* White stage 5: the loader jump reached the trampoline. No stack or
+     * firmware calls; identity-mapped GOP framebuffer, before lgdt/CR3. */
+    movl 0x6600, %r8d
+    movzwl 0x6604, %r9d
+    testl %r8d, %r8d
+    jz 9f
+    testl %r9d, %r9d
+    jz 9f
+    /* r10 = base + 720 * pitch + 256 * 4 */
+    movl $720, %r11d
+    imulq %r9, %r11
+    leaq 1024(%r8,%r11), %r10
+    movl $32, %r11d
+8:
+    movl $32, %eax
+    movq %r10, %rdx
+7:
+    movl $0x00ffffff, (%rdx)
+    addq $4, %rdx
+    decl %eax
+    jnz 7b
+    addq %r9, %r10
+    decl %r11d
+    jnz 8b
+9:
     lgdt (%rcx)
     movq %cr4, %rax
     andq $~0x80, %rax           /* clear PGE: drop the firmware's global mappings */
