@@ -18,6 +18,7 @@ static uint64_t g_tls_used_mask;
 static uint64_t g_tls_values[K32X_TLS_SLOTS];
 static uint16_t g_cmdline_w[K32X_CMDLINE_W_CAP];
 static uint64_t g_tick_ms;  /* virtual fallback clock, see k32x_now_ms */
+static uint64_t g_pointer_cookie;
 
 static win32_api_fn_t g_heap_alloc_fn;
 static win32_api_fn_t g_heap_realloc_fn;
@@ -1157,66 +1158,219 @@ static uint64_t k32x_LocalUnlock(const uint64_t *args)
     return k32x_global_unlock_impl(args);
 }
 
+/* RTL_CRITICAL_SECTION layout (x64, 40 bytes). State lives in the guest
+ * struct, as on Windows, so recursion/ownership are real and observable.
+ * LockCount -2 is our deleted sentinel: entering a deleted section fails
+ * instead of silently succeeding. */
+#define K32X_CS_SIZE            40U
+#define K32X_CS_LOCK_COUNT      8U
+#define K32X_CS_RECURSION_COUNT 12U
+#define K32X_CS_OWNING_THREAD   16U
+#define K32X_CS_SPIN_COUNT      32U
+#define K32X_CS_DELETED         (-2)
+#define K32X_CRITICAL_SECTION_NO_DEBUG_INFO 0x01000000U
+
+static int32_t k32x_cs_read32(const uint8_t *cs, size_t off)
+{
+    int32_t v;
+    memcpy(&v, cs + off, sizeof(v));
+    return v;
+}
+
+static void k32x_cs_write32(uint8_t *cs, size_t off, int32_t v)
+{
+    memcpy(cs + off, &v, sizeof(v));
+}
+
+static uint64_t k32x_cs_read64(const uint8_t *cs, size_t off)
+{
+    uint64_t v;
+    memcpy(&v, cs + off, sizeof(v));
+    return v;
+}
+
+static void k32x_cs_write64(uint8_t *cs, size_t off, uint64_t v)
+{
+    memcpy(cs + off, &v, sizeof(v));
+}
+
+static int k32x_cs_init(uint8_t *cs, uint64_t spin_count)
+{
+    win32_runtime_t *rt = win32_runtime_active();
+
+    if (cs == NULL) {
+        win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    memset(cs, 0, K32X_CS_SIZE);
+    k32x_cs_write32(cs, K32X_CS_LOCK_COUNT, -1);
+    k32x_cs_write64(cs, K32X_CS_SPIN_COUNT, spin_count);
+    win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+    return 1;
+}
+
 static uint64_t k32x_InitializeCriticalSection(const uint64_t *args)
 {
-    (void)args;
+    (void)k32x_cs_init((uint8_t *)(uintptr_t)args[0], 0ULL);
     return 0ULL;
 }
 
 static uint64_t k32x_InitializeCriticalSectionAndSpinCount(const uint64_t *args)
 {
-    win32_runtime_t *rt = win32_runtime_active();
-    if (args[0] == 0ULL) {
-        win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
-        return WIN32_FALSE;
-    }
-    win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
-    return WIN32_TRUE;
+    return k32x_cs_init((uint8_t *)(uintptr_t)args[0], args[1])
+        ? WIN32_TRUE : WIN32_FALSE;
 }
 
 static uint64_t k32x_InitializeCriticalSectionEx(const uint64_t *args)
 {
-    return k32x_InitializeCriticalSectionAndSpinCount(args);
+    win32_runtime_t *rt = win32_runtime_active();
+
+    if ((args[2] & ~K32X_CRITICAL_SECTION_NO_DEBUG_INFO) != 0ULL) {
+        win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
+        return WIN32_FALSE;
+    }
+    return k32x_cs_init((uint8_t *)(uintptr_t)args[0], args[1])
+        ? WIN32_TRUE : WIN32_FALSE;
+}
+
+/* Single-threaded runtime: the only possible owner is this thread. A
+ * section owned by another id is forged/corrupt state; fail honestly
+ * instead of pretending to wait. */
+static int k32x_cs_enter(uint8_t *cs)
+{
+    win32_runtime_t *rt = win32_runtime_active();
+    const uint64_t owner = k32x_cs_read64(cs, K32X_CS_OWNING_THREAD);
+    int32_t recursion;
+
+    if (k32x_cs_read32(cs, K32X_CS_LOCK_COUNT) == K32X_CS_DELETED ||
+        (owner != 0ULL && owner != (uint64_t)K32X_THREAD_ID)) {
+        win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    recursion = k32x_cs_read32(cs, K32X_CS_RECURSION_COUNT) + 1;
+    k32x_cs_write64(cs, K32X_CS_OWNING_THREAD, (uint64_t)K32X_THREAD_ID);
+    k32x_cs_write32(cs, K32X_CS_RECURSION_COUNT, recursion);
+    k32x_cs_write32(cs, K32X_CS_LOCK_COUNT, recursion - 1);
+    return 1;
 }
 
 static uint64_t k32x_EnterCriticalSection(const uint64_t *args)
 {
-    (void)args;
-    return 0ULL;
-}
+    win32_runtime_t *rt = win32_runtime_active();
+    uint8_t *cs = (uint8_t *)(uintptr_t)args[0];
 
-static uint64_t k32x_LeaveCriticalSection(const uint64_t *args)
-{
-    (void)args;
-    return 0ULL;
-}
-
-static uint64_t k32x_DeleteCriticalSection(const uint64_t *args)
-{
-    (void)args;
+    if (cs == NULL) {
+        win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
+        return 0ULL;
+    }
+    (void)k32x_cs_enter(cs);
     return 0ULL;
 }
 
 static uint64_t k32x_TryEnterCriticalSection(const uint64_t *args)
 {
-    (void)args;
-    return WIN32_TRUE;
+    win32_runtime_t *rt = win32_runtime_active();
+    uint8_t *cs = (uint8_t *)(uintptr_t)args[0];
+
+    if (cs == NULL) {
+        win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
+        return WIN32_FALSE;
+    }
+    return k32x_cs_enter(cs) ? WIN32_TRUE : WIN32_FALSE;
+}
+
+static uint64_t k32x_LeaveCriticalSection(const uint64_t *args)
+{
+    win32_runtime_t *rt = win32_runtime_active();
+    uint8_t *cs = (uint8_t *)(uintptr_t)args[0];
+    int32_t recursion;
+
+    if (cs == NULL ||
+        k32x_cs_read32(cs, K32X_CS_LOCK_COUNT) == K32X_CS_DELETED ||
+        k32x_cs_read64(cs, K32X_CS_OWNING_THREAD) != (uint64_t)K32X_THREAD_ID ||
+        k32x_cs_read32(cs, K32X_CS_RECURSION_COUNT) <= 0) {
+        win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
+        return 0ULL;
+    }
+    recursion = k32x_cs_read32(cs, K32X_CS_RECURSION_COUNT) - 1;
+    k32x_cs_write32(cs, K32X_CS_RECURSION_COUNT, recursion);
+    k32x_cs_write32(cs, K32X_CS_LOCK_COUNT, recursion - 1);
+    if (recursion == 0) {
+        k32x_cs_write64(cs, K32X_CS_OWNING_THREAD, 0ULL);
+    }
+    return 0ULL;
+}
+
+static uint64_t k32x_DeleteCriticalSection(const uint64_t *args)
+{
+    win32_runtime_t *rt = win32_runtime_active();
+    uint8_t *cs = (uint8_t *)(uintptr_t)args[0];
+
+    if (cs == NULL ||
+        k32x_cs_read64(cs, K32X_CS_OWNING_THREAD) != 0ULL ||
+        k32x_cs_read32(cs, K32X_CS_RECURSION_COUNT) != 0) {
+        win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
+        return 0ULL;
+    }
+    memset(cs, 0, K32X_CS_SIZE);
+    k32x_cs_write32(cs, K32X_CS_LOCK_COUNT, K32X_CS_DELETED);
+    win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+    return 0ULL;
 }
 
 static uint64_t k32x_SetCriticalSectionSpinCount(const uint64_t *args)
 {
-    (void)args;
-    return 0ULL;
+    win32_runtime_t *rt = win32_runtime_active();
+    uint8_t *cs = (uint8_t *)(uintptr_t)args[0];
+    uint64_t previous;
+
+    if (cs == NULL) {
+        win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
+        return 0ULL;
+    }
+    previous = k32x_cs_read64(cs, K32X_CS_SPIN_COUNT);
+    k32x_cs_write64(cs, K32X_CS_SPIN_COUNT, args[1]);
+    win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+    return previous & 0xFFFFFFFFULL;
+}
+
+static uint64_t k32x_pointer_cookie(void)
+{
+    if (g_pointer_cookie == 0ULL) {
+        win32_runtime_t *rt = win32_runtime_active();
+        uint64_t seed = (rt != NULL && rt->peb != NULL)
+            ? (uint64_t)(uintptr_t)rt->peb
+            : 0x4B3332454E430000ULL;
+        seed ^= k32x_now_ms() + 0x9E3779B97F4A7C15ULL;
+        seed *= 0xBF58476D1CE4E5B9ULL;
+        seed ^= seed >> 27U;
+        g_pointer_cookie = seed != 0ULL ? seed : 1ULL;
+    }
+    return g_pointer_cookie;
 }
 
 static uint64_t k32x_EncodePointer(const uint64_t *args)
 {
-    return args[0];
+    const uint64_t cookie = k32x_pointer_cookie();
+    const unsigned rot = (unsigned)(cookie & 63ULL);
+    uint64_t v = args[0] ^ cookie;
+
+    if (rot != 0U) {
+        v = (v << rot) | (v >> (64U - rot));
+    }
+    return v;
 }
 
 static uint64_t k32x_DecodePointer(const uint64_t *args)
 {
-    return args[0];
+    const uint64_t cookie = k32x_pointer_cookie();
+    const unsigned rot = (unsigned)(cookie & 63ULL);
+    uint64_t v = args[0];
+
+    if (rot != 0U) {
+        v = (v >> rot) | (v << (64U - rot));
+    }
+    return v ^ cookie;
 }
 
 static uint64_t k32x_TlsAlloc(const uint64_t *args)
@@ -2004,6 +2158,7 @@ void win32_kernel32_extra_reset(void)
     g_console_mode = K32X_DEFAULT_CONSOLE_MODE;
     g_unhandled_filter = 0ULL;
     memset(g_global_blocks, 0, sizeof(g_global_blocks));
+    g_pointer_cookie = 0ULL;
     for (size_t i = 0U; i < K32X_MODULE_COUNT; ++i) {
         g_modules[i].load_count = 0U;
         g_modules[i].import_ref = 0U;

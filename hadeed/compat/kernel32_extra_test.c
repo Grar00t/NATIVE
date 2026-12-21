@@ -302,8 +302,8 @@ int main(void)
     CHECK(fn_tls_free(tls_args) == WIN32_TRUE, 56);
     CHECK(fn_tls_set(tls_args) == WIN32_FALSE, 57);
 
-    uint64_t cs = 0ULL;
-    uint64_t cs_args[2] = { (uint64_t)(uintptr_t)&cs, 0ULL };
+    uint64_t cs[5] = { 0ULL }; /* 40-byte CRITICAL_SECTION */
+    uint64_t cs_args[3] = { (uint64_t)(uintptr_t)cs, 0ULL, 0ULL };
     CHECK(find_api(tbl, count, "InitializeCriticalSection")(cs_args) == 0ULL, 58);
     CHECK(find_api(tbl, count, "InitializeCriticalSectionAndSpinCount")(cs_args) == WIN32_TRUE, 59);
     CHECK(find_api(tbl, count, "InitializeCriticalSectionEx")(cs_args) == WIN32_TRUE, 60);
@@ -314,7 +314,9 @@ int main(void)
     CHECK(find_api(tbl, count, "DeleteCriticalSection")(cs_args) == 0ULL, 65);
 
     uint64_t ptr_args[1] = { 0x123456789ABCDEF0ULL };
-    CHECK(find_api(tbl, count, "EncodePointer")(ptr_args) == 0x123456789ABCDEF0ULL, 66);
+    const uint64_t encoded = find_api(tbl, count, "EncodePointer")(ptr_args);
+    CHECK(encoded != 0x123456789ABCDEF0ULL, 66);
+    ptr_args[0] = encoded;
     CHECK(find_api(tbl, count, "DecodePointer")(ptr_args) == 0x123456789ABCDEF0ULL, 67);
 
     /* ---- Batch #1: dynamic loading ---- */
@@ -558,6 +560,61 @@ int main(void)
     CHECK(fn_lunlock2(lp_args) == WIN32_FALSE &&
           win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 1432);
     CHECK(fn_lfree(lp_args) == 0ULL, 1433);
+
+    /* Critical section state and pointer encoding. */
+    const win32_api_fn_t fn_cs_init_spin =
+        find_api(tbl, count, "InitializeCriticalSectionAndSpinCount");
+    const win32_api_fn_t fn_cs_init_ex =
+        find_api(tbl, count, "InitializeCriticalSectionEx");
+    const win32_api_fn_t fn_cs_enter = find_api(tbl, count, "EnterCriticalSection");
+    const win32_api_fn_t fn_cs_leave = find_api(tbl, count, "LeaveCriticalSection");
+    const win32_api_fn_t fn_cs_try = find_api(tbl, count, "TryEnterCriticalSection");
+    const win32_api_fn_t fn_cs_delete = find_api(tbl, count, "DeleteCriticalSection");
+    const win32_api_fn_t fn_cs_spin =
+        find_api(tbl, count, "SetCriticalSectionSpinCount");
+    CHECK(fn_cs_init_spin != NULL && fn_cs_init_ex != NULL &&
+          fn_cs_enter != NULL && fn_cs_leave != NULL && fn_cs_try != NULL &&
+          fn_cs_delete != NULL && fn_cs_spin != NULL, 1500);
+    uint64_t cs2[5] = { 0ULL };
+    uint64_t cs2_args[3] = { (uint64_t)(uintptr_t)cs2, 77ULL, 0ULL };
+    CHECK(fn_cs_init_spin(cs2_args) == WIN32_TRUE, 1501);
+    cs2_args[1] = 99ULL;
+    CHECK(fn_cs_spin(cs2_args) == 77ULL, 1502);
+    cs2_args[1] = 5ULL;
+    CHECK(fn_cs_spin(cs2_args) == 99ULL, 1503);
+    CHECK(fn_cs_enter(cs2_args) == 0ULL, 1504);
+    CHECK(fn_cs_try(cs2_args) == WIN32_TRUE, 1505); /* recursive */
+    CHECK(fn_cs_leave(cs2_args) == 0ULL, 1506);
+    CHECK(fn_cs_leave(cs2_args) == 0ULL, 1507);
+    CHECK(fn_cs_leave(cs2_args) == 0ULL &&
+          win32_get_last_error(&rt) == WIN32_ERROR_INVALID_PARAMETER, 1508);
+    CHECK(fn_cs_delete(cs2_args) == 0ULL, 1509);
+    CHECK(fn_cs_enter(cs2_args) == 0ULL &&
+          win32_get_last_error(&rt) == WIN32_ERROR_INVALID_PARAMETER, 1510);
+    CHECK(fn_cs_try(cs2_args) == WIN32_FALSE, 1511);
+    cs2_args[1] = 0ULL;
+    CHECK(fn_cs_init_spin(cs2_args) == WIN32_TRUE, 1512);
+    CHECK(fn_cs_enter(cs2_args) == 0ULL, 1513);
+    CHECK(fn_cs_delete(cs2_args) == 0ULL &&
+          win32_get_last_error(&rt) == WIN32_ERROR_INVALID_PARAMETER, 1514);
+    CHECK(fn_cs_leave(cs2_args) == 0ULL, 1515);
+    CHECK(fn_cs_delete(cs2_args) == 0ULL, 1516);
+    cs2_args[0] = 0ULL;
+    CHECK(fn_cs_enter(cs2_args) == 0ULL &&
+          win32_get_last_error(&rt) == WIN32_ERROR_INVALID_PARAMETER, 1517);
+    CHECK(fn_cs_try(cs2_args) == WIN32_FALSE, 1518);
+    CHECK(fn_cs_spin(cs2_args) == 0ULL &&
+          win32_get_last_error(&rt) == WIN32_ERROR_INVALID_PARAMETER, 1519);
+    CHECK(fn_cs_init_spin(cs2_args) == WIN32_FALSE, 1520);
+    cs2_args[0] = (uint64_t)(uintptr_t)cs2;
+    cs2_args[2] = 1ULL;
+    CHECK(fn_cs_init_ex(cs2_args) == WIN32_FALSE &&
+          win32_get_last_error(&rt) == WIN32_ERROR_INVALID_PARAMETER, 1521);
+    ptr_args[0] = 0ULL;
+    const uint64_t encoded_null = find_api(tbl, count, "EncodePointer")(ptr_args);
+    CHECK(encoded_null != 0ULL, 1522);
+    ptr_args[0] = encoded_null;
+    CHECK(find_api(tbl, count, "DecodePointer")(ptr_args) == 0ULL, 1523);
 
 
     /* ---- Batch #1: environment & Unicode bootstrap ---- */
