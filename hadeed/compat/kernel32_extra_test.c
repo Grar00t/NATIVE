@@ -156,7 +156,9 @@ int main(void)
         "AddAtomW", "DeleteAtom", "FindAtomA", "FindAtomW", "GetAtomNameA",
         "GetAtomNameW", "GlobalAddAtomA", "GlobalAddAtomW", "GlobalDeleteAtom",
         "GlobalFindAtomA", "GlobalFindAtomW", "GlobalGetAtomNameA",
-        "GlobalGetAtomNameW"
+        "GlobalGetAtomNameW", "lstrlenA", "lstrlenW", "lstrcpyA", "lstrcpyW",
+        "lstrcpynA", "lstrcpynW", "lstrcatA", "lstrcatW", "lstrcmpA",
+        "lstrcmpW", "lstrcmpiA", "lstrcmpiW"
     };
     mem_pool_t pool;
     win32_runtime_t rt;
@@ -1839,6 +1841,131 @@ int main(void)
         bad[1] = (uint64_t)(uintptr_t)buf;
         bad[2] = 0ULL;
         CHECK(fn_name_a(bad) == 0ULL, 1635);
+    }
+
+
+    {
+        const win32_api_fn_t fn_len_a = find_api(tbl, count, "lstrlenA");
+        const win32_api_fn_t fn_len_w = find_api(tbl, count, "lstrlenW");
+        const win32_api_fn_t fn_cpy_a = find_api(tbl, count, "lstrcpyA");
+        const win32_api_fn_t fn_cpy_w = find_api(tbl, count, "lstrcpyW");
+        const win32_api_fn_t fn_cpyn_a = find_api(tbl, count, "lstrcpynA");
+        const win32_api_fn_t fn_cpyn_w = find_api(tbl, count, "lstrcpynW");
+        const win32_api_fn_t fn_cat_a = find_api(tbl, count, "lstrcatA");
+        const win32_api_fn_t fn_cat_w = find_api(tbl, count, "lstrcatW");
+        const win32_api_fn_t fn_cmp_a = find_api(tbl, count, "lstrcmpA");
+        const win32_api_fn_t fn_cmp_w = find_api(tbl, count, "lstrcmpW");
+        const win32_api_fn_t fn_cmpi_a = find_api(tbl, count, "lstrcmpiA");
+        const win32_api_fn_t fn_cmpi_w = find_api(tbl, count, "lstrcmpiW");
+        CHECK(fn_len_a != NULL && fn_len_w != NULL && fn_cpy_a != NULL &&
+              fn_cpy_w != NULL && fn_cpyn_a != NULL && fn_cpyn_w != NULL &&
+              fn_cat_a != NULL && fn_cat_w != NULL && fn_cmp_a != NULL &&
+              fn_cmp_w != NULL && fn_cmpi_a != NULL && fn_cmpi_w != NULL, 1700);
+
+        uint64_t one[1] = { (uint64_t)(uintptr_t)"hadeed" };
+        CHECK(fn_len_a(one) == 6ULL, 1701);
+        one[0] = 0ULL;
+        CHECK(fn_len_a(one) == 0ULL && fn_len_w(one) == 0ULL, 1702);
+        uint16_t wsrc[64] = { 0 };
+        widen_ascii("hadeed", wsrc, 64U);
+        one[0] = (uint64_t)(uintptr_t)wsrc;
+        CHECK(fn_len_w(one) == 6ULL, 1703);
+
+        char buf[64] = { 0 };
+        uint64_t two[2] = { (uint64_t)(uintptr_t)buf,
+                            (uint64_t)(uintptr_t)"hadeed" };
+        CHECK(fn_cpy_a(two) == (uint64_t)(uintptr_t)buf &&
+              strcmp(buf, "hadeed") == 0, 1704);
+        two[1] = 0ULL;
+        CHECK(fn_cpy_a(two) == (uint64_t)(uintptr_t)buf && buf[0] == '\0', 1705);
+        two[0] = 0ULL;
+        two[1] = (uint64_t)(uintptr_t)"x";
+        CHECK(fn_cpy_a(two) == 0ULL &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_PARAMETER, 1706);
+
+        uint16_t wbuf[64] = { 0 };
+        two[0] = (uint64_t)(uintptr_t)wbuf;
+        two[1] = (uint64_t)(uintptr_t)wsrc;
+        CHECK(fn_cpy_w(two) == (uint64_t)(uintptr_t)wbuf &&
+              wide_equals_ascii(wbuf, "hadeed"), 1707);
+
+        uint64_t three[3] = { (uint64_t)(uintptr_t)buf,
+                              (uint64_t)(uintptr_t)"hello", 3ULL };
+        CHECK(fn_cpyn_a(three) == (uint64_t)(uintptr_t)buf &&
+              strcmp(buf, "he") == 0, 1708);
+        three[2] = 1ULL;
+        CHECK(fn_cpyn_a(three) == (uint64_t)(uintptr_t)buf && buf[0] == '\0', 1709);
+        three[2] = 0ULL;
+        CHECK(fn_cpyn_a(three) == 0ULL &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_PARAMETER, 1710);
+        three[2] = (uint64_t)(int64_t)-1;
+        CHECK(fn_cpyn_a(three) == 0ULL, 1711);
+        three[1] = (uint64_t)(uintptr_t)"hi";
+        three[2] = 10ULL;
+        CHECK(fn_cpyn_a(three) == (uint64_t)(uintptr_t)buf &&
+              strcmp(buf, "hi") == 0, 1712);
+        widen_ascii("hello", wsrc, 64U);
+        three[0] = (uint64_t)(uintptr_t)wbuf;
+        three[1] = (uint64_t)(uintptr_t)wsrc;
+        three[2] = 3ULL;
+        CHECK(fn_cpyn_w(three) == (uint64_t)(uintptr_t)wbuf &&
+              wide_equals_ascii(wbuf, "he"), 1713);
+
+        strcpy(buf, "ha");
+        two[0] = (uint64_t)(uintptr_t)buf;
+        two[1] = (uint64_t)(uintptr_t)"deed";
+        CHECK(fn_cat_a(two) == (uint64_t)(uintptr_t)buf &&
+              strcmp(buf, "hadeed") == 0, 1714);
+        two[1] = 0ULL;
+        CHECK(fn_cat_a(two) == (uint64_t)(uintptr_t)buf &&
+              strcmp(buf, "hadeed") == 0, 1715);
+        two[0] = 0ULL;
+        two[1] = (uint64_t)(uintptr_t)"x";
+        CHECK(fn_cat_a(two) == 0ULL, 1716);
+        widen_ascii("ha", wbuf, 64U);
+        widen_ascii("deed", wsrc, 64U);
+        two[0] = (uint64_t)(uintptr_t)wbuf;
+        two[1] = (uint64_t)(uintptr_t)wsrc;
+        CHECK(fn_cat_w(two) == (uint64_t)(uintptr_t)wbuf &&
+              wide_equals_ascii(wbuf, "hadeed"), 1717);
+
+        two[0] = (uint64_t)(uintptr_t)"abc";
+        two[1] = (uint64_t)(uintptr_t)"abc";
+        CHECK(fn_cmp_a(two) == 0ULL, 1718);
+        two[1] = (uint64_t)(uintptr_t)"abd";
+        CHECK((int64_t)fn_cmp_a(two) < 0, 1719);
+        two[0] = (uint64_t)(uintptr_t)"abd";
+        two[1] = (uint64_t)(uintptr_t)"abc";
+        CHECK((int64_t)fn_cmp_a(two) > 0, 1720);
+        two[0] = (uint64_t)(uintptr_t)"b";
+        two[1] = (uint64_t)(uintptr_t)"a";
+        CHECK((int64_t)fn_cmp_a(two) == 1, 1721);
+        two[0] = (uint64_t)(uintptr_t)"a";
+        two[1] = (uint64_t)(uintptr_t)"c";
+        CHECK((int64_t)fn_cmp_a(two) == -2, 1722);
+        two[0] = 0ULL;
+        two[1] = (uint64_t)(uintptr_t)"a";
+        CHECK((int64_t)fn_cmp_a(two) == -1, 1723);
+        two[0] = (uint64_t)(uintptr_t)"a";
+        two[1] = 0ULL;
+        CHECK((int64_t)fn_cmp_a(two) == 1, 1724);
+        two[0] = 0ULL;
+        CHECK(fn_cmp_a(two) == 0ULL, 1725);
+
+        two[0] = (uint64_t)(uintptr_t)"HaDeEd";
+        two[1] = (uint64_t)(uintptr_t)"hadeed";
+        CHECK(fn_cmpi_a(two) == 0ULL, 1726);
+        two[0] = (uint64_t)(uintptr_t)"a";
+        two[1] = (uint64_t)(uintptr_t)"B";
+        CHECK((int64_t)fn_cmpi_a(two) < 0 && (int64_t)fn_cmp_a(two) > 0, 1727);
+
+        uint16_t wa[64] = { 0 };
+        uint16_t wb[64] = { 0 };
+        widen_ascii("HaDeEd", wa, 64U);
+        widen_ascii("hadeed", wb, 64U);
+        two[0] = (uint64_t)(uintptr_t)wa;
+        two[1] = (uint64_t)(uintptr_t)wb;
+        CHECK(fn_cmpi_w(two) == 0ULL && (int64_t)fn_cmp_w(two) != 0, 1728);
     }
 
     printf("KERNEL32_EXTRA_TEST=PASS apis=%zu\n", count);

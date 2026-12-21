@@ -1716,6 +1716,155 @@ static uint64_t k32x_GlobalFindAtomW(const uint64_t *args) { return k32x_atom_fi
 static uint64_t k32x_GlobalGetAtomNameA(const uint64_t *args) { return k32x_atom_get_name(g_global_atoms, args, 0); }
 static uint64_t k32x_GlobalGetAtomNameW(const uint64_t *args) { return k32x_atom_get_name(g_global_atoms, args, 1); }
 
+/* ---- lstr string functions ---------------------------------------------
+ * NULL source is treated as empty, NULL destination fails with
+ * INVALID_PARAMETER and returns NULL. lstrlen(NULL) is 0. lstrcmp with a
+ * NULL side sorts NULL before any string. lstrcpyn count includes the
+ * terminating null, so it copies at most count-1 characters.
+ * Case-insensitive compare folds ASCII A-Z only; full locale ordering
+ * (CompareString) is not claimed. */
+static uint32_t k32x_lstr_unit(const void *s, size_t i, int wide)
+{
+    return wide ? (uint32_t)((const uint16_t *)s)[i]
+                : (uint32_t)((const uint8_t *)s)[i];
+}
+
+static void k32x_lstr_put(void *d, size_t i, int wide, uint32_t v)
+{
+    if (wide) {
+        ((uint16_t *)d)[i] = (uint16_t)v;
+    } else {
+        ((uint8_t *)d)[i] = (uint8_t)v;
+    }
+}
+
+static size_t k32x_lstr_len(const void *s, int wide)
+{
+    size_t n = 0U;
+    if (s == NULL) {
+        return 0U;
+    }
+    while (k32x_lstr_unit(s, n, wide) != 0U) {
+        ++n;
+    }
+    return n;
+}
+
+static uint64_t k32x_lstrlen_impl(const uint64_t *args, int wide)
+{
+    win32_runtime_t *rt = win32_runtime_active();
+    win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+    return (uint64_t)k32x_lstr_len((const void *)(uintptr_t)args[0], wide);
+}
+
+static uint64_t k32x_lstrcpy_impl(const uint64_t *args, int wide)
+{
+    win32_runtime_t *rt = win32_runtime_active();
+    void *dst = (void *)(uintptr_t)args[0];
+    const void *src = (const void *)(uintptr_t)args[1];
+
+    if (dst == NULL) {
+        win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
+        return 0ULL;
+    }
+    const size_t len = k32x_lstr_len(src, wide);
+    for (size_t i = 0U; i < len; ++i) {
+        k32x_lstr_put(dst, i, wide, k32x_lstr_unit(src, i, wide));
+    }
+    k32x_lstr_put(dst, len, wide, 0U);
+    win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+    return args[0];
+}
+
+static uint64_t k32x_lstrcpyn_impl(const uint64_t *args, int wide)
+{
+    win32_runtime_t *rt = win32_runtime_active();
+    void *dst = (void *)(uintptr_t)args[0];
+    const void *src = (const void *)(uintptr_t)args[1];
+    const int32_t count = (int32_t)args[2];
+
+    if (dst == NULL || count <= 0) {
+        win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
+        return 0ULL;
+    }
+    const size_t len = k32x_lstr_len(src, wide);
+    const size_t cap = (size_t)count - 1U;   /* count includes the null */
+    const size_t copy_len = (len < cap) ? len : cap;
+    for (size_t i = 0U; i < copy_len; ++i) {
+        k32x_lstr_put(dst, i, wide, k32x_lstr_unit(src, i, wide));
+    }
+    k32x_lstr_put(dst, copy_len, wide, 0U);
+    win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+    return args[0];
+}
+
+static uint64_t k32x_lstrcat_impl(const uint64_t *args, int wide)
+{
+    win32_runtime_t *rt = win32_runtime_active();
+    void *dst = (void *)(uintptr_t)args[0];
+    const void *src = (const void *)(uintptr_t)args[1];
+
+    if (dst == NULL) {
+        win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
+        return 0ULL;
+    }
+    const size_t dst_len = k32x_lstr_len(dst, wide);
+    const size_t src_len = k32x_lstr_len(src, wide);
+    for (size_t i = 0U; i < src_len; ++i) {
+        k32x_lstr_put(dst, dst_len + i, wide, k32x_lstr_unit(src, i, wide));
+    }
+    k32x_lstr_put(dst, dst_len + src_len, wide, 0U);
+    win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+    return args[0];
+}
+
+static uint64_t k32x_lstrcmp_impl(const uint64_t *args, int wide, int fold)
+{
+    win32_runtime_t *rt = win32_runtime_active();
+    const void *a = (const void *)(uintptr_t)args[0];
+    const void *b = (const void *)(uintptr_t)args[1];
+
+    win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+    if (a == NULL || b == NULL) {
+        if (a == b) {
+            return 0ULL;
+        }
+        return (uint64_t)(int64_t)((a == NULL) ? -1 : 1);
+    }
+    for (size_t i = 0U;; ++i) {
+        uint32_t ca = k32x_lstr_unit(a, i, wide);
+        uint32_t cb = k32x_lstr_unit(b, i, wide);
+        if (fold) {
+            if (ca >= (uint32_t)'A' && ca <= (uint32_t)'Z') {
+                ca = ca - (uint32_t)'A' + (uint32_t)'a';
+            }
+            if (cb >= (uint32_t)'A' && cb <= (uint32_t)'Z') {
+                cb = cb - (uint32_t)'A' + (uint32_t)'a';
+            }
+        }
+        if (ca != cb) {
+            return (uint64_t)((int64_t)ca - (int64_t)cb);
+        }
+        if (ca == 0U) {
+            return 0ULL;
+        }
+    }
+}
+
+static uint64_t k32x_lstrlenA(const uint64_t *args) { return k32x_lstrlen_impl(args, 0); }
+static uint64_t k32x_lstrlenW(const uint64_t *args) { return k32x_lstrlen_impl(args, 1); }
+static uint64_t k32x_lstrcpyA(const uint64_t *args) { return k32x_lstrcpy_impl(args, 0); }
+static uint64_t k32x_lstrcpyW(const uint64_t *args) { return k32x_lstrcpy_impl(args, 1); }
+static uint64_t k32x_lstrcpynA(const uint64_t *args) { return k32x_lstrcpyn_impl(args, 0); }
+static uint64_t k32x_lstrcpynW(const uint64_t *args) { return k32x_lstrcpyn_impl(args, 1); }
+static uint64_t k32x_lstrcatA(const uint64_t *args) { return k32x_lstrcat_impl(args, 0); }
+static uint64_t k32x_lstrcatW(const uint64_t *args) { return k32x_lstrcat_impl(args, 1); }
+static uint64_t k32x_lstrcmpA(const uint64_t *args) { return k32x_lstrcmp_impl(args, 0, 0); }
+static uint64_t k32x_lstrcmpW(const uint64_t *args) { return k32x_lstrcmp_impl(args, 1, 0); }
+static uint64_t k32x_lstrcmpiA(const uint64_t *args) { return k32x_lstrcmp_impl(args, 0, 1); }
+static uint64_t k32x_lstrcmpiW(const uint64_t *args) { return k32x_lstrcmp_impl(args, 1, 1); }
+
+
 /* ---- Batch #1: dynamic loading, environment, console and handle type ---- */
 
 static uint64_t k32x_LoadLibraryA(const uint64_t *args)
@@ -2441,7 +2590,19 @@ static const win32_export_entry_t g_kernel32_extra_exports[] = {
     { "kernel32.dll", "GlobalFindAtomA", 0U, 1U, k32x_GlobalFindAtomA },
     { "kernel32.dll", "GlobalFindAtomW", 0U, 1U, k32x_GlobalFindAtomW },
     { "kernel32.dll", "GlobalGetAtomNameA", 0U, 3U, k32x_GlobalGetAtomNameA },
-    { "kernel32.dll", "GlobalGetAtomNameW", 0U, 3U, k32x_GlobalGetAtomNameW }
+    { "kernel32.dll", "GlobalGetAtomNameW", 0U, 3U, k32x_GlobalGetAtomNameW },
+    { "kernel32.dll", "lstrlenA", 0U, 1U, k32x_lstrlenA },
+    { "kernel32.dll", "lstrlenW", 0U, 1U, k32x_lstrlenW },
+    { "kernel32.dll", "lstrcpyA", 0U, 2U, k32x_lstrcpyA },
+    { "kernel32.dll", "lstrcpyW", 0U, 2U, k32x_lstrcpyW },
+    { "kernel32.dll", "lstrcpynA", 0U, 3U, k32x_lstrcpynA },
+    { "kernel32.dll", "lstrcpynW", 0U, 3U, k32x_lstrcpynW },
+    { "kernel32.dll", "lstrcatA", 0U, 2U, k32x_lstrcatA },
+    { "kernel32.dll", "lstrcatW", 0U, 2U, k32x_lstrcatW },
+    { "kernel32.dll", "lstrcmpA", 0U, 2U, k32x_lstrcmpA },
+    { "kernel32.dll", "lstrcmpW", 0U, 2U, k32x_lstrcmpW },
+    { "kernel32.dll", "lstrcmpiA", 0U, 2U, k32x_lstrcmpiA },
+    { "kernel32.dll", "lstrcmpiW", 0U, 2U, k32x_lstrcmpiW }
 };
 
 const win32_export_entry_t *win32_kernel32_extra_exports(size_t *out_count)
