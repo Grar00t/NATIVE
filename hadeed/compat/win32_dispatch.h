@@ -5,7 +5,7 @@
 #include "pe_loader.h"
 #include "win32_abi.h"
 
-#define WIN32_MAX_IMPORT_DIAG 128U
+#define WIN32_MAX_IMPORT_DIAG 512U
 
 typedef uint64_t (*win32_api_fn_t)(const uint64_t *args);
 

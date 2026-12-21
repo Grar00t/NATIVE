@@ -195,8 +195,8 @@ _Static_assert(offsetof(WIN32_TEB, ProcessEnvironmentBlock) == 0x60U, "WIN32_TEB
 _Static_assert(offsetof(WIN32_TEB, LastErrorValue) == 0x68U, "WIN32_TEB.LastErrorValue offset");
 
 /* Assembly bridge (win32_trampoline.asm) */
-#define WIN32_MAX_IMPORT_SLOTS     64U
-#define WIN32_MAX_UNRESOLVED_SLOTS 64U
+#define WIN32_MAX_IMPORT_SLOTS     256U
+#define WIN32_MAX_UNRESOLVED_SLOTS 256U
 #define WIN32_MAX_TRAMP_ARGS       12U
 
 extern uint32_t win32_trampoline_sse;
