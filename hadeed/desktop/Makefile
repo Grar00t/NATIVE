@@ -20,24 +20,36 @@ CFLAGS := -std=c11 -Oz -ffunction-sections -fdata-sections -Wall -Wextra -Wpedan
           -fno-tree-loop-distribute-patterns -fno-asynchronous-unwind-tables \
           -fno-unwind-tables -Ikernel -Idesktop -I$(BUILD) -MMD -MP $(EXTRA_CFLAGS)
 
+# The same code generation as C, without exceptions, run-time types or
+# anything that needs a C++ library.
+CXXFLAGS := $(filter-out -std=c11 -Wpedantic,$(CFLAGS)) -std=c++20 -fno-exceptions -fno-rtti \
+            -fno-threadsafe-statics -Iui
+
 C_SOURCES := kernel/idt.c kernel/pic.c kernel/pit.c kernel/memory.c \
              kernel/heap.c kernel/ata.c kernel/fat32.c kernel/pci.c kernel/pci_cfg.c kernel/disk.c kernel/ahci.c kernel/nvme.c kernel/delay.c kernel/acpi_power.c kernel/power.c kernel/hid_mouse.c kernel/xhci.c \
              desktop/document.c desktop/media.c desktop/shell_line.c desktop/shell_text.c desktop/main.c desktop/input.c desktop/input_decode.c desktop/wm.c desktop/window_manager.c desktop/win32_input.c desktop/pe_info.c desktop/third_party_wiring.c desktop/native_app.c desktop/plutovg_stubs.c \
              kernel/native_object.c tests/exclusive_harness.c tests/fat32_persist.c \
              kernel/user_mode.c kernel/net_stack.c kernel/dhcp.c kernel/tcp.c kernel/dns.c kernel/http.c kernel/net_dev.c kernel/e1000.c kernel/rtl8168.c kernel/virtio_net.c kernel/virtio_pci.c kernel/virtio_snd.c kernel/dma.c kernel/fw_cfg.c \
              kernel/audio_ring.c kernel/audio_dev.c kernel/hda.c
+CXX_SOURCES := ui/formula.cpp ui/sheet_model.cpp ui/view.cpp ui/apps.cpp
 ASM_SOURCES := kernel/entry.asm kernel/isr.asm desktop/ps2_irq.asm kernel/user_entry.asm desktop/user_programs.asm
 COMPAT_C_SOURCES := compat/mem_pool.c compat/pe_loader.c compat/pe_page_permissions.c compat/test_pe_loader.c \
                     compat/win32_dispatch.c compat/kernel32_stubs.c compat/kernel32_extra.c compat/user32_gdi_bridge.c compat/msvcrt_stubs.c
 COMPAT_OBJS := $(addprefix $(BUILD)/,$(COMPAT_C_SOURCES:.c=.o)) \
                $(BUILD)/compat/scrub_avx512.o $(BUILD)/compat/win32_trampoline.o
-OBJECTS := $(addprefix $(BUILD)/,$(C_SOURCES:.c=.o) $(ASM_SOURCES:.asm=.o)) $(COMPAT_OBJS)
+OBJECTS := $(addprefix $(BUILD)/,$(C_SOURCES:.c=.o) $(CXX_SOURCES:.cpp=.o) $(ASM_SOURCES:.asm=.o)) $(COMPAT_OBJS)
 
 all: $(IMAGE)
 
 $(BUILD)/%.o: %.c
 	mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/%.o: %.cpp
+	mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+$(BUILD)/ui/apps.o: $(wildcard ui/*.xml)
 
 $(BUILD)/%.o: %.asm
 	mkdir -p $(dir $@)
@@ -49,9 +61,9 @@ PLUTOVG_SRCS := $(wildcard desktop/third_party/plutovg/source/*.c)
 PLUTOVG_OBJS := $(patsubst desktop/%.c,$(BUILD)/desktop/%.o,$(PLUTOVG_SRCS))
 TEXT_OBJS := $(BUILD)/desktop/text/text.o $(TEXT_GEN)/sheenbidi.o
 
-$(BUILD)/desktop/main.o: CFLAGS += -Idesktop/text -I$(TEXT_GEN) -Icompat
+$(BUILD)/desktop/main.o: CFLAGS += -Idesktop/text -I$(TEXT_GEN) -Icompat -Iui
 $(BUILD)/desktop/pe_info.o: CFLAGS += -Icompat
-$(BUILD)/desktop/main.o: desktop/input.h desktop/shell_line.h desktop/shell_text.h desktop/rtc.h desktop/theme.h desktop/layout.h desktop/icon_grid.h desktop/third_party/olive.c \
+$(BUILD)/desktop/main.o: desktop/hal.inc ui/ui.h ui/hal.h desktop/input.h desktop/shell_line.h desktop/shell_text.h desktop/rtc.h desktop/theme.h desktop/layout.h desktop/icon_grid.h desktop/third_party/olive.c \
                          desktop/text/text.h $(TEXT_GEN)/atlas.h $(BUILD)/icons.h \
                          $(BUILD)/c11_tokens.h compat/win32_dispatch.h
 
@@ -174,6 +186,22 @@ $(BUILD)/shell-test: tests/shell_test.c desktop/shell_line.c desktop/shell_line.
 .PHONY: shell-test
 shell-test: $(BUILD)/shell-test
 	$(BUILD)/shell-test
+
+# The C++ interface on the host, with the kernel's fonts and a HAL made of
+# memory. The frames it draws are left in $(BUILD)/ui.
+$(BUILD)/ui-test: tests/ui_test.cpp $(CXX_SOURCES) $(wildcard ui/*.hpp ui/*.h ui/*.xml) \
+                  desktop/text/text.c desktop/text/text.h $(TEXT_GEN)/atlas.h $(TEXT_GEN)/sheenbidi.o
+	mkdir -p $(dir $@)
+	$(HOSTCC) -std=c11 -O2 -g -fsanitize=address,undefined -fno-sanitize-recover=all -I$(TEXT) -I$(TEXT_GEN) -I$(SHEEN)/Headers \
+	    -c desktop/text/text.c -o $(BUILD)/ui-test-text.o
+	$(CXX) -std=c++20 -O2 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Werror \
+	    -no-pie -Iui -I$(TEXT) -I$(TEXT_GEN) -I$(SHEEN)/Headers tests/ui_test.cpp $(CXX_SOURCES) $(BUILD)/ui-test-text.o \
+	    $(TEXT_GEN)/sheenbidi.o -o $@
+
+.PHONY: ui-test
+ui-test: $(BUILD)/ui-test
+	mkdir -p $(BUILD)/ui
+	$(BUILD)/ui-test $(BUILD)/ui
 
 # QEMU has no RTL8168, so the driver runs against a model of the chip.
 $(BUILD)/rtl8168-test: tests/rtl8168_test.c kernel/rtl8168.c kernel/rtl8168.h
@@ -323,7 +351,7 @@ fat32-persist-boot: $(IMAGE) $(BUILD)/fat32-d.img $(BUILD)/fat32-persist-host
 	done; echo "fat32-persist-boot: $$dev passed"; done; \
 	test "$$golden" = "$$(sha256sum < $$b/fat32-d.img)"
 
-check: $(IMAGE) text-test rtc-test shell-test rtl8168-test acpi-power-test power-boot wm-test win32-input-test app-test net-stack-test ring3-boot fat32-test fat32-write-test $(BUILD)/desktop-check $(BUILD)/generate-tokens
+check: $(IMAGE) text-test ui-test rtc-test shell-test rtl8168-test acpi-power-test power-boot wm-test win32-input-test app-test net-stack-test ring3-boot fat32-test fat32-write-test $(BUILD)/desktop-check $(BUILD)/generate-tokens
 	$(BUILD)/generate-icons --test desktop/icons.txt
 	$(BUILD)/generate-tokens --test desktop/identity/tokens/c11.tokens.json
 	$(MAKE) -C compat test

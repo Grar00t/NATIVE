@@ -72,6 +72,8 @@ void Send(string text) => window.Current!.SendInputAsync(text).Wait(1000);
 void Shot(string name) { Until(() => false, 1); window.CaptureRenderedFrame()!.Save(Path.Combine(output, name + ".png"), new Avalonia.Media.Imaging.PngBitmapEncoderOptions()); }
 
 Check(Until(() => Screen().Contains("PS "), 60), "PowerShell prompt");
+// The test's commands are not the user's history; nor is this line, as PSReadLine keeps none with "secret" in it.
+Send("Set-PSReadLineOption -HistorySaveStyle SaveNothing # secret\r");
 Send("$PSVersionTable.PSEdition + '-' + (40 + 2)\r");
 Check(Until(() => Screen().Contains("Core-42"), 20), "PowerShell runs an expression");
 Send("Get-Process | Where-Object WorkingSet -gt 100MB | Sort-Object WorkingSet -Descending | Select-Object -First 3 Id, ProcessName\r");
@@ -84,6 +86,7 @@ Shot("powershell");
 
 window.OpenBash();
 Check(Until(() => Screen().Contains('$'), 20), "Bash prompt");
+Send("unset HISTFILE\r"); // the test's commands are not the user's history
 Send("printf 'b\\na\\nc\\n' | sort | tr '\\n' '-'; tty; stty size\r");
 Check(Until(() => Screen().Contains("a-b-c-/dev/pts/"), 20), "Bash pipes on a real terminal");
 Send("sleep 30\r");

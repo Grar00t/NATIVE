@@ -50,6 +50,7 @@ static int screen_w = 1024, screen_h = 768;
 #include "audio_dev.h"
 #include "fw_cfg.h"
 #include "boot_info.h"
+#include "ui.h"
 
 #define BACK_BYTES ((usize)SCREEN_W * SCREEN_H * sizeof(u32))
 #define FB_VIRTUAL 0xffff800100000000UL
@@ -85,17 +86,39 @@ static u64 usable_pages;
 static u32 backbuffer_order;
 
 enum window_id {
-    WIN_MEMORY, WIN_TERMINAL, WIN_DOCUMENT, WIN_SETTINGS, WIN_FILES, WIN_COUNT, WIN_NONE = WIN_COUNT
+    WIN_MEMORY, WIN_TERMINAL, WIN_DOCUMENT, WIN_SETTINGS, WIN_FILES,
+    WIN_CALCULATOR, WIN_SHEET, WIN_DEVICES, WIN_COUNT, WIN_NONE = WIN_COUNT
 };
 /* Bounds of each window: its current bounds while it is open, and where it
  * reopens while it is closed. */
 static struct { struct box r; } windows[WIN_COUNT] = {
-    [WIN_MEMORY] = {{WINDOW_X, WINDOW_Y, WINDOW_W, WINDOW_H}},
+    [WIN_MEMORY] = {{WINDOW_X, WINDOW_Y, 0, 0}},
     [WIN_TERMINAL] = {{TERM_X, TERM_Y, TERM_W, TERM_H}},
     [WIN_DOCUMENT] = {{DOC_X, DOC_Y, DOC_W, DOC_H}},
-    [WIN_SETTINGS] = {{SET_X, SET_Y, SET_W, SET_H}},
-    [WIN_FILES] = {{FILES_X, FILES_Y, FILES_W, FILES_H}},
+    [WIN_SETTINGS] = {{SET_X, SET_Y, 0, 0}},
+    [WIN_FILES] = {{FILES_X, FILES_Y, 0, 0}},
+    /* start_ui sets their sizes, from their XML. */
+    [WIN_CALCULATOR] = {{360, 130, 0, 0}},
+    [WIN_SHEET] = {{120, 90, 0, 0}},
+    [WIN_DEVICES] = {{200, 110, 0, 0}},
 };
+/* The windows whose inside is C++ (ui/); the others are drawn here. */
+static const signed char window_app[WIN_COUNT] = {
+    [WIN_TERMINAL] = -1, [WIN_DOCUMENT] = -1,
+    [WIN_MEMORY] = UI_MEMORY, [WIN_SETTINGS] = UI_SETTINGS, [WIN_FILES] = UI_FILES,
+    [WIN_CALCULATOR] = UI_CALCULATOR, [WIN_SHEET] = UI_SHEET, [WIN_DEVICES] = UI_DEVICES,
+};
+static int is_ui(int id) { return id >= 0 && id < WIN_COUNT && window_app[id] >= 0; }
+static enum ui_app ui_of(int id) { return (enum ui_app)window_app[id]; }
+/* Memory and Settings have buttons only: keys keep their desktop meaning. */
+static int takes_keys(int id) { return is_ui(id) && id != WIN_MEMORY && id != WIN_SETTINGS; }
+
+static struct hal_box ui_area(int id)
+{
+    const struct box r = windows[id].r;
+    return (struct hal_box){r.x + 1, r.y + TITLE_H, r.w - 2, r.h - TITLE_H - 1};
+}
+
 static int dragging, drag_dx, drag_dy, drag_window;
 /* wm.c owns which windows are open, their stacking order (shell_wm.windows,
  * bottom to top), focus, modes and restore positions. A window exists in it
@@ -111,9 +134,11 @@ static int title_click_window = WIN_NONE, title_click_x, title_click_y;
 /* The terminal window. */
 static struct { int theme; int rtl; } ui = {THEME_LIGHT, 1};
 #define TERM_COLS 64
-#define TERM_ROWS 15
 #define TERM_HISTORY 300
 #define TERM_LINE 20
+#define TERM_FIRST_BASELINE (TITLE_H + 22)
+/* The lines of output over the prompt: 15 at the usual size. */
+static int term_rows(void) { return (windows[WIN_TERMINAL].r.h - TERM_FIRST_BASELINE - 8) / TERM_LINE; }
 static char term_lines[TERM_HISTORY][TERM_COLS + 1];
 static int term_count;
 static int term_back; /* lines scrolled up from the newest */
@@ -451,6 +476,7 @@ static void open_file(const char *name);
 static void run_win32_file(const char *name);
 static void cursor_move(int cx, int cy);
 static void set_settings(int value);
+static void set_ui(int id, int value);
 static void set_files(int value);
 static void files_open_drive(char letter);
 static void repair_system(void);
@@ -459,7 +485,7 @@ static int window_open(int id);
 static void open_document(void);
 static void set_theme(int theme);
 static void set_language(int rtl);
-static void request_power(int off);
+static void request_power(int off, int typed);
 static int window_visible(int id);
 static void debug_value(const char *label, u64 value);
 
@@ -1250,7 +1276,7 @@ static void term_about(void)
     char out[TERM_COLS + 16];
     usize used;
     const u64 kernel_bytes = (u64)(usize)__kernel_file_end - KERNEL_LOAD_ADDRESS;
-    term_print("Hadeed desktop, x86-64 freestanding C11, no libc\n"
+    term_print("Hadeed desktop, x86-64 freestanding C11 and C++20, no libc\n"
                "renderer olive.c + SheenBidi + Noto glyph atlas");
     used = append_number(out, 0, sizeof out, SCREEN_W);
     used = append(out, used, sizeof out, "x");
@@ -1322,6 +1348,9 @@ static void term_run(const char *cmd)
                    "sync     flush the disk caches\n"
                    "peinfo X PE32+ headers of file X\n"
                    "files [C:|D:] open the file browser\n"
+                   "calc     calculator\n"
+                   "sheet    spreadsheet, saved as CSV\n"
+                   "devices  what the drivers found\n"
                    "settings open settings: theme, language, network, devices\n"
                    "repair   mount missing volumes, renew the network address\n"
                    "ring3    run the ring 3 test programs\n"
@@ -1394,8 +1423,13 @@ static void term_run(const char *cmd)
             term_print("CMOS clock not readable");
         }
     } else if (str_eq(cmd, "ver") || str_eq(cmd, "uname")) {
-        term_print("Hadeed x86-64, freestanding C and assembly, no libc\n"
-                   "desktop: flat shell, VBE 1024x768x32, PS/2 input");
+        term_print("Hadeed x86-64, freestanding C, C++20 and assembly, no libc");
+        used = append(out, 0, sizeof out, "desktop: flat shell, ");
+        used = append_number(out, used, sizeof out, (u64)SCREEN_W);
+        used = append(out, used, sizeof out, "x");
+        used = append_number(out, used, sizeof out, (u64)SCREEN_H);
+        append(out, used, sizeof out, "x32, PS/2 and USB input");
+        term_print(out);
     } else if ((arg = after_word(cmd, "echo")) ||
                (arg = after_word(cmd, "Write-Output")) ||
                (arg = after_word(cmd, "write-output"))) {
@@ -1422,6 +1456,12 @@ static void term_run(const char *cmd)
             files_open_drive(arg[0] >= 'a' ? (char)(arg[0] - 'a' + 'A') : arg[0]);
             if (!window_open(WIN_FILES)) set_files(1);
         } else set_files(1);
+    } else if (str_eq(cmd, "calc")) {
+        set_ui(WIN_CALCULATOR, 1);
+    } else if (str_eq(cmd, "sheet")) {
+        set_ui(WIN_SHEET, 1);
+    } else if (str_eq(cmd, "devices")) {
+        set_ui(WIN_DEVICES, 1);
     } else if ((arg = after_word(cmd, "open"))) {
         if (*arg) open_file(arg);
         else open_document();
@@ -1515,10 +1555,10 @@ static void term_run(const char *cmd)
     } else if (str_eq(cmd, "reboot") ||
                str_eq(cmd, "Restart-Computer") ||
                str_eq(cmd, "restart-computer")) {
-        request_power(0);
+        request_power(0, 1);
     } else if (str_eq(cmd, "poweroff") || str_eq(cmd, "shutdown") ||
                str_eq(cmd, "Stop-Computer") || str_eq(cmd, "stop-computer")) {
-        request_power(1);
+        request_power(1, 1);
     } else if (str_eq(cmd, "usb")) {
         term_usb();
     } else {
@@ -1617,11 +1657,14 @@ static int stacked_window(uint32_t position)
     return (int)shell_wm.windows[position].id;
 }
 
+static void update_document(void);
+
 static void sync_window_bounds(int id)
 {
     struct wm_rect r;
     if (wm_bounds(&shell_wm, (uint32_t)id, &r) == 0)
         windows[id].r = (struct box){r.x, r.y, r.w, r.h};
+    if (id == WIN_DOCUMENT) update_document();
 }
 
 static int top_window(void)
@@ -1742,11 +1785,11 @@ static void term_key(char c)
 
 /* The commands Tab completes; the short name where there are several. */
 static const char *const term_commands[] = {
-    "about", "append", "audio", "cat", "clear", "cls", "date", "dhcp", "dir", "echo", "fetch",
+    "about", "append", "audio", "calc", "cat", "clear", "cls", "date", "devices", "dhcp", "dir", "echo", "fetch",
     "files", "free", "Get-ChildItem", "Get-Content", "Get-Date", "Get-Help", "Get-Memory",
     "Get-Uptime", "Get-Volume", "help", "ifconfig", "ipconfig", "lang", "ls", "mem", "memwin",
     "mkdir", "mkfile", "net", "nslookup", "open", "peinfo", "ping", "poweroff", "reboot",
-    "repair", "resolve", "Resolve-DnsName", "Restart-Computer", "ring3", "rm", "settings",
+    "repair", "resolve", "Resolve-DnsName", "Restart-Computer", "ring3", "rm", "settings", "sheet",
     "shutdown", "Stop-Computer", "sync", "Test-Connection", "theme", "tone", "type", "tz",
     "uname", "uptime", "usb", "ver", "volume", "win32", "write", "Write-Output",
 };
@@ -1805,7 +1848,7 @@ static void term_complete(void)
  * a key that means nothing here. */
 static int term_control(unsigned key, int ctrl)
 {
-    const int most = term_count > TERM_ROWS ? term_count - TERM_ROWS : 0;
+    const int rows = term_rows(), most = term_count > rows ? term_count - rows : 0;
     switch (key) {
     case DESKTOP_KEY_CLEAR:
         term_count = term_back = 0;
@@ -1834,10 +1877,10 @@ static int term_control(unsigned key, int ctrl)
     case DESKTOP_KEY_SEARCH: (void)shell_line_search(&term_edit); break;
     case DESKTOP_KEY_TAB: term_complete(); return 1;
     case DESKTOP_KEY_PAGE_UP:
-        term_back = term_back + TERM_ROWS - 1 < most ? term_back + TERM_ROWS - 1 : most;
+        term_back = term_back + rows - 1 < most ? term_back + rows - 1 : most;
         return 1;
     case DESKTOP_KEY_PAGE_DOWN:
-        term_back = term_back > TERM_ROWS - 1 ? term_back - (TERM_ROWS - 1) : 0;
+        term_back = term_back > rows - 1 ? term_back - (rows - 1) : 0;
         return 1;
     default: return 0;
     }
@@ -1869,13 +1912,18 @@ static int measure_document(void *context, const char *utf8, int bytes, int righ
     return line.width;
 }
 
+static int doc_rows(void)
+{
+    return (windows[WIN_DOCUMENT].r.h - TITLE_H - DOC_PAD - DOC_FOOTER_H) / DOC_LINE_H;
+}
+
 /* Wraps the text again and scrolls the caret into view. */
 static void update_document(void)
 {
-    document_layout(&doc, DOC_W - 2 * DOC_INSET, ui.rtl, measure_document, 0);
+    document_layout(&doc, windows[WIN_DOCUMENT].r.w - 2 * DOC_INSET, ui.rtl, measure_document, 0);
     const int line = document_cursor_line(&doc);
     if (line < doc_top_line) doc_top_line = line;
-    if (line >= doc_top_line + DOC_ROWS) doc_top_line = line - DOC_ROWS + 1;
+    if (line >= doc_top_line + doc_rows()) doc_top_line = line - doc_rows() + 1;
 }
 
 static void set_document(int value)
@@ -1907,7 +1955,7 @@ static void debug_value(const char *name, u64 value)
 static int doc_whole = 1; /* the window holds all the bytes of the file it shows */
 static int doc_unsaved;
 
-static void open_file(const char *name)
+static void load_file(const char *name)
 {
     static u8 bytes[DOC_FILE_BYTES];
     char path[TERM_COLS + 4];
@@ -1946,6 +1994,20 @@ static void open_file(const char *name)
     if (!str_eq(doc_name, name)) doc_whole = 0; /* the name was cut */
     update_document();
     open_document();
+}
+
+static char wanted_file[TERM_COLS + 4];
+static void open_wanted_file(void) { load_file(wanted_file); }
+
+static void open_file(const char *name)
+{
+    static const struct ui_question question = {
+        {"Open another document?", "فتح مستند آخر؟"},
+        {"The changes that were not saved will be lost.", "ستُفقد التغييرات التي لم تُحفظ."},
+        {"Discard changes", "ترك التغييرات"}};
+    append(wanted_file, 0, sizeof wanted_file, name);
+    if (doc_unsaved) ui_ask(&question, open_wanted_file);
+    else open_wanted_file();
 }
 
 static void win32_hook_log(void *ctx, const char *s)
@@ -2342,18 +2404,8 @@ static void show_notice(const char *text)
 
 static int notice_shown(void) { return notice_end != 0UL; }
 
-/* Ctrl+N: an empty document without a file. Text that was not saved goes only
- * on a second press while the warning shows. */
-static void new_document(void)
+static void empty_document(void)
 {
-    static u64 confirm_until;
-    if (doc_unsaved && g_ticks >= confirm_until) {
-        confirm_until = g_ticks + NOTICE_TICKS;
-        show_notice(ui.rtl ? "لم يُحفظ المستند. كرر الطلب للمتابعة."
-                           : "Not saved yet. Ctrl+S saves; Ctrl+N again discards.");
-        return;
-    }
-    confirm_until = 0UL;
     doc_unsaved = 0;
     doc_whole = 1;
     doc_name[0] = '\0';
@@ -2362,6 +2414,17 @@ static void new_document(void)
     (void)document_load(&doc, (const unsigned char *)"", 0U);
     update_document();
     debug_text("DESKTOP_DOCUMENT_NEW\n");
+}
+
+/* Ctrl+N: an empty document without a file. */
+static void new_document(void)
+{
+    static const struct ui_question question = {
+        {"Start an empty document?", "بدء مستند فارغ؟"},
+        {"The changes that were not saved will be lost.", "ستُفقد التغييرات التي لم تُحفظ."},
+        {"Discard changes", "ترك التغييرات"}};
+    if (doc_unsaved) ui_ask(&question, empty_document);
+    else empty_document();
 }
 
 #define NEW_DOCUMENTS 99U
@@ -2404,30 +2467,51 @@ static void save_document(void)
     }
 }
 
-/* Writes what the disks still hold in their caches, then restarts or switches
- * off. When a disk refuses, the first request says so and only a second one
- * while that message shows goes ahead. */
-static void request_power(int off)
+/* Restart and power off. A button always asks first; a typed command asks only
+ * when changes would be lost. The disks are written before, and a disk that
+ * refuses is a second question. */
+static int power_down;
+
+static void power_now(void)
 {
-    static u64 confirm_until;
-    if (off && !power_can_off()) {
-        show_notice(ui.rtl ? "لا تعطي ACPI طريقة للإيقاف. استخدم زر الجهاز."
-                           : "ACPI gives no way to power off. Use the button on the machine.");
-        return;
-    }
-    if (!sync_volumes() && g_ticks >= confirm_until) {
-        confirm_until = g_ticks + NOTICE_TICKS;
-        show_notice(ui.rtl ? "تعذرت كتابة القرص. كرر الطلب للمتابعة."
-                           : "A disk could not be written. Ask again to go on.");
-        return;
-    }
-    if (!off) {
+    if (!power_down) {
         xhci_stop();
         power_restart();
     }
     power_off();
     show_notice(ui.rtl ? "لم ينطفئ الجهاز. استخدم زر الجهاز."
                        : "The machine did not power off. Use the button on it.");
+}
+
+static void power_confirmed(void)
+{
+    static const struct ui_question question = {
+        {"A disk could not be written", "تعذرت كتابة القرص"},
+        {"Going on may lose the last files that were saved.", "قد تضيع آخر الملفات المحفوظة إن تابعت."},
+        {"Go on", "متابعة"}};
+    if (sync_volumes()) power_now();
+    else ui_ask(&question, power_now);
+}
+
+static void request_power(int off, int typed)
+{
+#define POWER_NOTHING_LOST {"Files that were saved are written to the disk first.", "تُكتب الملفات المحفوظة على القرص أولا."}
+#define POWER_CHANGES_LOST {"Changes that were not saved will be lost.", "توجد تغييرات لم تُحفظ، وستُفقد."}
+    static const struct ui_question questions[2][2] = {
+        {{{"Restart the machine?", "إعادة تشغيل الجهاز؟"}, POWER_NOTHING_LOST, {"Restart", "إعادة التشغيل"}},
+         {{"Restart the machine?", "إعادة تشغيل الجهاز؟"}, POWER_CHANGES_LOST, {"Restart without saving", "إعادة التشغيل بلا حفظ"}}},
+        {{{"Power off the machine?", "إيقاف تشغيل الجهاز؟"}, POWER_NOTHING_LOST, {"Power off", "إيقاف التشغيل"}},
+         {{"Power off the machine?", "إيقاف تشغيل الجهاز؟"}, POWER_CHANGES_LOST, {"Power off without saving", "إيقاف التشغيل بلا حفظ"}}},
+    };
+    const int unsaved = doc_unsaved || ui_unsaved();
+    if (off && !power_can_off()) {
+        show_notice(ui.rtl ? "لا تعطي ACPI طريقة للإيقاف. استخدم زر الجهاز."
+                           : "ACPI gives no way to power off. Use the button on the machine.");
+        return;
+    }
+    power_down = off;
+    if (typed && !unsaved) power_confirmed();
+    else ui_ask(&questions[off][unsaved], power_confirmed);
 }
 
 static void set_panel(int value)
@@ -2490,20 +2574,25 @@ static void run_action(int action)
     case ACTION_DOCUMENT: open_document(); break;
     case ACTION_FILES: set_files(1); break;
     case ACTION_SETTINGS: set_settings(1); break;
-    case ACTION_RESTART: request_power(0); break;
-    case ACTION_POWER_OFF: request_power(1); break;
+    case ACTION_CALCULATOR: set_ui(WIN_CALCULATOR, 1); break;
+    case ACTION_SHEET: set_ui(WIN_SHEET, 1); break;
+    case ACTION_DEVICES: set_ui(WIN_DEVICES, 1); break;
+    case ACTION_RESTART: request_power(0, 0); break;
+    case ACTION_POWER_OFF: request_power(1, 0); break;
     default: break;
     }
 }
 
 static const int launcher_actions[LAUNCHER_ROWS] = {
     ACTION_MEMORY, ACTION_TERMINAL, ACTION_THEME, ACTION_LANGUAGE, ACTION_DOCUMENT,
-    ACTION_FILES, ACTION_SETTINGS, ACTION_RESTART, ACTION_POWER_OFF,
+    ACTION_FILES, ACTION_SETTINGS, ACTION_CALCULATOR, ACTION_SHEET, ACTION_DEVICES,
+    ACTION_RESTART, ACTION_POWER_OFF,
 };
 
 static const char *const launcher_labels[LAUNCHER_ROWS][2] = {
     {"Memory", "الذاكرة"}, {"Terminal", "الطرفية"}, {"Theme", "المظهر"}, {"Language", "اللغة"},
     {"Document", "المستند"}, {"Files", "الملفات"}, {"Settings", "الإعدادات"},
+    {"Calculator", "الحاسبة"}, {"Sheet", "الجداول"}, {"Devices", "الأجهزة"},
     {"Restart", "إعادة التشغيل"}, {"Power off", "إيقاف التشغيل"},
 };
 
@@ -2553,7 +2642,7 @@ static void close_window(int id)
     case WIN_DOCUMENT: set_document(0); break;
     case WIN_SETTINGS: set_settings(0); break;
     case WIN_FILES: set_files(0); break;
-    default: break;
+    default: if (is_ui(id)) set_ui(id, 0); break;
     }
 }
 
@@ -2586,7 +2675,7 @@ static void click_document(int x, int y)
         return;
     }
     const int row = (y - r.y - TITLE_H - DOC_PAD) / DOC_LINE_H;
-    if (picture.width || y < r.y + TITLE_H + DOC_PAD || row >= DOC_ROWS) return;
+    if (picture.width || y < r.y + TITLE_H + DOC_PAD || row >= doc_rows()) return;
     int index = doc_top_line + row;
     if (index >= doc.line_count) index = doc.line_count - 1;
     const struct text_line *line = document_line(index);
@@ -2623,7 +2712,7 @@ static struct {
     u8 directory;
     u32 size;
 } files_entry[FILES_MAX];
-static int files_count, files_skipped, files_page, files_failed, files_loaded;
+static int files_count, files_skipped, files_failed, files_loaded;
 static char files_path[FILES_PATH_CHARS + 1] = "D:\\";
 
 static int files_entry_cb(const struct fat32_dirent *entry, void *user)
@@ -2641,7 +2730,7 @@ static int files_entry_cb(const struct fat32_dirent *entry, void *user)
 
 static void files_load(void)
 {
-    files_count = files_skipped = files_page = 0;
+    files_count = files_skipped = 0;
     files_loaded = 1;
     const struct fat32_fs *fs = volume_of(files_path[0]);
     files_failed = !fs || fat32_list_dir(fs, files_path, files_entry_cb, 0) != FAT32_OK;
@@ -2685,8 +2774,18 @@ static int has_extension(const char *name, const char *upper)
 
 /* A directory opens in place; a program runs; anything else opens in the
  * document window, which decides between a picture and a text. */
+static char wanted_program[FILES_PATH_CHARS + 1];
+static void run_wanted_program(void)
+{
+    open_terminal();
+    run_win32_file(wanted_program);
+}
+
 static void files_activate(int index)
 {
+    static const struct ui_question question = {
+        {"Run this program?", "تشغيل هذا البرنامج؟"},
+        {"Run only programs that you trust.", "شغّل فقط ما تثق به من البرامج."}, {"Run", "تشغيل"}};
     if (index < 0 || index >= files_count) return;
     char path[FILES_PATH_CHARS + 1];
     usize used = append(path, 0, sizeof path, files_path);
@@ -2700,8 +2799,8 @@ static void files_activate(int index)
         append(files_path, 0, sizeof files_path, path);
         files_load();
     } else if (has_extension(path, ".EXE")) {
-        open_terminal();
-        run_win32_file(path);
+        append(wanted_program, 0, sizeof wanted_program, path);
+        ui_ask(&question, run_wanted_program);
     } else {
         open_file(path);
     }
@@ -2734,51 +2833,16 @@ enum settings_row {
     SET_ROW_THEME, SET_ROW_LANGUAGE, SET_ROW_NETWORK, SET_ROW_WIFI,
     SET_ROW_BLUETOOTH, SET_ROW_STORAGE, SET_ROW_SOUND, SET_ROW_HEALTH
 };
-_Static_assert(SET_ROW_HEALTH + 1 == SET_ROWS, "one settings row per subsystem");
+#define SET_ROWS (SET_ROW_HEALTH + 1)
 
-/* Rows with a button: theme, language, sound (when there is a device) and
- * health. */
-static int settings_row_has_button(int row)
+static void press_settings(unsigned row)
 {
-    return row == SET_ROW_THEME || row == SET_ROW_LANGUAGE || row == SET_ROW_HEALTH ||
-           (row == SET_ROW_SOUND && audio_dev_backend() != AUDIO_BACKEND_SILENT);
-}
-
-static void click_settings(int x, int y)
-{
-    const struct box r = windows[WIN_SETTINGS].r;
-    for (int row = 0; row < SET_ROWS; ++row) {
-        if (!settings_row_has_button(row) || !box_has(settings_button_box(r, row, ui.rtl), x, y))
-            continue;
-        if (row == SET_ROW_THEME) set_theme(ui.theme == THEME_DARK ? THEME_LIGHT : THEME_DARK);
-        else if (row == SET_ROW_LANGUAGE) set_language(!ui.rtl);
-        else if (row == SET_ROW_SOUND) {
-            audio_dev_set_muted(!audio_dev_muted());
-            debug_text(audio_dev_muted() ? "DESKTOP_SOUND muted\n" : "DESKTOP_SOUND on\n");
-        } else if (row == SET_ROW_HEALTH) repair_system();
-        return;
-    }
-}
-
-static void click_files(int x, int y)
-{
-    const struct box r = windows[WIN_FILES].r;
-    if (box_has(files_button_box(r, 0, ui.rtl), x, y)) { if (disk_c_ready) files_open_drive('C'); return; }
-    if (box_has(files_button_box(r, 1, ui.rtl), x, y)) { if (disk_ready) files_open_drive('D'); return; }
-    if (box_has(files_button_box(r, 2, ui.rtl), x, y)) { files_up(); return; }
-    if (box_has(files_footer_box(r), x, y)) {
-        const int pages = (files_count + FILES_ROWS - 1) / FILES_ROWS;
-        if (pages > 1) {
-            files_page = (files_page + 1) % pages;
-            debug_value("DESKTOP_FILES_PAGE ", (u64)files_page);
-        }
-        return;
-    }
-    for (int row = 0; row < FILES_ROWS; ++row)
-        if (box_has(files_row_box(r, row), x, y)) {
-            files_activate(files_page * FILES_ROWS + row);
-            return;
-        }
+    if (row == SET_ROW_THEME) set_theme(ui.theme == THEME_DARK ? THEME_LIGHT : THEME_DARK);
+    else if (row == SET_ROW_LANGUAGE) set_language(!ui.rtl);
+    else if (row == SET_ROW_SOUND) {
+        audio_dev_set_muted(!audio_dev_muted());
+        debug_text(audio_dev_muted() ? "DESKTOP_SOUND muted\n" : "DESKTOP_SOUND on\n");
+    } else if (row == SET_ROW_HEALTH) repair_system();
 }
 
 /* A click inside an open window: close it, start a drag, or only raise it. */
@@ -2814,22 +2878,41 @@ static void click_window(int id, int x, int y)
         drag_dx = x - r.x;
         drag_dy = y - r.y;
     } else if (id == WIN_DOCUMENT) click_document(x, y);
-    else if (id == WIN_SETTINGS) click_settings(x, y);
-    else if (id == WIN_FILES) click_files(x, y);
+    else if (is_ui(id)) ui_click(ui_of(id), ui_area(id), x, y, ui.rtl);
 }
 
-/* The window whose taskbar tab is at a point, or WIN_NONE. */
-static const int tab_slot[WIN_COUNT] = {
-    [WIN_MEMORY] = TASK_MEMORY, [WIN_TERMINAL] = TASK_TERMINAL, [WIN_DOCUMENT] = TASK_DOCUMENT,
-    [WIN_SETTINGS] = TASK_SETTINGS, [WIN_FILES] = TASK_FILES,
-};
+/* Memory and Terminal keep their tabs; another window has one while open. */
+static int has_tab(int id) { return id == WIN_MEMORY || id == WIN_TERMINAL || window_open(id); }
 
+static struct box tab_box(int id)
+{
+    int count = 0, before = 0;
+    for (int k = 0; k < WIN_COUNT; ++k) {
+        if (!has_tab(k)) continue;
+        before += k < id;
+        ++count;
+    }
+    return layout_tab(before, count, SCREEN_W, SCREEN_H, ui.rtl);
+}
+
+/* The window whose tab is at a point, or WIN_NONE. */
 static int tab_at(int x, int y)
 {
     for (int id = 0; id < WIN_COUNT; ++id)
-        if ((id == WIN_MEMORY || id == WIN_TERMINAL || window_open(id)) &&
-            box_has(task_box(tab_slot[id], ui.rtl), x, y)) return id;
+        if (has_tab(id) && box_has(tab_box(id), x, y)) return id;
     return WIN_NONE;
+}
+
+static void open_window(int id)
+{
+    switch (id) {
+    case WIN_MEMORY: open_memory(); break;
+    case WIN_TERMINAL: open_terminal(); break;
+    case WIN_DOCUMENT: open_document(); break;
+    case WIN_SETTINGS: set_settings(1); break;
+    case WIN_FILES: set_files(1); break;
+    default: if (is_ui(id)) set_ui(id, 1); break;
+    }
 }
 
 /* The menu of a taskbar tab: open or restore, maximize, minimize, close. */
@@ -2839,7 +2922,7 @@ static int tab_menu = WIN_NONE;
 
 static struct box tab_menu_box(void)
 {
-    return layout_tab_menu(task_box(tab_slot[tab_menu], ui.rtl), SCREEN_H, ui.rtl);
+    return layout_tab_menu(tab_box(tab_menu), SCREEN_H, ui.rtl);
 }
 
 static int tab_menu_usable(int row)
@@ -2869,8 +2952,7 @@ static void run_tab_menu(int id, int row)
     else if (row == TAB_MINIMIZE) minimize_window(id);
     else if (row == TAB_CLOSE) close_window(id);
     else if (window_open(id)) restore_window(id);
-    else if (id == WIN_MEMORY) open_memory();
-    else open_terminal();
+    else open_window(id);
 }
 
 /* GUI+Left and GUI+Right: the window at that edge of the screen, its size
@@ -2890,23 +2972,11 @@ static void move_to_edge(int id, int right)
 
 static void click_taskbar(int x, int y)
 {
-    if (box_has(task_box(TASK_MEMORY, ui.rtl), x, y)) {
-        debug_text("DESKTOP_TASKBAR_CLICK\n");
-        if (top_window() == WIN_MEMORY) set_window(0);
-        else open_memory();
-    } else if (box_has(task_box(TASK_TERMINAL, ui.rtl), x, y)) {
-        if (top_window() == WIN_TERMINAL) set_terminal(0);
-        else open_terminal();
-    } else if (window_open(WIN_DOCUMENT) &&
-               box_has(task_box(TASK_DOCUMENT, ui.rtl), x, y)) {
-        if (top_window() == WIN_DOCUMENT) set_document(0);
-        else open_document();
-    } else if (window_open(WIN_FILES) && box_has(task_box(TASK_FILES, ui.rtl), x, y)) {
-        if (top_window() == WIN_FILES) set_files(0);
-        else set_files(1);
-    } else if (window_open(WIN_SETTINGS) && box_has(task_box(TASK_SETTINGS, ui.rtl), x, y)) {
-        if (top_window() == WIN_SETTINGS) set_settings(0);
-        else set_settings(1);
+    const int id = tab_at(x, y);
+    if (id != WIN_NONE) {
+        if (id == WIN_MEMORY) debug_text("DESKTOP_TASKBAR_CLICK\n");
+        if (top_window() == id) close_window(id);
+        else open_window(id);
     } else if (box_has(task_box(TASK_THEME, ui.rtl), x, y)) {
         run_action(ACTION_THEME);
     } else if (box_has(task_box(TASK_LANGUAGE, ui.rtl), x, y)) {
@@ -2934,8 +3004,8 @@ static void click_panel(struct box panel, int x, int y)
             audio_dev_set_muted(!audio_dev_muted());
         if (volume != audio_dev_volume()) debug_value("DESKTOP_VOLUME ", audio_dev_volume());
     }
-    if (box_has(panel_power_box(panel, 0, ui.rtl), x, y)) request_power(0);
-    if (box_has(panel_power_box(panel, 1, ui.rtl), x, y)) request_power(1);
+    if (box_has(panel_power_box(panel, 0, ui.rtl), x, y)) request_power(0, 0);
+    if (box_has(panel_power_box(panel, 1, ui.rtl), x, y)) request_power(1, 0);
 }
 
 /* Minimizes every window, or brings all back when none is showing. */
@@ -3016,12 +3086,9 @@ static void click(int x, int y)
 #define UI_BASELINE 21
 #define LAUNCHER_BASELINE 22
 #define STAMP_BASELINE 13
-#define MEMORY_FIRST_BASELINE 76
-#define MEMORY_ROW_PITCH 40
 #define MIB (1024UL * 1024UL)
 #define UTF8_LRI "\xe2\x81\xa6"
 #define UTF8_PDI "\xe2\x81\xa9"
-#define TERM_FIRST_BASELINE (TITLE_H + 22)
 #define CARET_W 9
 #define CARET_H 16
 #define CARET_ASCENT 13
@@ -3101,31 +3168,6 @@ static void draw_window_frame(int id, const char *title, const struct desktop_in
     text_leading(r, TEXT_INSET, r.y + UI_BASELINE + 1, title, PAL->text_primary);
 }
 
-static void memory_row(int row, const char *name, u64 value, const char *unit)
-{
-    char line[128];
-    usize used = append(line, 0, sizeof line, name);
-    used = append(line, used, sizeof line, ": ");
-    /* The number and its unit are one left-to-right run in both languages. */
-    used = append(line, used, sizeof line, UTF8_LRI);
-    used = append_number(line, used, sizeof line, value);
-    used = append(line, used, sizeof line, unit);
-    append(line, used, sizeof line, UTF8_PDI);
-    text_leading(memory_rect(), TEXT_INSET * 2,
-                 memory_rect().y + MEMORY_FIRST_BASELINE + row * MEMORY_ROW_PITCH, line,
-                 PAL->text_primary);
-}
-
-static void draw_window(const struct desktop_input *input)
-{
-    draw_window_frame(WIN_MEMORY, tr("Memory", "الذاكرة"), input);
-    memory_row(0, tr("Usable pages", "صفحات قابلة للاستخدام"), usable_pages, "");
-    memory_row(1, tr("Free pages", "الصفحات الحرة"), free_page_count(), "");
-    memory_row(2, tr("Backbuffer", "مخزن الرسم"), (BACK_BYTES + MIB - 1UL) / MIB, " MiB");
-    memory_row(3, tr("Reserved", "المحجوز"),
-               ((1UL << backbuffer_order) * HADEED_PAGE_SIZE + MIB - 1UL) / MIB, " MiB");
-}
-
 static int mono_width(const char *ascii)
 {
     static struct text_line line;
@@ -3142,8 +3184,9 @@ static void draw_terminal(const struct desktop_input *input)
     fill(canvas, (struct box){r.x + 1, r.y + TITLE_H, r.w - 2, r.h - TITLE_H - 1}, PAL->term_bg);
     const int left = r.x + TEXT_INSET;
     int baseline = r.y + TERM_FIRST_BASELINE;
-    const int first = term_count > TERM_ROWS ? term_count - TERM_ROWS - term_back : 0;
-    for (int i = first; i < term_count && i < first + TERM_ROWS; ++i, baseline += TERM_LINE)
+    /* A window that grew may show the oldest line already. */
+    const int rows = term_rows(), last = term_count - rows - term_back, first = last > 0 ? last : 0;
+    for (int i = first; i < term_count && i < first + rows; ++i, baseline += TERM_LINE)
         if (term_lines[i][0])
             write_text_in(&face_mono, left, baseline, ALIGN_LEFT, TEXT_LTR, term_lines[i],
                           after_word(term_lines[i], "hadeed>") ? PAL->term_prompt : PAL->term_fg);
@@ -3215,7 +3258,7 @@ static void draw_document(const struct desktop_input *input)
 
     u32 ink = PAL->text_primary;
     const int cursor_line = document_cursor_line(&doc);
-    for (int row = 0; row < DOC_ROWS && doc_top_line + row < doc.line_count; ++row) {
+    for (int row = 0; row < doc_rows() && doc_top_line + row < doc.line_count; ++row) {
         const int index = doc_top_line + row, top = body.y + DOC_PAD + row * DOC_LINE_H;
         const struct text_line *line = document_line(index);
         const int left = document_line_x(index, line);
@@ -3226,11 +3269,6 @@ static void draw_document(const struct desktop_input *input)
                                       DOC_CARET_W, DOC_LINE_H - DOC_CARET_TOP}, PAL->accent);
         }
     }
-}
-
-static void settings_value(struct box row, const char *text, u32 color)
-{
-    text_leading(row, 16 + SET_LABEL_W, row.y + SET_BASELINE, text, color);
 }
 
 static usize append_pci_id(char *out, usize used, usize size, const struct pci_device *d)
@@ -3265,187 +3303,127 @@ static int network_text(char *text, usize size)
     return 1;
 }
 
-static void draw_settings(const struct desktop_input *input)
+/* Every row reads the live subsystem when it is drawn. */
+static int settings_row(unsigned row, struct hal_row *out)
 {
-    const struct box r = windows[WIN_SETTINGS].r;
-    draw_window_frame(WIN_SETTINGS, tr("Settings", "الإعدادات"), input);
     static const char *const labels[SET_ROWS][2] = {
         {"Appearance", "المظهر"}, {"Language", "اللغة"},   {"Network", "الشبكة"},
         {"Wi-Fi", "الشبكة اللاسلكية"}, {"Bluetooth", "بلوتوث"}, {"Storage", "التخزين"},
         {"Sound", "الصوت"},      {"Health", "السلامة"},
     };
-    char text[160];
-    for (int row = 0; row < SET_ROWS; ++row) {
-        const struct box b = settings_row_box(r, row);
-        if (row) fill(canvas, (struct box){b.x + 8, b.y, b.w - 16, 1}, PAL->border_subtle);
-        text_leading(b, 16, b.y + SET_BASELINE, tr(labels[row][0], labels[row][1]), PAL->text_muted);
-        usize used = 0;
-        const char *button = 0;
-        u32 ink = PAL->text_primary;
-        text[0] = '\0';
-        switch (row) {
-        case SET_ROW_THEME:
-            append(text, 0, sizeof text,
-                   ui.theme == THEME_DARK ? tr("Dark", "داكن") : tr("Light", "فاتح"));
-            button = tr("Switch", "تبديل");
-            break;
-        case SET_ROW_LANGUAGE:
-            append(text, 0, sizeof text, ui.rtl ? "العربية" : "English");
-            button = ui.rtl ? "English" : "العربية";
-            break;
-        case SET_ROW_NETWORK:
-            if (!network_text(text, sizeof text)) ink = PAL->text_muted;
-            break;
-        case SET_ROW_WIFI:
-        case SET_ROW_BLUETOOTH: {
-            const int found = row == SET_ROW_WIFI ? wifi_found : bluetooth_found;
-            if (!found) {
-                append(text, 0, sizeof text, tr("No adapter found", "لم يُعثر على محول"));
-                ink = PAL->text_muted;
-                break;
-            }
-            used = append(text, 0, sizeof text, tr("Found ", "عُثر على "));
-            used = append_pci_id(text, used, sizeof text,
-                                 row == SET_ROW_WIFI ? &wifi_adapter : &bluetooth_adapter);
-            append(text, used, sizeof text, tr(", no driver", "، بلا مشغّل"));
+    char *const text = out->value;
+    const usize size = sizeof out->value;
+    usize used = 0;
+    if (row >= SET_ROWS) return 0;
+    out->name = tr(labels[row][0], labels[row][1]);
+    out->button = NULL;
+    out->muted = 0;
+    text[0] = '\0';
+    switch (row) {
+    case SET_ROW_THEME:
+        append(text, 0, size,
+               ui.theme == THEME_DARK ? tr("Dark", "داكن") : tr("Light", "فاتح"));
+        out->button = tr("Switch", "تبديل");
+        break;
+    case SET_ROW_LANGUAGE:
+        append(text, 0, size, ui.rtl ? "العربية" : "English");
+        out->button = ui.rtl ? "English" : "العربية";
+        break;
+    case SET_ROW_NETWORK:
+        if (!network_text(text, size)) out->muted = 1;
+        break;
+    case SET_ROW_WIFI:
+    case SET_ROW_BLUETOOTH: {
+        const int found = row == SET_ROW_WIFI ? wifi_found : bluetooth_found;
+        if (!found) {
+            append(text, 0, size, tr("No adapter found", "لم يُعثر على محول"));
+            out->muted = 1;
             break;
         }
-        case SET_ROW_STORAGE:
-            for (int k = 0; k < 2; ++k) {
-                const int ready = k ? disk_ready : disk_c_ready;
-                used = append(text, used, sizeof text, k ? "   " UTF8_LRI "D:" UTF8_PDI " "
-                                                         : UTF8_LRI "C:" UTF8_PDI " ");
-                used = append(text, used, sizeof text, ready ? "FAT32" : tr("none", "لا يوجد"));
-            }
-            break;
-        case SET_ROW_SOUND:
-            if (audio_dev_backend() == AUDIO_BACKEND_SILENT) {
-                append(text, 0, sizeof text, tr("No audio device", "لا يوجد جهاز صوت"));
-                ink = PAL->text_muted;
-                break;
-            }
-            used = append(text, 0, sizeof text, UTF8_LRI);
-            used = append(text, used, sizeof text,
-                          audio_dev_backend() == AUDIO_BACKEND_HDA ? "HDA " : "virtio ");
-            used = append_number(text, used, sizeof text, audio_dev_volume());
-            used = append(text, used, sizeof text, "%" UTF8_PDI);
-            if (audio_dev_muted()) append(text, used, sizeof text, tr(" muted", " مكتوم"));
-            button = audio_dev_muted() ? tr("Unmute", "إلغاء الكتم") : tr("Mute", "كتم");
-            break;
-        case SET_ROW_HEALTH:
-            used = append(text, 0, sizeof text, tr("Win32 traps handled: ", "أعطال Win32 المعالجة: "));
-            used = append(text, used, sizeof text, UTF8_LRI);
-            used = append_number(text, used, sizeof text, guest_traps);
-            append(text, used, sizeof text, UTF8_PDI);
-            button = tr("Repair", "إصلاح");
-            break;
-        default:
-            break;
-        }
-        settings_value(b, text, ink);
-        if (button) {
-            const struct box k = settings_button_box(r, row, ui.rtl);
-            fill(canvas, k, box_has(k, input->x, input->y) ? PAL->bg_panel : PAL->bg_surface);
-            frame(canvas, k, PAL->border_control);
-            text_centered(k, k.y + 19, button, PAL->text_primary);
-        }
+        used = append(text, 0, size, tr("Found ", "عُثر على "));
+        used = append_pci_id(text, used, size,
+                             row == SET_ROW_WIFI ? &wifi_adapter : &bluetooth_adapter);
+        append(text, used, size, tr(", no driver", "، بلا مشغّل"));
+        break;
     }
+    case SET_ROW_STORAGE:
+        for (int k = 0; k < 2; ++k) {
+            const int ready = k ? disk_ready : disk_c_ready;
+            used = append(text, used, size, k ? "   " UTF8_LRI "D:" UTF8_PDI " "
+                                                     : UTF8_LRI "C:" UTF8_PDI " ");
+            used = append(text, used, size, ready ? "FAT32" : tr("none", "لا يوجد"));
+        }
+        break;
+    case SET_ROW_SOUND:
+        if (audio_dev_backend() == AUDIO_BACKEND_SILENT) {
+            append(text, 0, size, tr("No audio device", "لا يوجد جهاز صوت"));
+            out->muted = 1;
+            break;
+        }
+        used = append(text, 0, size, UTF8_LRI);
+        used = append(text, used, size,
+                      audio_dev_backend() == AUDIO_BACKEND_HDA ? "HDA " : "virtio ");
+        used = append_number(text, used, size, audio_dev_volume());
+        used = append(text, used, size, "%" UTF8_PDI);
+        if (audio_dev_muted()) append(text, used, size, tr(" muted", " مكتوم"));
+        out->button = audio_dev_muted() ? tr("Unmute", "إلغاء الكتم") : tr("Mute", "كتم");
+        break;
+    case SET_ROW_HEALTH:
+        used = append(text, 0, size, tr("Win32 traps handled: ", "أعطال Win32 المعالجة: "));
+        used = append(text, used, size, UTF8_LRI);
+        used = append_number(text, used, size, guest_traps);
+        append(text, used, size, UTF8_PDI);
+        out->button = tr("Repair", "إصلاح");
+        break;
+    default:
+        break;
+    }
+    return 1;
 }
 
-static void draw_files_button(struct box b, const char *label, int enabled, int current,
-                              const struct desktop_input *input)
+static int memory_row(unsigned row, struct hal_row *out)
 {
-    fill(canvas, b, enabled && box_has(b, input->x, input->y) ? PAL->bg_panel : PAL->bg_surface);
-    frame(canvas, b, PAL->border_control);
-    if (current) fill(canvas, (struct box){b.x, b.y + b.h - TAB_INDICATOR_H, b.w, TAB_INDICATOR_H}, PAL->accent);
-    text_centered(b, b.y + 19, label, enabled ? PAL->text_primary : PAL->text_muted);
+    u64 value = 0;
+    if (row == 0U) { out->name = tr("Usable pages", "صفحات قابلة للاستخدام"); value = usable_pages; }
+    else if (row == 1U) { out->name = tr("Free pages", "الصفحات الحرة"); value = free_page_count(); }
+    else if (row == 2U) { out->name = tr("Backbuffer", "مخزن الرسم"); value = (BACK_BYTES + MIB - 1UL) / MIB; }
+    else if (row == 3U) {
+        out->name = tr("Reserved", "المحجوز");
+        value = ((1UL << backbuffer_order) * HADEED_PAGE_SIZE + MIB - 1UL) / MIB;
+    } else return 0;
+    out->button = NULL;
+    out->muted = 0;
+    /* The number and its unit are one left-to-right run in both languages. */
+    usize used = append(out->value, 0, sizeof out->value, UTF8_LRI);
+    used = append_number(out->value, used, sizeof out->value, value);
+    if (row >= 2U) used = append(out->value, used, sizeof out->value, " MiB");
+    append(out->value, used, sizeof out->value, UTF8_PDI);
+    return 1;
 }
 
-/* Names and sizes are left-to-right runs in both languages. */
-static void draw_files(const struct desktop_input *input)
+#include "hal.inc"
+
+static void draw_task_item(const struct desktop_input *input, struct box b, const char *label,
+                           int active)
 {
-    const struct box r = windows[WIN_FILES].r;
-    draw_window_frame(WIN_FILES, tr("Files", "الملفات"), input);
-    const struct box bar = {r.x + 1, r.y + TITLE_H, r.w - 2, FILES_BAR_H};
-    fill(canvas, bar, PAL->bg_panel);
-    fill(canvas, (struct box){bar.x, bar.y + bar.h - 1, bar.w, 1}, PAL->border_subtle);
-    const char drive = files_path[0];
-    draw_files_button(files_button_box(r, 0, ui.rtl), UTF8_LRI "C:" UTF8_PDI, disk_c_ready,
-                      drive == 'C', input);
-    draw_files_button(files_button_box(r, 1, ui.rtl), UTF8_LRI "D:" UTF8_PDI, disk_ready,
-                      drive == 'D', input);
-    draw_files_button(files_button_box(r, 2, ui.rtl), tr("Up", "أعلى"), files_path[3] != '\0', 0, input);
-    char text[FAT32_MAX_NAME + 16];
-    usize used = append(text, 0, sizeof text, UTF8_LRI);
-    used = append(text, used, sizeof text, files_path);
-    append(text, used, sizeof text, UTF8_PDI);
-    text_leading(bar, 3 * (FILES_BUTTON_W + 6) + 16, bar.y + 25, text, PAL->text_primary);
-
-    const struct box list = {r.x + 1, bar.y + bar.h, r.w - 2, FILES_ROWS * FILES_ROW_H};
-    if (files_failed || !files_count) {
-        text_leading(list, 16, list.y + 30,
-                     files_failed ? tr("This drive has no mounted FAT32 volume.",
-                                       "لا يوجد مجلد FAT32 مركّب على هذا القرص.")
-                                  : tr("This folder is empty.", "هذا المجلد فارغ."),
-                     PAL->text_muted);
-    }
-    for (int row = 0; row < FILES_ROWS; ++row) {
-        const int index = files_page * FILES_ROWS + row;
-        if (index >= files_count) break;
-        const struct box b = files_row_box(r, row);
-        if (box_has(b, input->x, input->y)) fill(canvas, b, PAL->bg_panel);
-        const struct box mark = {ui.rtl ? b.x + b.w - 26 : b.x + 14, b.y + 8, 10, 10};
-        if (files_entry[index].directory) fill(canvas, mark, PAL->accent);
-        else frame(canvas, mark, PAL->border_control);
-        used = append(text, 0, sizeof text, UTF8_LRI);
-        used = append(text, used, sizeof text, files_entry[index].name);
-        append(text, used, sizeof text, UTF8_PDI);
-        text_leading(b, 34, b.y + FILES_BASELINE, text, PAL->text_primary);
-        if (!files_entry[index].directory) {
-            used = append(text, 0, sizeof text, UTF8_LRI);
-            used = append_number(text, used, sizeof text, files_entry[index].size);
-            append(text, used, sizeof text, " B" UTF8_PDI);
-            write_text(&face_ui, ui.rtl ? b.x + 16 : b.x + b.w - 16, b.y + FILES_BASELINE,
-                       ui.rtl ? ALIGN_LEFT : ALIGN_RIGHT, text, PAL->text_muted);
-        }
-    }
-
-    const struct box footer = files_footer_box(r);
-    fill(canvas, footer, PAL->bg_panel);
-    fill(canvas, (struct box){footer.x, footer.y, footer.w, 1}, PAL->border_subtle);
-    const int pages = files_count ? (files_count + FILES_ROWS - 1) / FILES_ROWS : 1;
-    used = append(text, 0, sizeof text, UTF8_LRI);
-    used = append_number(text, used, sizeof text, (u64)files_count);
-    used = append(text, used, sizeof text, UTF8_PDI);
-    used = append(text, used, sizeof text, tr(" items", " عنصر"));
-    if (files_skipped) {
-        used = append(text, used, sizeof text, tr(", not shown: ", "، غير معروض: "));
-        used = append(text, used, sizeof text, UTF8_LRI);
-        used = append_number(text, used, sizeof text, (u64)files_skipped);
-        used = append(text, used, sizeof text, UTF8_PDI);
-    }
-    if (pages > 1) {
-        used = append(text, used, sizeof text, tr("   page ", "   صفحة "));
-        used = append(text, used, sizeof text, UTF8_LRI);
-        used = append_number(text, used, sizeof text, (u64)files_page + 1U);
-        used = append(text, used, sizeof text, "/");
-        used = append_number(text, used, sizeof text, (u64)pages);
-        used = append(text, used, sizeof text, UTF8_PDI);
-        append(text, used, sizeof text, tr("  (click for next)", "  (انقر للتالية)"));
-    }
-    text_leading(footer, 16, footer.y + 21, text, PAL->text_muted);
-}
-
-static void draw_task_item(const struct desktop_input *input, int slot,
-                           const char *label, int active)
-{
-    const struct box b = task_box(slot, ui.rtl);
     fill(canvas, b, box_has(b, input->x, input->y) ? PAL->bg_panel : PAL->bg_surface);
     frame(canvas, b, PAL->border_control);
     if (active)
         fill(canvas, (struct box){b.x, b.y + b.h - TAB_INDICATOR_H, b.w, TAB_INDICATOR_H},
              PAL->accent);
     text_centered(b, b.y + UI_BASELINE, label, PAL->text_primary);
+}
+
+static const char *window_title(int id)
+{
+    switch (id) {
+    case WIN_MEMORY: return tr("Memory", "الذاكرة");
+    case WIN_TERMINAL: return tr("Terminal", "الطرفية");
+    case WIN_DOCUMENT: return tr("Document", "المستند");
+    case WIN_SETTINGS: return tr("Settings", "الإعدادات");
+    case WIN_FILES: return tr("Files", "الملفات");
+    default: return ui_title(ui_of(id), ui.rtl);
+    }
 }
 
 static void draw_taskbar(const struct desktop_input *input)
@@ -3455,21 +3433,10 @@ static void draw_taskbar(const struct desktop_input *input)
     const struct box start = task_box(TASK_START, ui.rtl);
     fill(canvas, start, PAL->accent);
     text_centered(start, start.y + UI_BASELINE, tr("NATIVE", "حديد"), PAL->accent_text);
-    draw_task_item(input, TASK_MEMORY, tr("Memory", "الذاكرة"),
-                   top_window() == WIN_MEMORY);
-    draw_task_item(input, TASK_TERMINAL, tr("Terminal", "الطرفية"),
-                   top_window() == WIN_TERMINAL);
-    /* This tab exists only while its window is open. */
-    if (window_open(WIN_DOCUMENT))
-        draw_task_item(input, TASK_DOCUMENT, tr("Document", "المستند"),
-                       top_window() == WIN_DOCUMENT);
-    if (window_open(WIN_FILES))
-        draw_task_item(input, TASK_FILES, tr("Files", "الملفات"), top_window() == WIN_FILES);
-    if (window_open(WIN_SETTINGS))
-        draw_task_item(input, TASK_SETTINGS, tr("Settings", "الإعدادات"),
-                       top_window() == WIN_SETTINGS);
-    draw_task_item(input, TASK_LANGUAGE, ui.rtl ? "AR" : "EN", 0);
-    draw_task_item(input, TASK_THEME,
+    for (int id = 0; id < WIN_COUNT; ++id)
+        if (has_tab(id)) draw_task_item(input, tab_box(id), window_title(id), top_window() == id);
+    draw_task_item(input, task_box(TASK_LANGUAGE, ui.rtl), ui.rtl ? "AR" : "EN", 0);
+    draw_task_item(input, task_box(TASK_THEME, ui.rtl),
                    ui.theme == THEME_DARK ? tr("Dark", "داكن") : tr("Light", "فاتح"), 0);
     char clock[RTC_TIME_CHARS] = "--:--:--";
     struct rtc_time now;
@@ -3677,14 +3644,15 @@ static void cursor_move(int cx, int cy)
 static int hover_id(int x, int y)
 {
     int id = 1;
+    if (ui_asking()) return ui_question_hover(question_box(), x, y, ui.rtl);
     if (tab_menu != WIN_NONE)
         for (int row = 0; row < TAB_MENU_ROWS; ++row)
             if (box_has(tab_menu_row_box(tab_menu_box(), row), x, y)) return -1 - row;
-    static const int fixed_slots[] = {
-        TASK_START, TASK_MEMORY, TASK_TERMINAL, TASK_LANGUAGE, TASK_THEME,
-    };
+    static const int fixed_slots[] = {TASK_START, TASK_LANGUAGE, TASK_THEME};
     for (usize i = 0; i < sizeof fixed_slots / sizeof fixed_slots[0]; ++i, ++id)
         if (box_has(task_box(fixed_slots[i], ui.rtl), x, y)) return id;
+    if (tab_at(x, y) != WIN_NONE) return id + tab_at(x, y);
+    id += WIN_COUNT;
     for (int row = 0; row < LAUNCHER_ROWS; ++row, ++id)
         if (launcher_open && box_has(launcher_row_box(row, ui.rtl), x, y)) return id;
     if (panel_open) {
@@ -3706,30 +3674,15 @@ static int hover_id(int x, int y)
                 return id + w * WINDOW_BUTTONS + button;
     }
     id += WIN_COUNT * WINDOW_BUTTONS;
-    if (window_open(WIN_DOCUMENT)) {
-        if (box_has(document_keys_box(document_rect(), ui.rtl), x, y)) return id;
-        if (box_has(task_box(TASK_DOCUMENT, ui.rtl), x, y)) return id + 1;
-    }
-    id += 2;
-    if (window_visible(WIN_SETTINGS))
-        for (int row = 0; row < SET_ROWS; ++row)
-            if (settings_row_has_button(row) &&
-                box_has(settings_button_box(windows[WIN_SETTINGS].r, row, ui.rtl), x, y))
-                return id + row;
-    id += SET_ROWS;
-    if (window_visible(WIN_FILES)) {
-        const struct box r = windows[WIN_FILES].r;
-        for (int k = 0; k < 3; ++k)
-            if (box_has(files_button_box(r, k, ui.rtl), x, y)) return id + k;
-        for (int row = 0; row < FILES_ROWS; ++row)
-            if (box_has(files_row_box(r, row), x, y)) return id + 3 + row;
-    }
-    id += 3 + FILES_ROWS;
-    if (window_open(WIN_FILES) && box_has(task_box(TASK_FILES, ui.rtl), x, y)) return id;
-    if (window_open(WIN_SETTINGS) && box_has(task_box(TASK_SETTINGS, ui.rtl), x, y)) return id + 1;
-    id += 2;
+    if (window_open(WIN_DOCUMENT) && box_has(document_keys_box(document_rect(), ui.rtl), x, y)) return id;
+    ++id;
     for (int action = 0; action < ICON_COUNT; ++action, ++id)
         if (box_has(icon_tile_box(action, ui.rtl), x, y)) return id;
+    /* An application numbers its own buttons, and only the one in front. */
+    if (is_ui(top_window())) {
+        const int inside = ui_hover(ui_of(top_window()), ui_area(top_window()), x, y, ui.rtl);
+        if (inside) return id + inside;
+    }
     return 0;
 }
 
@@ -3760,8 +3713,13 @@ static void draw_desktop(const struct desktop_input *input)
 {
     draw_background();
     const struct box stamp = layout_build_stamp(SCREEN_W, SCREEN_H, ui.rtl);
-    write_text_in(&face_mono, stamp.x, stamp.y + STAMP_BASELINE, ALIGN_LEFT, TEXT_LTR,
-                  "HADEED64 1024x768x32", PAL->text_muted);
+    char size[40];
+    usize used = append(size, 0, sizeof size, "HADEED64 ");
+    used = append_number(size, used, sizeof size, (u64)SCREEN_W);
+    used = append(size, used, sizeof size, "x");
+    used = append_number(size, used, sizeof size, (u64)SCREEN_H);
+    append(size, used, sizeof size, "x32");
+    write_text_in(&face_mono, stamp.x, stamp.y + STAMP_BASELINE, ALIGN_LEFT, TEXT_LTR, size, PAL->text_muted);
     draw_usb_trouble();
     for (int action = 0; action < ICON_COUNT; ++action)
         icon_draw(canvas, action, ui.rtl, PAL,
@@ -3770,11 +3728,9 @@ static void draw_desktop(const struct desktop_input *input)
 
 static void draw_window_id(int id, const struct desktop_input *input)
 {
-    if (id == WIN_MEMORY) draw_window(input);
-    else if (id == WIN_TERMINAL) draw_terminal(input);
+    if (id == WIN_TERMINAL) draw_terminal(input);
     else if (id == WIN_DOCUMENT) draw_document(input);
-    else if (id == WIN_SETTINGS) draw_settings(input);
-    else if (id == WIN_FILES) draw_files(input);
+    else draw_ui(id, input);
 }
 
 static void paint_layer(void *ctx, const struct wm_paint *paint)
@@ -3811,6 +3767,7 @@ static void draw_area(const struct desktop_input *input, struct box damage)
     if (panel_open) draw_panel(input);
     if (tab_menu != WIN_NONE) draw_tab_menu(input);
     if (notice_shown()) draw_notice();
+    if (ui_asking()) draw_question(input);
     theme_clip_open();
     const int old_x = cursor_x, old_y = cursor_y;
     cursor_x = input->x;
@@ -4263,6 +4220,7 @@ void kmain(void)
     boot_stage_mark(14);
     wm_init(&shell_wm, SCREEN_W, SCREEN_H, TASK_Y);
     boot_substage_mark(1);
+    start_ui();
     /* Windows start closed; show_window creates each in the WM on first open. */
     for (int id = 0; id < WIN_COUNT; ++id)
         windows[id].r = box_mirror_rtl(windows[id].r, SCREEN_W, ui.rtl);
@@ -4331,8 +4289,8 @@ void kmain(void)
     }
 
     /* QEMU-only: power-test, which expects the machine to stop by itself. */
-    if (fw_cfg_has_file("opt/hadeed/power-off-test")) request_power(1);
-    if (fw_cfg_has_file("opt/hadeed/restart-test")) request_power(0);
+    if (fw_cfg_has_file("opt/hadeed/power-off-test")) request_power(1, 1);
+    if (fw_cfg_has_file("opt/hadeed/restart-test")) request_power(0, 1);
 
     int irq_reported = 0;
     unsigned usb_seen = xhci_generation(), keyboards = xhci_keyboard_count(), mice = xhci_mouse_count();
@@ -4344,17 +4302,22 @@ void kmain(void)
             debug_text("PS2_INTERRUPTS=PASS\n");
             irq_reported = 1;
         }
+        if (ui_asking() && answer_question(&input)) {
+            dragging = 0;
+            changed = 1;
+        }
         const int launcher_before = launcher_open;
         const int focus = launcher_open ? WIN_NONE : top_window();
         const int editing = focus == WIN_DOCUMENT;
-        const int typing = focus == WIN_TERMINAL || editing;
+        const int typing = focus == WIN_TERMINAL || editing || takes_keys(focus);
         if (launcher_open && input.text_len) {
             for (unsigned i = 0; i < input.text_len && launcher_open; ++i) launcher_key(input.text[i]);
             changed = 1;
         }
         if (typing && input.text_len) {
             for (unsigned i = 0; i < input.text_len; ++i) {
-                if (editing) document_key(input.text[i]);
+                if (takes_keys(focus)) ui_char(ui_of(focus), input.text[i]);
+                else if (editing) document_key(input.text[i]);
                 else term_key(input.text[i]);
             }
             if (editing) {
@@ -4395,6 +4358,10 @@ void kmain(void)
             changed = 1;
         }
         if (focus == WIN_TERMINAL && term_control(input.key, ctrl)) {
+            input.key = DESKTOP_KEY_NONE;
+            changed = 1;
+        }
+        if (takes_keys(focus) && tab_menu == WIN_NONE && !panel_open && ui_press(focus, input.key)) {
             input.key = DESKTOP_KEY_NONE;
             changed = 1;
         }

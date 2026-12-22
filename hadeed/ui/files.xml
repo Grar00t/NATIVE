@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<window title="Files" title-ar="الملفات" width="558" height="441">
+  <column pad="6" gap="6">
+    <row gap="6">
+      <button id="c" text="C:" width="48"/>
+      <button id="d" text="D:" width="48"/>
+      <button id="up" text="Up" text-ar="أعلى" width="60"/>
+      <label id="path" grow="1"/>
+    </row>
+    <canvas id="list" grow="1"/>
+    <row gap="6">
+      <label id="count" ink="muted" grow="1"/>
+      <button id="back" text="Previous" text-ar="السابق" width="100"/>
+      <button id="more" text="Next" text-ar="التالي" width="100"/>
+    </row>
+  </column>
+</window>

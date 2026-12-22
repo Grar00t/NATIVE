@@ -387,17 +387,19 @@ static void layout_test(void)
     CHECK(TASK_Y == 730 && TASK_H == 38);
     CHECK(same_box(layout_taskbar(SCREEN_W, SCREEN_H), (struct box){0, 730, 1024, 38}));
     static const struct box boot_slots[TASK_SLOT_COUNT] = {
-        {4, 734, 104, 30}, {112, 734, 144, 30}, {260, 734, 144, 30}, {408, 734, 144, 30},
-        {784, 734, 44, 30}, {832, 734, 88, 30}, {924, 734, 96, 30},
-        {556, 734, 108, 30}, {668, 734, 108, 30},
+        {4, 734, 104, 30}, {784, 734, 44, 30}, {832, 734, 88, 30}, {924, 734, 96, 30},
     };
+    CHECK(same_box(layout_tab(0, 2, SCREEN_W, SCREEN_H, 0), (struct box){112, 734, 144, 30}));
+    CHECK(same_box(layout_tab(2, 3, SCREEN_W, SCREEN_H, 0), (struct box){408, 734, 144, 30}));
+    CHECK(same_box(layout_tab(2, 3, SCREEN_W, SCREEN_H, 1), (struct box){472, 734, 144, 30}));
+    CHECK(same_box(layout_tab(3, 3, SCREEN_W, SCREEN_H, 0), (struct box){0, 0, 0, 0}));
     for (int slot = 0; slot < TASK_SLOT_COUNT; ++slot) {
         CHECK(same_box(task_box(slot, 0), boot_slots[slot]));
         CHECK(same_box(task_box(slot, 1), box_mirror_rtl(boot_slots[slot], SCREEN_W, 1)));
     }
-    CHECK(same_box(layout_launcher_menu(SCREEN_W, SCREEN_H, 0), (struct box){0, 426, 220, 304}));
-    CHECK(same_box(launcher_row_box(0, 0), (struct box){8, 434, 204, 32}));
-    CHECK(same_box(launcher_row_box(4, 1), (struct box){1024 - 8 - 204, 562, 204, 32}));
+    CHECK(same_box(layout_launcher_menu(SCREEN_W, SCREEN_H, 0), (struct box){0, 330, 220, 400}));
+    CHECK(same_box(launcher_row_box(0, 0), (struct box){8, 338, 204, 32}));
+    CHECK(same_box(launcher_row_box(4, 1), (struct box){1024 - 8 - 204, 466, 204, 32}));
     CHECK(same_box(layout_build_stamp(SCREEN_W, SCREEN_H, 0), (struct box){812, 702, 200, 16}));
     CHECK(same_box(layout_task_box(TASK_SLOT_COUNT, SCREEN_W, SCREEN_H, 0), (struct box){0, 0, 0, 0}));
 
@@ -415,6 +417,16 @@ static void layout_test(void)
                 for (int c = a + 1; c < TASK_SLOT_COUNT; ++c)
                     CHECK(!overlap(b, layout_task_box(c, fw, fh, rtl)));
             }
+            /* However many the tabs, they stay apart from each other and from
+             * the start button and the tray. */
+            for (int count = 1; count <= 8; ++count)
+                for (int a = 0; a < count; ++a) {
+                    const struct box b = layout_tab(a, count, fw, fh, rtl);
+                    CHECK(inside_box(b, bar) && b.w >= 76 && b.w <= TASK_TAB_W);
+                    for (int c = 0; c < TASK_SLOT_COUNT; ++c)
+                        CHECK(!overlap(b, layout_task_box(c, fw, fh, rtl)));
+                    if (a) CHECK(!overlap(b, layout_tab(a - 1, count, fw, fh, rtl)));
+                }
             /* The tray keeps its distance from the trailing edge. */
             const struct box clock = layout_task_box(TASK_CLOCK, fw, fh, rtl);
             CHECK(rtl ? clock.x == 4 : clock.x + clock.w == fw - 4);
@@ -454,7 +466,7 @@ static void layout_test(void)
     /* At boot no icon lies under a window's first position, in either
      * direction. */
     static const struct box windows_ltr[] = {
-        {WINDOW_X, WINDOW_Y, WINDOW_W, WINDOW_H}, {TERM_X, TERM_Y, TERM_W, TERM_H},
+        {WINDOW_X, WINDOW_Y, 400, 302} /* ui/memory.xml */, {TERM_X, TERM_Y, TERM_W, TERM_H},
         {DOC_X, DOC_Y, DOC_W, DOC_H},
     };
     for (int rtl = 0; rtl < 2; ++rtl)

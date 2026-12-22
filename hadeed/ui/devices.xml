@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<window title="Devices" title-ar="الأجهزة" width="640" height="440">
+  <column pad="8" gap="6">
+    <label text="Read from the drivers now" text-ar="تُقرأ الآن من المشغّلات" ink="muted"/>
+    <canvas id="list" grow="1"/>
+    <row gap="6">
+      <button id="back" text="Previous" text-ar="السابق" width="110"/>
+      <button id="more" text="Next" text-ar="التالي" width="110"/>
+      <space grow="1"/>
+      <button id="save" text="Save report" text-ar="حفظ تقرير" width="150" style="accent"/>
+    </row>
+    <label id="status" ink="muted"/>
+  </column>
+</window>

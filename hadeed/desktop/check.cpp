@@ -10,6 +10,7 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <poll.h>
 #include <stdexcept>
@@ -224,12 +225,12 @@ class Desktop {
     struct Box {int x,y,w,h;};
     Box placed(Box ltr) const {return rtl?Box{1024-(ltr.x+ltr.w),ltr.y,ltr.w,ltr.h}:ltr;}
     static constexpr Box start_button{4,734,104,30},memory_tab{112,734,144,30},terminal_tab{260,734,144,30},document_tab{408,734,144,30},
-        language_toggle{784,734,44,30},theme_toggle{832,734,88,30},clock_box{924,734,96,30},launcher{0,426,220,304},clock_panel{713,368,307,358};
+        language_toggle{784,734,44,30},theme_toggle{832,734,88,30},clock_box{924,734,96,30},launcher{0,330,220,400},clock_panel{713,368,307,358};
     static constexpr Box document{232,120,560,424},settings{222,72,580,420},
-        settings_theme{682,120,104,28},files_tab{556,734,108,30},
-        files_first_row{141,108,558,26},files_up{256,74,48,28};
+        settings_theme{681,116,104,36},files_tab{408,734,144,30},
+        files_first_row{147,112,546,26},files_up{255,74,60,32};
     static Box icon(int action) {return {16+action%3*60,16+action/3*60,48,48};}
-    static Box launcher_row(int row) {return {8,434+row*32,204,32};}
+    static Box launcher_row(int row) {return {8,338+row*32,204,32};}
     static Box window_button(Box window,int button,bool right_to_left) {
         return {window.x+(right_to_left?3+button*25:window.w-25-button*25),window.y+3,22,22};
     }
@@ -299,8 +300,8 @@ class Desktop {
     void golden(const Frame &f,const std::string &name) {
         struct G {const char *name,*expected;};
         static const G recorded[]={
-            {"ar-light-desktop","e389b29e6bae287c"},{"ar-light-memory","ac4baeb841723f09"},
-            {"en-light-memory","14640caf4ba22589"},{"en-dark-launcher","e50b379404c186cf"},{"ar-light-document","d970eb1fdb11e488"}};
+            {"ar-light-desktop","e389b29e6bae287c"},{"ar-light-memory","4ff6835a5c6af044"},
+            {"en-light-memory","951cacfcddcb364a"},{"en-dark-launcher","0ff27cbcc68e1a72"},{"ar-light-document","85290e060539a4eb"}};
         Bytes bytes=f.data;const Box clock=placed(clock_box);
         for(int y=clock.y;y<clock.y+clock.h;++y)
             std::fill_n(bytes.begin()+3*(y*1024+clock.x),3*clock.w,0);
@@ -386,7 +387,11 @@ public:
         tap({744,517,44,23},"DESKTOP_DOCUMENT_KEYS ar");park();
         change([this]{key("esc");},"DESKTOP_DOCUMENT_CLOSE");
         if(slave_image.empty()) return;
-        type("open note.txt","DESKTOP_DOCUMENT_TEXT ");
+        /* What was typed above is in no file. */
+        type("open note.txt","DESKTOP_UI ASK Open another document?\n");
+        pause(700ms);
+        change([this]{key("tab");key("ret");},"DESKTOP_DOCUMENT_TEXT ");
+        pass("OPEN_ASKS_BEFORE_LOSING_CHANGES");
         golden(settle("golden",[&](const Frame &f){return window_at(f,document,true)&&!solid(f,right(row0,12),paper)&&!solid(f,left(row1,12),paper);}),"ar-light-document");
         change([this]{key("esc");},"DESKTOP_DOCUMENT_CLOSE");
         pass("DOCUMENT_OPENS_TEXT_FROM_FAT32");
@@ -427,9 +432,19 @@ public:
         tap_ltr(settings_theme,to_dark());tap_ltr(settings_theme,to_dark());
         tap(close_of(settings,rtl),"DESKTOP_SETTINGS_CLOSE");
         open_launcher();tap_ltr(launcher_row(5),"DESKTOP_FILES_OPEN");
+        /* The first click only selects. */
+        const Box first=placed(files_first_row);
+        move(first.x+first.w/2,first.y+first.h/2);silent([this]{click();},"DESKTOP_FILES_LIST");
         tap_ltr(files_first_row,"DESKTOP_FILES_LIST D:\\SUB\\ entries=");
         tap_ltr(files_up,"DESKTOP_FILES_LIST D:\\ entries=6");
         tap_ltr(files_tab,"DESKTOP_FILES_CLOSE");
+        /* The C++ applications; each is alone, so its tab is the third. */
+        int row=7;
+        for(const std::string name:{"Calculator","Sheet","Devices"}) {
+            open_launcher();tap_ltr(launcher_row(row++),"DESKTOP_UI_OPEN "+name+"\n");
+            park();settle("app-"+name+(rtl?"-ar":"-en"),[&](const Frame &g){return indicator(g,document_tab);});
+            tap_ltr(document_tab,"DESKTOP_UI_CLOSE "+name+"\n");
+        }
         open_launcher();tap_ltr(start_button,"DESKTOP_LAUNCHER_CLOSE");
         tap_ltr(memory_tab,"DESKTOP_WINDOW_OPEN");tap_ltr(memory_tab,"DESKTOP_WINDOW_CLOSE");
         tap_ltr(terminal_tab,"DESKTOP_TERMINAL_OPEN");tap_ltr(terminal_tab,"DESKTOP_TERMINAL_CLOSE");
@@ -560,13 +575,24 @@ public:
         change([this]{key("esc");},"DESKTOP_WINDOW_CLOSE");
         tap_ltr(theme_toggle,"DESKTOP_THEME dark");
         tap_ltr(start_button,"DESKTOP_LAUNCHER_OPEN");park();
-        golden(settle("golden",[&](const Frame &f){return solid(f,{2,428,4,4},now().surface);}),"en-dark-launcher");
+        golden(settle("golden",[&](const Frame &f){return solid(f,{2,332,4,4},now().surface);}),"en-dark-launcher");
         tap_ltr(start_button,"DESKTOP_LAUNCHER_CLOSE");
         tap_ltr(terminal_tab,"DESKTOP_TERMINAL_OPEN");
         type("win32 test.exe","DESKTOP_WIN32_EXIT 42");
         pass("DESKTOP_WIN32_CLI");
         type("win32 gui.exe","DESKTOP_WIN32_EXIT 0");
         pass("DESKTOP_WIN32_GUI_EXIT");
+        /* From Files, by keyboard: the fifth entry is TEST.EXE. */
+        type("files","DESKTOP_FILES_OPEN");
+        for(int i=0;i<5;++i)key("down");
+        change([this]{key("ret");},"DESKTOP_UI ASK Run this program?\n");
+        change([this]{key("esc");},"DESKTOP_UI ANSWER no\n");
+        change([this]{key("ret");},"DESKTOP_UI ASK Run this program?\n");
+        pause(700ms);
+        change([this]{key("tab");key("ret");},"DESKTOP_WIN32_EXIT 42");
+        type("files","DESKTOP_TERMINAL_RUN files");
+        change([this]{key("esc");},"DESKTOP_FILES_CLOSE");
+        pass("FILES_ASKS_BEFORE_RUNNING");
         /* ls, peinfo and about read the FAT32 slave and the live kernel. */
         type("ls","DESKTOP_LS entries=");
         pass("TERMINAL_LS");
@@ -661,19 +687,65 @@ public:
         pass("TASKBAR_TAB_MENU");
         change([&]{key("meta_l");},"DESKTOP_LAUNCHER_OPEN");
         for(auto k:{"d","o","c"})key(k);
-        park();settle("launcher-search",[&](const Frame &f){return solid(f,{placed(launcher).x,393,220,1},now().accent);});
+        park();settle("launcher-search",[&](const Frame &f){return solid(f,{placed(launcher).x,297,220,1},now().accent);});
         change([&]{key("ret");},"DESKTOP_DOCUMENT_OPEN");
         pass("LAUNCHER_SEARCH");
         change([&]{ctrl("n");},"DESKTOP_DOCUMENT_NEW");
         change([&]{key("h");key("g");key("a");},"DESKTOP_DOCUMENT_BYTES 6\n");
         change([&]{key("home");key("delete");},"DESKTOP_DOCUMENT_BYTES 4\n");
-        change([&]{ctrl("n");},"DESKTOP_NOTICE Not saved yet.");
+        change([&]{ctrl("n");},"DESKTOP_UI ASK Start an empty document?\n");
+        change([&]{key("ret");},"DESKTOP_UI ANSWER no\n");
         change([&]{ctrl("s");},"DESKTOP_DOCUMENT_SAVED D:\\DOC1.TXT");
         change([&]{key("end");key("backspace");},"DESKTOP_DOCUMENT_BYTES 2\n");
+        /* Changes that no file has are named before the machine restarts,
+         * even for a typed command. */
+        change([&]{key_down("ctrl");key_down("alt");key("t");key_up("alt");key_up("ctrl");},"DESKTOP_CTRL_ALT_T");
+        type("reboot","DESKTOP_UI ASK Restart the machine?\n");park();
+        settle("question-unsaved",[&](const Frame &f){return solid(f,{232,198,560,3},now().accent);});
+        change([&]{key("esc");},"DESKTOP_UI ANSWER no\n");
+        type("open note.txt","DESKTOP_UI ASK Open another document?\n");
+        change([&]{key("esc");},"DESKTOP_UI ANSWER no\n");
+        tap_ltr(document_tab,"");
         change([&]{ctrl("s");},"DESKTOP_DOCUMENT_SAVED D:\\DOC1.TXT");
         change([&]{ctrl("n");},"DESKTOP_DOCUMENT_NEW");
         change([&]{key("esc");},"DESKTOP_DOCUMENT_CLOSE");
         pass("DOCUMENT_EDITING_KEYS");
+        /* The applications by keyboard, on the FAT32 disk; English, dark. */
+        auto keys=[&](const std::string &s){
+            static const std::map<char,std::string> shifted={{'+',"equal"},{'*',"8"},{'(',"9"},{')',"0"},{':',"semicolon"}};
+            static const std::map<char,std::string> plain={{'=',"equal"},{'.',"dot"},{'/',"slash"},{'-',"minus"}};
+            for(char c:s) {
+                const bool up=shifted.count(c)||(c>='A'&&c<='Z');
+                if(up)key_down("shift");
+                key(shifted.count(c)?shifted.at(c):plain.count(c)?plain.at(c):std::string(1,char(c|0x20)));
+                if(up)key_up("shift");
+            }
+        };
+        auto enter=[&](const std::string &s,const std::string &m){keys(s);change([&]{key("ret");},m);};
+        type("calc","DESKTOP_UI_OPEN Calculator\n");
+        enter("12*(3+4.5)","DESKTOP_UI 90\n");
+        enter("/4","DESKTOP_UI 22.5\n");
+        enter("*0+7/0","DESKTOP_UI 22.5*0+7/0\n");
+        move(391,278);click();move(401,338);click();
+        tap({611,503,20,20},"DESKTOP_UI 7\n");park();
+        settle("calculator",[&](const Frame &f){return window_at(f,{360,130,302,409},true);});
+        change([&]{key("esc");},"DESKTOP_UI_CLOSE Calculator\n");
+        pass("CALCULATOR");
+        type("sheet","DESKTOP_UI_OPEN Sheet\n");
+        enter("2","DESKTOP_UI A1 2\n");
+        enter("40","DESKTOP_UI A2 40\n");
+        enter("=SUM(A1:A2)*1.5","DESKTOP_UI A3 63\n");
+        change([&]{ctrl("s");},"DESKTOP_UI SHEET saved\n");park();
+        settle("sheet",[&](const Frame &f){return window_at(f,{120,90,762,499},true);});
+        change([&]{key("esc");},"DESKTOP_UI_CLOSE Sheet\n");
+        type("cat sheet.csv | sort","DESKTOP_PIPE 2\n40\n=SUM(A1:A2)*1.5\n");
+        pass("SHEET_SAVES_CSV_ON_FAT32");
+        type("devices","DESKTOP_UI_OPEN Devices\n");
+        change([&]{ctrl("s");},"DESKTOP_UI DEVICES saved\n");park();
+        settle("devices",[&](const Frame &f){return window_at(f,{200,110,642,469},true);});
+        change([&]{key("esc");},"DESKTOP_UI_CLOSE Devices\n");
+        type("cat devices.txt | grep -i volume","DESKTOP_PIPE Volume D:");
+        pass("DEVICES_FROM_THE_DRIVERS");
         change([&]{key_down("alt");key("f4");key_up("alt");},"DESKTOP_TERMINAL_CLOSE");
         change([&]{key("meta_l");},"DESKTOP_LAUNCHER_OPEN");
         change([&]{key("esc");},"DESKTOP_LAUNCHER_CLOSE");
@@ -695,11 +767,19 @@ public:
         need(golden_failures.empty(),"golden frames differ:"+report);
         pass("GOLDEN_FRAMES");
         healthy();
-        /* Power off from the launcher: the emulator has to end by itself. */
-        tap_ltr(start_button,"DESKTOP_LAUNCHER_OPEN");
-        const Box off=placed(launcher_row(8));
-        move(off.x+off.w/2,off.y+off.h/2);
-        events("{\"type\":\"btn\",\"data\":{\"down\":true,\"button\":\"left\"}}");
+        /* Power off from the launcher asks; Enter, a double click and a click
+         * beside the question do nothing. On "yes" the emulator has to end by
+         * itself. */
+        const Box off=launcher_row(11);
+        auto ask_off=[&]{tap_ltr(start_button,"DESKTOP_LAUNCHER_OPEN");tap_ltr(off,"DESKTOP_UI ASK Power off the machine?\n");};
+        ask_off();park();
+        settle("question",[&](const Frame &f){return solid(f,{232,198,560,3},now().accent);});
+        silent([this]{click();},"ANSWER");
+        silent([&]{gui("d");key("m");},"DESKTOP_WINDOW");
+        change([&]{key("ret");},"DESKTOP_UI ANSWER no\n");
+        ask_off();pause(700ms);key("tab");
+        pass("POWER_ASKS_FIRST");
+        events("{\"type\":\"key\",\"data\":{\"down\":true,\"key\":{\"type\":\"qcode\",\"data\":\"ret\"}}}");
         int status=0;pid_t got=0;const auto end=Clock::now()+8s;
         while((got=waitpid(child,&status,WNOHANG))==0&&Clock::now()<end)std::this_thread::sleep_for(20ms);
         need(got==child&&WIFEXITED(status)&&WEXITSTATUS(status)==0,"power off did not end the emulator");

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<window title="Sheet" title-ar="الجداول" width="760" height="470">
+  <column pad="8" gap="6">
+    <row gap="6">
+      <button id="new" text="New" text-ar="جديد" width="80"/>
+      <button id="open" text="Open" text-ar="فتح" width="80"/>
+      <button id="save" text="Save" text-ar="حفظ" width="80" style="accent"/>
+      <label text="File" text-ar="الملف" ink="muted" width="50" align="center"/>
+      <edit id="name" grow="1"/>
+    </row>
+    <row gap="6" dir="ltr">
+      <label id="place" text="A1" width="50" align="center"/>
+      <edit id="content" grow="1"/>
+    </row>
+    <canvas id="cells" grow="1"/>
+    <label id="status" ink="muted"/>
+  </column>
+</window>

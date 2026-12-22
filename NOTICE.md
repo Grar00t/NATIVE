@@ -6,7 +6,7 @@
 | Language implementation | [MIT](lang/LICENSE) |
 | Morphology sources imported into the assembly tools | [MIT](asm/src/morph_tokenizer/upstream/LICENSE) |
 | BIOS kernel | [MIT](hadeed/LICENSE) |
-| Hadeed desktop | [MIT](hadeed/desktop/LICENSE) |
+| Hadeed desktop and its C++ interface (`hadeed/ui`) | [MIT](hadeed/desktop/LICENSE) |
 | Boot display bitmap font | [Public domain notice](hadeed/kernel/fonts/font8x8_basic.h) |
 | Desktop drawing library (Olive.c) | [MIT, at the head of the file](hadeed/desktop/third_party/olive.c) |
 | Bidirectional text algorithm (SheenBidi) | [Apache-2.0](hadeed/desktop/third_party/sheenbidi/LICENSE) |

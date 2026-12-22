@@ -22,5 +22,8 @@ SECTIONS
     .m4pt (NOLOAD) : { KEEP(*(.m4pt*)) } :data
     __kernel_reserved_end = .;
     ASSERT(__kernel_reserved_end <= 0x00400000, "desktop kernel exceeds reserved identity mapping")
+    /* Nothing would run a C++ constructor: everything is constant initialized. */
+    .init_array : { KEEP(*(.init_array*)) KEEP(*(.ctors*)) }
+    ASSERT(SIZEOF(.init_array) == 0, "a C++ object needs a constructor at start")
     /DISCARD/ : { *(.comment*) *(.note*) *(.eh_frame*) }
 }

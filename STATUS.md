@@ -1,8 +1,8 @@
 # Status
 
-State of the Hadeed desktop shell on 2026-12-20. Each line names the check that backs it.
-All checks run on the build host and in QEMU with `-nic none`; nothing here has been tried
-on physical hardware.
+State of the Hadeed desktop shell on 2026-12-22. Each line of the table names the check that
+backs it; those checks run on the build host and in QEMU. What was seen on a physical machine
+is listed apart, under it.
 
 | Claim | Check |
 | --- | --- |
@@ -21,7 +21,17 @@ on physical hardware.
 | A terminal command runs | `TERMINAL_COMMAND_RUNS` |
 | The document window opens and types Arabic right-to-left and Latin left-to-right | `DOCUMENT_WINDOW`, `DOCUMENT_TYPES_ARABIC_RTL`, `DOCUMENT_TYPES_LATIN_LTR` |
 | Document caret placement by click and arrow keys works | `DOCUMENT_CARET_CLICK_AND_ARROWS` |
-| The document window opens text from the read-only FAT32 disk and decodes a QOI picture | `DOCUMENT_OPENS_TEXT_FROM_FAT32`, `DOCUMENT_DECODES_QOI_PICTURE` |
+| The document window opens text from the FAT32 disk and decodes a QOI picture | `DOCUMENT_OPENS_TEXT_FROM_FAT32`, `DOCUMENT_DECODES_QOI_PICTURE` |
+| Documents are edited, saved to the FAT32 disk and saved again | `DOCUMENT_EDITING_KEYS` |
+| Files written to a FAT32 volume are there after a restart, and `fsck.fat` finds no fault, on IDE, AHCI and NVMe | `fat32-persist-boot`, `fat32-write-test` |
+| The terminal passes text through pipes, writes files, completes and recalls lines | `TERMINAL_PIPES_AND_REDIRECTION`, `TERMINAL_LINE_EDITING` |
+| Calculator, Sheet, Devices, Files, Settings and Memory are windows of Hadeed, in C++20 with XML layouts, over a hardware abstraction layer (`hadeed/ui`) | `ui-test`, `CALCULATOR`, `SHEET_SAVES_CSV_ON_FAT32`, `DEVICES_FROM_THE_DRIVERS` |
+| Restart and Power off ask first. The question starts on Cancel, takes no "yes" in the first 0.6 s, and holds every other key and click | `ui-test`, `POWER_ASKS_FIRST` |
+| Text or cells that were not saved are not dropped without asking: by restart, power off, a new or another document or sheet | `OPEN_ASKS_BEFORE_LOSING_CHANGES`, `DOCUMENT_EDITING_KEYS`, `ui-test` |
+| In Files one click selects and a second opens; a program asks before it runs from there | `HIT_TESTS_RTL`, `HIT_TESTS_LTR`, `FILES_ASKS_BEFORE_RUNNING` |
+| Damaged XML and CSV are refused without reading outside their buffers | `ui-test`, with the address and undefined behaviour sanitizers |
+| The network stack leases an address, resolves a name and fetches a page | `net-stack-boot` |
+| The RTL8168 driver follows a model of the chip; QEMU does not have one | `rtl8168-test` |
 | A missing document file is handled without hanging the desktop | `DOCUMENT_MISSING_FILE` |
 | The bundled Win32 command-line test program runs | `DESKTOP_WIN32_CLI` |
 | The bundled Win32 GUI test program starts and exits | `DESKTOP_WIN32_GUI_EXIT` |
@@ -32,7 +42,27 @@ on physical hardware.
 Run them with `make -C hadeed -f desktop/Makefile check`. A passing run ends with
 `HADEED_DESKTOP_CHECK=PASS`.
 
-Not covered: physical hardware; theme, language, and document edits are not saved across
-a reboot; the FAT32 disk is read-only; Win32 support is limited to the bundled test
-programs and is not general Windows application compatibility; terminal frames are
-checked by pixel assertions only, because the caret blinks.
+## Physical hardware
+
+Seen in photographs of one machine on 2026-12-22: Gigabyte H510M H, Core i5-10400F, RTX 3060,
+started by UEFI from `BOOTX64.EFI`, commit `08d8309`.
+
+- The kernel starts and the desktop runs. The language, the theme and the Terminal and
+  Settings windows work with the machine's keyboard and mouse.
+- The clock is read from the CMOS and shown as UTC+03:00.
+- The FAT32 volume D: is mounted.
+- The RTL8168 network driver starts and reads the link; no cable was plugged in.
+- The HD Audio controller is found.
+
+Not verified on it: network traffic, audible sound, files kept over a restart, Win32 programs,
+and everything added after that commit, the C++ applications included.
+
+## Not covered
+
+There is no driver for Wi-Fi, Bluetooth, the GPU or USB storage, no browser and no playback of
+audio or video files. The theme, the language and the time zone are not kept over a restart.
+Pipes pass text, not PowerShell objects. Sheet cells take Latin typing only; Arabic is shown
+when a file holds it. The Terminal and Document windows, the Start menu and the clock panel are
+written in C and do not use the C++ toolkit. There are no user accounts, passwords or screen
+lock. `rm`, `write` and `>` in the terminal act without asking. Win32 support is
+limited to the bundled test programs. Terminal frames are checked by pixel assertions only, because the caret blinks.
