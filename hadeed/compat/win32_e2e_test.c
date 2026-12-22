@@ -389,6 +389,9 @@ static const win32_platform_hooks_t g_e2e_hooks = {
     NULL,
     NULL,
     NULL,
+    NULL,
+    NULL,  /* path_info, dir_entry, dir_create: no directories */
+    NULL,
     NULL
 };
 

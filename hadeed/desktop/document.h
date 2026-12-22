@@ -8,7 +8,7 @@
 
 #include <stddef.h>
 
-#define DOCUMENT_BYTES 4096
+#define DOCUMENT_BYTES 24576
 /* Code points on one line; text_layout accepts at most TEXT_MAX. */
 #define DOCUMENT_LINE_CODES 120
 #define DOCUMENT_LINE_BYTES (DOCUMENT_LINE_CODES * 4)

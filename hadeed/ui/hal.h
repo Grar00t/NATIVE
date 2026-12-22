@@ -50,6 +50,9 @@ struct hal_folder {
 };
 struct hal_entry { const char *name; unsigned size; int folder; };
 
+/* One entry of a ZIP archive, copied out; the name is the file's own bytes. */
+struct hal_zip_entry { char name[HAL_TEXT_CHARS]; unsigned size; int folder; };
+
 struct hal {
     /* Display. Text is UTF-8; x is the left edge, centre or right edge. */
     void (*fill)(struct hal_box b, enum hal_ink ink);
@@ -69,6 +72,14 @@ struct hal {
     void (*browse)(enum hal_browse what, unsigned index);
     unsigned (*milliseconds)(void);
     void (*log)(const char *line);
+    /* A w by h picture of 0xAABBGGRR pixels, scaled to fill b. */
+    void (*picture)(struct hal_box b, const unsigned *pixels, int w, int h);
+    /* The decoders; desktop/codecs.h says what each returns. */
+    int (*decode_image)(const void *bytes, size_t size, unsigned *pixels, size_t max_pixels,
+                        int *width, int *height);
+    long (*html_text)(const void *bytes, size_t size, char *out, size_t capacity);
+    int (*zip_entry)(const void *zip, size_t size, unsigned index, struct hal_zip_entry *entry);
+    long (*zip_read)(const void *zip, size_t size, unsigned index, void *out, size_t capacity);
 };
 
 #ifdef __cplusplus

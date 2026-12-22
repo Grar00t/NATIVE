@@ -3,13 +3,15 @@
 #define E820_INFO_ADDR 0x5000UL
 #define E820_ENTRIES_ADDR 0x5010UL
 #define E820_USABLE 1U
-#define LOW_RESERVED_END 0x00400000UL
+/* The end the linker script and boot/uefi/loader.c reserve for the kernel. */
+#define LOW_RESERVED_END 0x00800000UL
 #define PML4_ADDR 0x00009000UL
 #define PTE_PRESENT 0x001UL
 #define PTE_WRITE 0x002UL
 #define PTE_PWT 0x008UL
 #define PTE_PCD 0x010UL
 #define PTE_PS 0x080UL
+#define PTE_PAT 0x080UL
 #define MEM_PTE_USER 0x004UL
 #define MEM_PTE_GLOBAL 0x100UL
 #define MEM_PTE_NX (1ULL << 63)
@@ -306,7 +308,7 @@ static int map_pages_flags(u64 physical_page, u64 virtual_address, usize count, 
         u64 entry = table[first + i];
         u64 expected = physical_page + i * HADEED_PAGE_SIZE;
         if ((entry & PTE_PRESENT) && ((entry & PTE_ADDR_MASK) != expected ||
-            (entry & (PTE_PRESENT | PTE_WRITE | PTE_PWT | PTE_PCD)) != flags))
+            (entry & (PTE_PRESENT | PTE_WRITE | PTE_PWT | PTE_PCD | PTE_PAT)) != flags))
             return -1;
     }
     for (i = 0; i < count; ++i) {
@@ -334,6 +336,14 @@ int map_mmio_pages_4k(u64 physical_page, u64 virtual_address, usize count)
                            PTE_PRESENT | PTE_WRITE | PTE_PWT | PTE_PCD);
 }
 
+static int g_pat_wc_ready = 0;
+
+int map_wc_pages_4k(u64 physical_page, u64 virtual_address, usize count)
+{
+    const u64 flags = PTE_PRESENT | PTE_WRITE | (g_pat_wc_ready ? PTE_PAT : 0UL);
+    return map_pages_flags(physical_page, virtual_address, count, flags);
+}
+
 int map_page_4k(u64 physical_page, u64 virtual_address)
 {
     return map_pages_4k(physical_page, virtual_address, 1);
@@ -352,6 +362,20 @@ static void memory_write_msr(u32 msr, u64 value)
 {
     __asm__ volatile ("wrmsr" : : "c" (msr), "a" ((u32)value),
                       "d" ((u32)(value >> 32)));
+}
+
+void memory_enable_wc_pat(void)
+{
+    u32 eax, ebx, ecx, edx;
+    u64 pat;
+    __asm__ volatile ("cpuid" : "=a" (eax), "=b" (ebx), "=c" (ecx), "=d" (edx)
+                      : "a" (1U));
+    (void)eax; (void)ebx; (void)ecx;
+    if ((edx & (1U << 16)) == 0U) return;
+    pat = memory_read_msr(0x277U);
+    pat = (pat & ~(0xFFULL << 32)) | (0x01ULL << 32);
+    memory_write_msr(0x277U, pat);
+    g_pat_wc_ready = 1;
 }
 
 static int memory_enable_nx(void)

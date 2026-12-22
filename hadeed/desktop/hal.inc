@@ -277,9 +277,23 @@ static void hal_log(const char *line)
     debug_text("DESKTOP_UI "); debug_line(line);
 }
 
+/* Scaled by nearest pixel; put() keeps it inside the clip. */
+static void hal_picture(struct hal_box b, const unsigned *pixels, int w, int h)
+{
+    if (w <= 0 || h <= 0 || b.w <= 0 || b.h <= 0) return;
+    for (int y = 0; y < b.h; ++y) {
+        const unsigned *const row = pixels + (size_t)(y * h / b.h) * (size_t)w;
+        for (int x = 0; x < b.w; ++x) {
+            const u32 pixel = row[x * w / b.w];
+            put(canvas, b.x + x, b.y + y, pixel, pixel >> (3U * THEME_CHANNEL_BITS));
+        }
+    }
+}
+
 static const struct hal machine_hal = {
     hal_fill, hal_clip, hal_text_width, hal_text, hal_read_file, hal_write_file, hal_device,
-    hal_row, hal_press, hal_folder, hal_entry, hal_browse, clock_ms, hal_log,
+    hal_row, hal_press, hal_folder, hal_entry, hal_browse, clock_ms, hal_log, hal_picture,
+    hadeed_image_decode, hadeed_html_text, hadeed_zip_entry, hadeed_zip_read,
 };
 
 /* ---- the windows of the applications */

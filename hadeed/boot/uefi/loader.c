@@ -41,7 +41,7 @@
 #define PDPT_ADDRESS 0xA000ULL
 #define PD_ADDRESS 0xB000ULL
 #define KERNEL_ADDRESS 0x100000ULL
-#define KERNEL_RESERVED_END 0x400000ULL
+#define KERNEL_RESERVED_END 0x800000ULL
 /* The size the desktop starts at: 1024x768 unless the boot menu picks
  * another. The desktop (desktop/main.c MIN/MAX_SCREEN_*) accepts these
  * bounds and no others; keep the two in step. */

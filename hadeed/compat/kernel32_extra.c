@@ -1,5 +1,5 @@
 /* Copyright (c) 2026 Sulaiman Alshammari. MIT; see ../LICENSE. */
-#include "win32_internal.h"
+#include "user32_internal.h"
 #include "kernel32_extra.h"
 
 #define K32X_PROCESS_ID 4242U
@@ -2675,6 +2675,41 @@ static uint64_t k32x_VirtualQuery(const uint64_t *args)
     return sizeof(*mbi);
 }
 
+uint32_t win32_path_info(const char *path, win32_path_info_t *out)
+{
+    const win32_runtime_t *rt = win32_runtime_active();
+    if (path == NULL || path[0] == '\0') return WIN32_ERROR_PATH_NOT_FOUND;
+    if (rt == NULL || rt->hooks == NULL || rt->hooks->path_info == NULL) return WIN32_ERROR_NOT_SUPPORTED;
+    memset(out, 0, sizeof(*out));
+    return rt->hooks->path_info(rt->hooks->ctx, path, out);
+}
+
+uint32_t win32_make_directory(const char *path)
+{
+    const win32_runtime_t *rt = win32_runtime_active();
+    if (rt == NULL || rt->hooks == NULL || rt->hooks->dir_create == NULL) return WIN32_ERROR_NOT_SUPPORTED;
+    return rt->hooks->dir_create(rt->hooks->ctx, path);
+}
+
+static uint64_t k32x_GetFileAttributesW(const uint64_t *args)
+{
+    char path[260U * 3U + 1U];
+    win32_path_info_t info;
+    uint32_t err = WIN32_ERROR_INVALID_PARAMETER;
+    if (args[0] != 0ULL) {
+        const uint16_t *wide = (const uint16_t *)(uintptr_t)args[0];
+        size_t n = 0U;
+        while (n < 260U && wide[n] != 0U) ++n;
+        err = WIN32_ERROR_FILENAME_EXCED_RANGE;
+        if (n < 260U) {
+            (void)u32_text_in(args[0], 1, -1, path, sizeof(path));
+            err = win32_path_info(path, &info);
+        }
+    }
+    win32_set_last_error(win32_runtime_active(), err);
+    return err == WIN32_ERROR_SUCCESS ? info.attributes : 0xFFFFFFFFULL;
+}
+
 static const win32_export_entry_t g_kernel32_extra_exports[] = {
     { "kernel32.dll", "GetCurrentProcessId", 0U, 0U, k32x_GetCurrentProcessId },
     { "kernel32.dll", "GetCurrentThreadId", 0U, 0U, k32x_GetCurrentThreadId },
@@ -2709,6 +2744,7 @@ static const win32_export_entry_t g_kernel32_extra_exports[] = {
     { "kernel32.dll", "GlobalReAlloc", 0U, 3U, k32x_GlobalReAlloc },
     { "kernel32.dll", "GlobalFree", 0U, 1U, k32x_GlobalFree },
     { "kernel32.dll", "GlobalLock", 0U, 1U, k32x_GlobalLock },
+    { "kernel32.dll", "GetFileAttributesW", 0U, 1U, k32x_GetFileAttributesW },
     { "kernel32.dll", "GlobalUnlock", 0U, 1U, k32x_GlobalUnlock },
     { "kernel32.dll", "LocalAlloc", 0U, 2U, k32x_LocalAlloc },
     { "kernel32.dll", "LocalReAlloc", 0U, 3U, k32x_LocalReAlloc },

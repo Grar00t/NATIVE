@@ -5,7 +5,7 @@
 #include "pe_loader.h"
 #include "win32_abi.h"
 
-#define WIN32_MAX_IMPORT_DIAG 512U
+#define WIN32_MAX_IMPORT_DIAG 1024U
 
 typedef uint64_t (*win32_api_fn_t)(const uint64_t *args);
 
@@ -41,6 +41,13 @@ typedef struct {
 #define WIN32_HOOK_WRITE_TRUNC  0x02U /* replace the whole content */
 #define WIN32_HOOK_WRITE_APPEND 0x04U /* write at the end; offset is ignored */
 #define WIN32_HOOK_WRITE_EXCL   0x08U /* fail with FILE_EXISTS if it exists */
+
+#define WIN32_ERROR_NO_MORE_FILES 18U
+typedef struct {
+    uint32_t attributes; /* FILE_ATTRIBUTE_*, never 0 */
+    uint64_t size;
+    char     name[260];  /* UTF-8, the last part of the path; empty for a root */
+} win32_path_info_t;
 
 typedef struct {
     void *ctx;
@@ -120,6 +127,14 @@ typedef struct {
     int (*wait_input_for)(void *ctx, uint32_t ms);
     /* Minutes local time is ahead of UTC. NULL: none. */
     int (*zone_minutes)(void *ctx);
+    /* What path names, by the paths file_read takes: a Win32 error, or
+     * SUCCESS with *out filled in. NULL: files cannot be looked up. */
+    uint32_t (*path_info)(void *ctx, const char *path, win32_path_info_t *out);
+    /* Entry number index of the directory path, "." and ".." left out:
+     * ERROR_NO_MORE_FILES after the last. NULL: no listing. */
+    uint32_t (*dir_entry)(void *ctx, const char *path, uint32_t index, win32_path_info_t *out);
+    /* Makes one directory; its parent must exist. NULL: not possible. */
+    uint32_t (*dir_create)(void *ctx, const char *path);
 } win32_platform_hooks_t;
 
 #ifndef PE_FREESTANDING
@@ -195,6 +210,12 @@ const win32_export_entry_t *win32_more_exports(size_t *out_count);
 const void *win32_native_export(const char *dll_name, const char *func_name);
 const win32_export_entry_t *win32_gdi32_exports(size_t *out_count);
 const win32_export_entry_t *win32_msvcrt_exports(size_t *out_count);
+const win32_export_entry_t *win32_extra_dlls1_exports(size_t *out_count);
+const win32_export_entry_t *win32_shlwapi_exports(size_t *out_count);
+const win32_export_entry_t *win32_shell32_exports(size_t *out_count);
+const win32_export_entry_t *win32_msvcp60_exports(size_t *out_count);
+const void *win32_msvcp60_lookup_data(const char *dll_name, const char *func_name);
+void win32_msvcp60_reset(void);
 void *win32_msvcrt_lookup_data(const char *dll_name, const char *func_name);
 
 void win32_kernel32_reset(win32_runtime_t *rt);

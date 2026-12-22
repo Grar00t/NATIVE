@@ -225,12 +225,12 @@ class Desktop {
     struct Box {int x,y,w,h;};
     Box placed(Box ltr) const {return rtl?Box{1024-(ltr.x+ltr.w),ltr.y,ltr.w,ltr.h}:ltr;}
     static constexpr Box start_button{4,734,104,30},memory_tab{112,734,144,30},terminal_tab{260,734,144,30},document_tab{408,734,144,30},
-        language_toggle{784,734,44,30},theme_toggle{832,734,88,30},clock_box{924,734,96,30},launcher{0,330,220,400},clock_panel{713,368,307,358};
+        language_toggle{784,734,44,30},theme_toggle{832,734,88,30},clock_box{924,734,96,30},launcher{0,298,220,432},clock_panel{713,368,307,358};
     static constexpr Box document{232,120,560,424},settings{222,72,580,420},
         settings_theme{681,116,104,36},files_tab{408,734,144,30},
         files_first_row{147,112,546,26},files_up{255,74,60,32};
     static Box icon(int action) {return {16+action%3*60,16+action/3*60,48,48};}
-    static Box launcher_row(int row) {return {8,338+row*32,204,32};}
+    static Box launcher_row(int row) {return {8,306+row*32,204,32};}
     static Box window_button(Box window,int button,bool right_to_left) {
         return {window.x+(right_to_left?3+button*25:window.w-25-button*25),window.y+3,22,22};
     }
@@ -440,7 +440,7 @@ public:
         tap_ltr(files_tab,"DESKTOP_FILES_CLOSE");
         /* The C++ applications; each is alone, so its tab is the third. */
         int row=7;
-        for(const std::string name:{"Calculator","Sheet","Devices"}) {
+        for(const std::string name:{"Calculator","Sheet","Devices","Viewer"}) {
             open_launcher();tap_ltr(launcher_row(row++),"DESKTOP_UI_OPEN "+name+"\n");
             park();settle("app-"+name+(rtl?"-ar":"-en"),[&](const Frame &g){return indicator(g,document_tab);});
             tap_ltr(document_tab,"DESKTOP_UI_CLOSE "+name+"\n");
@@ -575,7 +575,7 @@ public:
         change([this]{key("esc");},"DESKTOP_WINDOW_CLOSE");
         tap_ltr(theme_toggle,"DESKTOP_THEME dark");
         tap_ltr(start_button,"DESKTOP_LAUNCHER_OPEN");park();
-        golden(settle("golden",[&](const Frame &f){return solid(f,{2,332,4,4},now().surface);}),"en-dark-launcher");
+        golden(settle("golden",[&](const Frame &f){return solid(f,{2,300,4,4},now().surface);}),"en-dark-launcher");
         tap_ltr(start_button,"DESKTOP_LAUNCHER_CLOSE");
         tap_ltr(terminal_tab,"DESKTOP_TERMINAL_OPEN");
         type("win32 test.exe","DESKTOP_WIN32_EXIT 42");
@@ -687,7 +687,7 @@ public:
         pass("TASKBAR_TAB_MENU");
         change([&]{key("meta_l");},"DESKTOP_LAUNCHER_OPEN");
         for(auto k:{"d","o","c"})key(k);
-        park();settle("launcher-search",[&](const Frame &f){return solid(f,{placed(launcher).x,297,220,1},now().accent);});
+        park();settle("launcher-search",[&](const Frame &f){return solid(f,{placed(launcher).x,265,220,1},now().accent);});
         change([&]{key("ret");},"DESKTOP_DOCUMENT_OPEN");
         pass("LAUNCHER_SEARCH");
         change([&]{ctrl("n");},"DESKTOP_DOCUMENT_NEW");

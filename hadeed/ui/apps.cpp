@@ -3,6 +3,7 @@
 // The applications, the question and the C door to them (ui.h).
 #include "sheet_model.hpp"
 #include "ui.h"
+#include "viewer.hpp"
 
 // The layouts, as they are in the XML files, each with a terminator.
 #define LAYOUT(name)                                                                                    \
@@ -15,6 +16,7 @@ LAYOUT(devices);
 LAYOUT(memory);
 LAYOUT(settings);
 LAYOUT(files);
+LAYOUT(viewer);
 LAYOUT(dialog);
 
 namespace ui {
@@ -761,6 +763,7 @@ App &app(ui_app which)
     case UI_DEVICES: return devices;
     case UI_MEMORY: return memory;
     case UI_SETTINGS: return settings;
+    case UI_VIEWER: return viewer_app();
     default: return files;
     }
 }
@@ -771,7 +774,8 @@ App &app(ui_app which)
 int ui_start(const hal *h)
 {
     static const char *const layouts[UI_APPS] = {layout_calculator, layout_sheet, layout_devices,
-                                                 layout_memory, layout_settings, layout_files};
+                                                 layout_memory, layout_settings, layout_files,
+                                                 layout_viewer};
     for (int i = 0; i < UI_APPS; ++i)
         if (const char *wrong = ui::app(static_cast<ui_app>(i)).start(*h, layouts[i])) {
             h->log(wrong);
@@ -804,6 +808,7 @@ void ui_click(ui_app which, hal_box area, int x, int y, int arabic) { ui::app(wh
 void ui_char(ui_app which, char c) { ui::app(which).type(c); }
 int ui_command(ui_app which, ui_key key) { return ui::app(which).key(key); }
 int ui_hover(ui_app which, hal_box area, int x, int y, int arabic) { return ui::app(which).hover({area}, x, y, arabic != 0); }
+void ui_view(const char *path) { ui::viewer_open(path); }
 int ui_unsaved(void) { return ui::sheet.unsaved(); }
 
 void ui_ask(const ui_question *question, void (*yes)(void)) { ui::dialog.ask(*question, yes); }

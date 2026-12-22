@@ -40,7 +40,8 @@ SHEEN_SRCS  := $(patsubst $(SHEEN_DIR)/Source/%,%,$(filter-out $(SHEEN_DIR)/Sour
 SHEEN_HOST_OBJS := $(addprefix $(BUILD)/sheenbidi-host/,$(SHEEN_SRCS:.c=.o))
 SHEEN_FREE_OBJS := $(addprefix $(BUILD)/sheenbidi-free/,$(SHEEN_SRCS:.c=.o))
 
-WIN32_SRCS := win32_dispatch.c kernel32_stubs.c kernel32_extra.c user32_gdi_bridge.c user32_controls.c user32_text.c gdi32_draw.c msvcrt_stubs.c win32_crt_more.c
+WIN32_SRCS := win32_dispatch.c kernel32_stubs.c kernel32_extra.c user32_gdi_bridge.c user32_controls.c user32_text.c gdi32_draw.c msvcrt_stubs.c win32_crt_more.c \
+              win32_extra_dlls1.c win32_shlwapi.c win32_shell32.c win32_msvcp60.c
 WIN32_HDRS := user32_internal.h win32_abi.h win32_dispatch.h win32_internal.h kernel32_extra.h
 WIN32_WRAP_LDFLAGS :=
 
@@ -57,7 +58,7 @@ FX_DLL    := $(FX_LINK) /dll /entry:DllMain
 FX_FILES  := $(addprefix $(FX_BUILD)/,fx_base.dll fx_mid.dll fx_cyc_a.dll fx_cyc_b.dll fx_fail.dll \
              fx_unwind.dll fx_app.exe)
 
-.PHONY: all test test-user32 test-host test-modules test-modules-san test-p1 test-p2 test-elf test-wat test-win32-host test-win32-runner test-win32-extra test-win32-san test-win32-elf test-win32-wat sanitize freestanding-check check-freestanding-objdump check-win32-objdump clean
+.PHONY: all test test-user32 test-host test-modules test-modules-san test-p1 test-p2 test-elf test-wat test-win32-host test-win32-runner test-win32-extra test-win32-dlls test-win32-san test-win32-elf test-win32-wat sanitize freestanding-check check-freestanding-objdump check-win32-objdump clean
 all: $(BUILD)/test_pe_loader $(BUILD)/win32_e2e_test $(BUILD)/win32_host_runner $(BUILD)/kernel32_extra_test $(BUILD)/test_cli.exe $(BUILD)/test_gui.exe $(BUILD)/test_unresolved.exe
 
 $(BUILD):
@@ -181,10 +182,10 @@ $(BUILD)/win32_e2e_test: win32_e2e_test.c $(WIN32_SRCS) $(WIN32_HDRS) mem_pool.c
 	    $(BUILD)/text_host.o $(BUILD)/media_host.o $(SHEEN_HOST_OBJS) $(WIN32_WRAP_LDFLAGS) -o $@
 
 $(BUILD)/kernel32_extra_test: kernel32_extra_test.c kernel32_extra.c kernel32_stubs.c win32_dispatch.c \
-                              user32_gdi_bridge.c user32_controls.c user32_text.c gdi32_draw.c msvcrt_stubs.c win32_crt_more.c mem_pool.c pe_loader.c pe_page_permissions.c $(HDRS) $(WIN32_HDRS) \
+                              user32_gdi_bridge.c user32_controls.c user32_text.c gdi32_draw.c msvcrt_stubs.c win32_crt_more.c win32_extra_dlls1.c win32_shlwapi.c win32_shell32.c win32_msvcp60.c mem_pool.c pe_loader.c pe_page_permissions.c $(HDRS) $(WIN32_HDRS) \
                               $(BUILD)/scrub_avx512.o $(BUILD)/win32_trampoline.o Makefile | $(BUILD)
 	$(CC) $(HOST_CFLAGS) -I. kernel32_extra_test.c win32_dispatch.c kernel32_stubs.c kernel32_extra.c \
-	    user32_gdi_bridge.c user32_controls.c user32_text.c gdi32_draw.c msvcrt_stubs.c win32_crt_more.c mem_pool.c pe_loader.c pe_page_permissions.c $(BUILD)/scrub_avx512.o $(BUILD)/win32_trampoline.o \
+	    user32_gdi_bridge.c user32_controls.c user32_text.c gdi32_draw.c msvcrt_stubs.c win32_crt_more.c win32_extra_dlls1.c win32_shlwapi.c win32_shell32.c win32_msvcp60.c mem_pool.c pe_loader.c pe_page_permissions.c $(BUILD)/scrub_avx512.o $(BUILD)/win32_trampoline.o \
 	    $(WIN32_WRAP_LDFLAGS) -o $@
 
 $(BUILD)/win32_host_runner: win32_host_runner.c $(WIN32_SRCS) $(WIN32_HDRS) mem_pool.c pe_loader.c pe_page_permissions.c $(HDRS) \
@@ -253,6 +254,18 @@ $(BUILD)/free_gdi32_draw.o: gdi32_draw.c $(WIN32_HDRS) $(HDRS) | $(BUILD)
 $(BUILD)/free_win32_crt_more.o: win32_crt_more.c $(WIN32_HDRS) $(HDRS) | $(BUILD)
 	$(CC) $(FREE_CFLAGS) -I. -c $< -o $@
 
+$(BUILD)/free_win32_extra_dlls1.o: win32_extra_dlls1.c $(WIN32_HDRS) $(HDRS) | $(BUILD)
+	$(CC) $(FREE_CFLAGS) -I. -c $< -o $@
+
+$(BUILD)/free_win32_shlwapi.o: win32_shlwapi.c $(WIN32_HDRS) $(HDRS) | $(BUILD)
+	$(CC) $(FREE_CFLAGS) -I. -c $< -o $@
+
+$(BUILD)/free_win32_shell32.o: win32_shell32.c $(WIN32_HDRS) $(HDRS) | $(BUILD)
+	$(CC) $(FREE_CFLAGS) -I. -c $< -o $@
+
+$(BUILD)/free_win32_msvcp60.o: win32_msvcp60.c $(WIN32_HDRS) $(HDRS) | $(BUILD)
+	$(CC) $(FREE_CFLAGS) -I. -c $< -o $@
+
 $(BUILD)/free_msvcrt_stubs.o: msvcrt_stubs.c $(WIN32_HDRS) $(HDRS) | $(BUILD)
 	$(CC) $(FREE_CFLAGS) -I. -c $< -o $@
 
@@ -270,6 +283,8 @@ WIN32_FREE_OBJS := $(BUILD)/free_mem_pool.o $(BUILD)/free_pe_loader.o $(BUILD)/f
                    $(BUILD)/free_kernel32_extra.o $(BUILD)/free_user32_gdi_bridge.o \
                    $(BUILD)/free_user32_controls.o $(BUILD)/free_user32_text.o $(BUILD)/free_gdi32_draw.o \
                    $(BUILD)/free_win32_crt_more.o \
+                   $(BUILD)/free_win32_extra_dlls1.o $(BUILD)/free_win32_shlwapi.o \
+                   $(BUILD)/free_win32_shell32.o $(BUILD)/free_win32_msvcp60.o \
                    $(BUILD)/free_msvcrt_stubs.o \
                    $(BUILD)/free_win32_e2e_test.o $(BUILD)/free_win32_elf_main.o \
                    $(BUILD)/free_text.o $(BUILD)/free_media.o $(BUILD)/sheenbidi_free.o \
@@ -291,6 +306,14 @@ $(BUILD)/user32_test: user32_test.c $(WIN32_SRCS) $(WIN32_HDRS) mem_pool.c pe_lo
                       $(BUILD)/scrub_avx512.o $(BUILD)/win32_trampoline.o Makefile | $(BUILD)
 	$(CC) $(SAN_CFLAGS) -I. user32_test.c $(WIN32_SRCS) mem_pool.c pe_loader.c pe_page_permissions.c \
 	    $(BUILD)/scrub_avx512.o $(BUILD)/win32_trampoline.o $(WIN32_WRAP_LDFLAGS) -o $@
+
+$(BUILD)/win32_dlls_test: win32_dlls_test.c $(WIN32_SRCS) $(WIN32_HDRS) mem_pool.c pe_loader.c pe_page_permissions.c $(HDRS) \
+                          $(BUILD)/scrub_avx512.o $(BUILD)/win32_trampoline.o Makefile | $(BUILD)
+	$(CC) $(SAN_CFLAGS) -D_POSIX_C_SOURCE=200809L -I. win32_dlls_test.c $(WIN32_SRCS) mem_pool.c pe_loader.c pe_page_permissions.c \
+	    $(BUILD)/scrub_avx512.o $(BUILD)/win32_trampoline.o $(WIN32_WRAP_LDFLAGS) -o $@
+
+test-win32-dlls: $(BUILD)/win32_dlls_test
+	ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 $(BUILD)/win32_dlls_test
 
 test-user32: $(BUILD)/user32_test
 	ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 $(BUILD)/user32_test
@@ -375,7 +398,7 @@ test-modules-san: $(BUILD)/test_pe_modules_san $(FX_FILES)
 test-p1: test-host test-permissions test-modules test-modules-san $(BUILD)/test_pe_loader_san check-freestanding-objdump test-elf test-wat
 	ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 $(BUILD)/test_pe_loader_san
 
-test-p2: test-user32 test-win32-host test-win32-runner test-win32-san test-win32-extra check-win32-objdump test-win32-elf test-win32-wat
+test-p2: test-user32 test-win32-dlls test-win32-host test-win32-runner test-win32-san test-win32-extra check-win32-objdump test-win32-elf test-win32-wat
 
 test: test-p1 test-p2
 

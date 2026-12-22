@@ -27,15 +27,16 @@ CXXFLAGS := $(filter-out -std=c11 -Wpedantic,$(CFLAGS)) -std=c++20 -fno-exceptio
 
 C_SOURCES := kernel/idt.c kernel/pic.c kernel/pit.c kernel/memory.c \
              kernel/heap.c kernel/ata.c kernel/fat32.c kernel/pci.c kernel/pci_cfg.c kernel/disk.c kernel/ahci.c kernel/nvme.c kernel/delay.c kernel/acpi_power.c kernel/power.c kernel/hid_mouse.c kernel/xhci.c \
-             desktop/document.c desktop/media.c desktop/shell_line.c desktop/shell_text.c desktop/main.c desktop/input.c desktop/input_decode.c desktop/wm.c desktop/window_manager.c desktop/win32_input.c desktop/pe_info.c desktop/third_party_wiring.c desktop/native_app.c desktop/plutovg_stubs.c \
+             desktop/document.c desktop/media.c desktop/shell_line.c desktop/shell_text.c desktop/main.c desktop/input.c desktop/input_decode.c desktop/wm.c desktop/window_manager.c desktop/win32_input.c desktop/pe_info.c desktop/codec_arena.c desktop/llm.c desktop/third_party_wiring.c desktop/native_app.c desktop/plutovg_stubs.c \
              kernel/native_object.c tests/exclusive_harness.c tests/fat32_persist.c \
              kernel/user_mode.c kernel/net_stack.c kernel/dhcp.c kernel/tcp.c kernel/dns.c kernel/http.c kernel/net_dev.c kernel/e1000.c kernel/rtl8168.c kernel/virtio_net.c kernel/virtio_pci.c kernel/virtio_snd.c kernel/dma.c kernel/fw_cfg.c \
              kernel/audio_ring.c kernel/audio_dev.c kernel/hda.c
-CXX_SOURCES := ui/formula.cpp ui/sheet_model.cpp ui/view.cpp ui/apps.cpp
+CXX_SOURCES := ui/formula.cpp ui/sheet_model.cpp ui/view.cpp ui/apps.cpp ui/viewer.cpp
 ASM_SOURCES := kernel/entry.asm kernel/isr.asm desktop/ps2_irq.asm kernel/user_entry.asm desktop/user_programs.asm
 COMPAT_C_SOURCES := compat/mem_pool.c compat/pe_loader.c compat/pe_page_permissions.c compat/test_pe_loader.c \
                     compat/win32_dispatch.c compat/kernel32_stubs.c compat/kernel32_extra.c compat/user32_gdi_bridge.c \
-                    compat/user32_controls.c compat/user32_text.c compat/gdi32_draw.c compat/msvcrt_stubs.c compat/win32_crt_more.c
+                    compat/user32_controls.c compat/user32_text.c compat/gdi32_draw.c compat/msvcrt_stubs.c compat/win32_crt_more.c \
+                    compat/win32_extra_dlls1.c compat/win32_shlwapi.c compat/win32_shell32.c compat/win32_msvcp60.c
 COMPAT_OBJS := $(addprefix $(BUILD)/,$(COMPAT_C_SOURCES:.c=.o)) \
                $(BUILD)/compat/scrub_avx512.o $(BUILD)/compat/win32_trampoline.o
 OBJECTS := $(addprefix $(BUILD)/,$(C_SOURCES:.c=.o) $(CXX_SOURCES:.cpp=.o) $(ASM_SOURCES:.asm=.o)) $(COMPAT_OBJS)
@@ -60,11 +61,28 @@ include desktop/text/text.mk
 
 PLUTOVG_SRCS := $(wildcard desktop/third_party/plutovg/source/*.c)
 PLUTOVG_OBJS := $(patsubst desktop/%.c,$(BUILD)/desktop/%.o,$(PLUTOVG_SRCS))
+MINIZ_SRCS := vendor/miniz/miniz.c vendor/miniz/miniz_tdef.c vendor/miniz/miniz_tinfl.c vendor/miniz/miniz_zip.c
+MINIZ_OBJS := $(patsubst %.c,$(BUILD)/%.o,$(MINIZ_SRCS))
+$(MINIZ_OBJS): CFLAGS += -Ivendor/miniz -DMINIZ_NO_STDIO -DMINIZ_NO_TIME -DNDEBUG -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -Wno-pedantic -Wno-unused-parameter -Wno-sign-compare -Wno-unused-function
+NUKLEAR_OBJS := $(BUILD)/desktop/nuklear_wiring.o
+$(NUKLEAR_OBJS): CFLAGS := $(filter-out -mgeneral-regs-only -Wpedantic -Werror,$(CFLAGS)) -msse -msse2 -Ivendor/nuklear -Wno-unused-parameter -Wno-sign-compare -Wno-unused-function -Wno-missing-field-initializers
+STB_OBJS := $(BUILD)/desktop/stb_wiring.o
+# The language model is arithmetic: optimise it for speed and let it use SSE.
+$(BUILD)/desktop/llm.o: CFLAGS := $(filter-out -Oz -mgeneral-regs-only,$(CFLAGS)) -O3 -msse -msse2 -fno-math-errno -fno-trapping-math
+$(STB_OBJS): CFLAGS := $(filter-out -mgeneral-regs-only,$(CFLAGS)) -msse -msse2 -D_FORTIFY_SOURCE=0 -isystem vendor/stb
+LEXBOR_ALL_SRCS := $(shell find vendor/lexbor/source/lexbor -name '*.c' ! -path '*/ports/*')
+LEXBOR_OBJS := $(patsubst %.c,$(BUILD)/%.o,$(LEXBOR_ALL_SRCS))
+$(LEXBOR_OBJS): CFLAGS := $(filter-out -mgeneral-regs-only -Wpedantic -Werror,$(CFLAGS)) -msse -msse2 -D_FORTIFY_SOURCE=0 -DLEXBOR_STATIC -Ivendor/lexbor/source -Wno-unused-parameter -Wno-sign-compare -Wno-unused-function -Wno-missing-field-initializers
+# Hadeed's own wrappers keep -Werror -Wpedantic; vendor headers come in as
+# system headers.
+$(BUILD)/desktop/lexbor_port.o: CFLAGS := $(filter-out -mgeneral-regs-only,$(CFLAGS)) -msse -msse2 -D_FORTIFY_SOURCE=0 -DLEXBOR_STATIC -DHADEED_FREESTANDING_LIBC -isystem vendor/lexbor/source
+$(BUILD)/desktop/archive_wiring.o: CFLAGS += -isystem vendor/miniz -DMINIZ_NO_STDIO -DMINIZ_NO_TIME
+CODEC_OBJS := $(BUILD)/desktop/lexbor_port.o $(BUILD)/desktop/archive_wiring.o
 TEXT_OBJS := $(BUILD)/desktop/text/text.o $(TEXT_GEN)/sheenbidi.o
 
 $(BUILD)/desktop/main.o: CFLAGS += -Idesktop/text -I$(TEXT_GEN) -Icompat -Iui
 $(BUILD)/desktop/pe_info.o: CFLAGS += -Icompat
-$(BUILD)/desktop/main.o: desktop/hal.inc ui/ui.h ui/hal.h desktop/input.h desktop/shell_line.h desktop/shell_text.h desktop/rtc.h desktop/theme.h desktop/layout.h desktop/icon_grid.h desktop/third_party/olive.c \
+$(BUILD)/desktop/main.o: desktop/codecs.h desktop/hal.inc ui/ui.h ui/hal.h desktop/input.h desktop/shell_line.h desktop/shell_text.h desktop/rtc.h desktop/theme.h desktop/layout.h desktop/icon_grid.h desktop/third_party/olive.c \
                          desktop/text/text.h $(TEXT_GEN)/atlas.h $(BUILD)/icons.h \
                          $(BUILD)/c11_tokens.h compat/win32_dispatch.h
 
@@ -93,21 +111,21 @@ $(BUILD)/compat/win32_trampoline.o: compat/win32_trampoline.asm
 
 $(BUILD)/desktop/input.o: desktop/input.h
 
-$(BUILD)/kernel.elf: $(OBJECTS) $(TEXT_OBJS) $(PLUTOVG_OBJS) desktop/linker.ld
+$(BUILD)/kernel.elf: $(OBJECTS) $(TEXT_OBJS) $(PLUTOVG_OBJS) $(MINIZ_OBJS) $(NUKLEAR_OBJS) $(STB_OBJS) $(LEXBOR_OBJS) $(CODEC_OBJS) desktop/linker.ld
 	$(LD) -m elf_x86_64 -nostdlib --build-id=none -z noexecstack --gc-sections \
-	    -T desktop/linker.ld -o $@ $(OBJECTS) $(TEXT_OBJS) $(PLUTOVG_OBJS)
+	    -T desktop/linker.ld -o $@ $(OBJECTS) $(TEXT_OBJS) $(PLUTOVG_OBJS) $(MINIZ_OBJS) $(NUKLEAR_OBJS) $(STB_OBJS) $(LEXBOR_OBJS) $(CODEC_OBJS)
 	@undefined=$$(nm -u $@); test -z "$$undefined" || \
 	    { echo "undefined kernel symbols: $$undefined" >&2; exit 1; }
 
 $(BUILD)/kernel.bin: $(BUILD)/kernel.elf
 	$(OBJCOPY) -O binary $< $@
 	@test $$(wc -c < $@) -gt 0
-	@test $$(wc -c < $@) -le 524288
+	@test $$(wc -c < $@) -le 1048576
 
 $(BUILD)/stage1.o: desktop/stage1.asm desktop/vbe.inc $(BUILD)/kernel.bin
 	@set -eu; bytes=$$(wc -c < $(BUILD)/kernel.bin); \
 	sectors=$$(( (bytes + 511) / 512 )); \
-	test $$sectors -gt 0; test $$sectors -le 1024; \
+	test $$sectors -gt 0; test $$sectors -le 2048; \
 	$(AS) --64 --defsym KERNEL_SECTORS=$$sectors $< -o $@
 
 $(BUILD)/stage1.bin: $(BUILD)/stage1.o
@@ -203,6 +221,32 @@ $(BUILD)/ui-test: tests/ui_test.cpp $(CXX_SOURCES) $(wildcard ui/*.hpp ui/*.h ui
 ui-test: $(BUILD)/ui-test
 	mkdir -p $(BUILD)/ui
 	$(BUILD)/ui-test $(BUILD)/ui
+
+# The Viewer's decoders on the host, with the real libraries and sanitizers.
+CODEC_SAN := -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all
+.PHONY: llm-test
+llm-test: tests/llm_test.c desktop/llm.c desktop/llm.h
+	@mkdir -p $(BUILD)
+	$(CC) -std=c11 -O1 -g -fno-math-errno -Wall -Wextra -Wpedantic -Werror -D_POSIX_C_SOURCE=200809L \
+	    -fsanitize=address,undefined -fno-sanitize-recover=all desktop/llm.c tests/llm_test.c -o $(BUILD)/llm-test
+	$(BUILD)/llm-test
+
+CODEC_HOST_SRCS := tests/codecs_test.c desktop/codec_arena.c desktop/stb_wiring.c desktop/lexbor_port.c \
+                   desktop/archive_wiring.c
+$(BUILD)/codecs-test: $(CODEC_HOST_SRCS) desktop/codecs.h ui/hal.h
+	rm -rf $(BUILD)/codecs-host && mkdir -p $(BUILD)/codecs-host
+	set -e; for f in $(LEXBOR_ALL_SRCS) $(MINIZ_SRCS); do \
+	    $(HOSTCC) -std=c11 $(CODEC_SAN) -D_POSIX_C_SOURCE=200809L -DLEXBOR_STATIC -Ivendor/lexbor/source -Ivendor/miniz \
+	        -c $$f -o $(BUILD)/codecs-host/$$(echo $$f | tr / _).o; done
+	set -e; for f in $(CODEC_HOST_SRCS); do \
+	    $(HOSTCC) -std=c11 $(CODEC_SAN) -Wall -Wextra -Wpedantic -Werror -Idesktop -DLEXBOR_STATIC \
+	        -isystem vendor/lexbor/source -isystem vendor/miniz -isystem vendor/stb \
+	        -c $$f -o $(BUILD)/codecs-host/$$(basename $$f .c).o; done
+	$(HOSTCC) $(CODEC_SAN) $(BUILD)/codecs-host/*.o -o $@
+
+.PHONY: codecs-test
+codecs-test: $(BUILD)/codecs-test
+	$(BUILD)/codecs-test
 
 # QEMU has no RTL8168, so the driver runs against a model of the chip.
 $(BUILD)/rtl8168-test: tests/rtl8168_test.c kernel/rtl8168.c kernel/rtl8168.h
@@ -352,7 +396,7 @@ fat32-persist-boot: $(IMAGE) $(BUILD)/fat32-d.img $(BUILD)/fat32-persist-host
 	done; echo "fat32-persist-boot: $$dev passed"; done; \
 	test "$$golden" = "$$(sha256sum < $$b/fat32-d.img)"
 
-check: $(IMAGE) text-test ui-test rtc-test shell-test rtl8168-test acpi-power-test power-boot wm-test win32-input-test app-test net-stack-test ring3-boot fat32-test fat32-write-test $(BUILD)/desktop-check $(BUILD)/generate-tokens
+check: $(IMAGE) text-test ui-test codecs-test llm-test rtc-test shell-test rtl8168-test acpi-power-test power-boot wm-test win32-input-test app-test net-stack-test ring3-boot fat32-test fat32-write-test $(BUILD)/desktop-check $(BUILD)/generate-tokens
 	$(BUILD)/generate-icons --test desktop/icons.txt
 	$(BUILD)/generate-tokens --test desktop/identity/tokens/c11.tokens.json
 	$(MAKE) -C compat test

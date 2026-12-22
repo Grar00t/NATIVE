@@ -113,8 +113,65 @@ static int entry(unsigned i, hal_entry *out)
 }
 static void browse(hal_browse what, unsigned i) { last_browse = what; opened = static_cast<int>(i); }
 static unsigned milliseconds() { return now_ms; }
+static int pictures_drawn, entry_reads;
+static hal_box picture_box;
+static void picture(hal_box b, const unsigned *p, int w, int h)
+{
+    ++pictures_drawn;
+    picture_box = b;
+    CHECK(w > 0 && h > 0 && p[0] == 0xff3264c8U);
+    for (int y = b.y; y < b.y + b.h; ++y) for (int x = b.x; x < b.x + b.w; ++x) pixel(x, y, 0xc86432, 255);
+}
+static int decode_image(const void *bytes, size_t size, unsigned *out, size_t max, int *w, int *h)
+{
+    const std::string s(static_cast<const char *>(bytes), size);
+    *w = *h = 0;
+    if (s.find("HUGE") != std::string::npos) return -2;
+    if (s.find("BAD") != std::string::npos) return -1;
+    *w = 640; *h = 100;
+    CHECK(static_cast<size_t>(*w) * *h <= max);
+    for (int i = 0; i < *w * *h; ++i) out[i] = 0xff3264c8U;
+    return 0;
+}
+static long html_text(const void *bytes, size_t size, char *out, size_t capacity)
+{
+    if (std::string(static_cast<const char *>(bytes), size).find("BAD") != std::string::npos) return -1;
+    std::string lines = "hA heading\nlfirst item\np\xd9\x85\xd8\xb1\xd8\xad\xd8\xa8\xd8\xa7\n";
+    lines += "p";
+    for (int i = 0; i < 400; ++i) lines += "word ";
+    lines += "\np" + std::string(700, 'x') + "\n";
+    lines += "pbidi \xe2\x80\xae and \x01 control \xff bytes\n";
+    CHECK(lines.size() <= capacity);
+    std::memcpy(out, lines.data(), lines.size());
+    return static_cast<long>(lines.size());
+}
+static const char *const zipped[][2] = {
+    {"word/", ""},
+    {"word/document.xml", "<w:document><w:p><w:t>Fish &amp; chips</w:t></w:p><w:p><w:t>second</w:t></w:p></w:document>"},
+    {"notes.txt", "one\r\ntwo\n\nfour"},
+    {"blob.bin", "BINARY"},
+    {"\xe2\x80\xae\xff name that is very long, longer than the row can possibly be wide, and then some.txt", "x"}};
+static int zip_entry(const void *, size_t, unsigned index, hal_zip_entry *out)
+{
+    if (out && index < 5) {
+        std::snprintf(out->name, sizeof out->name, "%s", zipped[index][0]);
+        out->size = static_cast<unsigned>(std::strlen(zipped[index][1]));
+        out->folder = index == 0;
+    }
+    return 5;
+}
+static long zip_read(const void *, size_t, unsigned index, void *out, size_t capacity)
+{
+    ++entry_reads;
+    if (index == 3) return -1;
+    const size_t n = std::strlen(zipped[index][1]);
+    CHECK(n <= capacity);
+    std::memcpy(out, zipped[index][1], n);
+    return static_cast<long>(n);
+}
 static const hal machine = {fill, set_clip, width, text, read_file, write_file, device,
-                            row, press_row, open_folder, entry, browse, milliseconds, log_line};
+                            row, press_row, open_folder, entry, browse, milliseconds, log_line,
+                            picture, decode_image, html_text, zip_entry, zip_read};
 
 static std::string folder;
 static void shot(const char *name, ui_app app, int px = -1, int py = -1, int arabic = 0)
@@ -370,6 +427,37 @@ int main(int argc, char **argv)
     opened = -1; ui_char(UI_FILES, '\n'); CHECK(opened == -1); // another folder has nothing selected
     ui_command(UI_FILES, UI_KEY_HOME); ui_char(UI_FILES, '\b'); CHECK(last_browse == HAL_BROWSE_UP);
     entries = 0; shot("files-none", UI_FILES); ui_command(UI_FILES, UI_KEY_DOWN); entries = 45;
+
+    // The Viewer tells files apart by their bytes. Its page is below the
+    // title row: entries are 26 px high; the second one is at y = 84.
+    shot("viewer-empty", UI_VIEWER); shot("viewer-empty-ar", UI_VIEWER, -1, -1, 1);
+    ui_view("D:\\NONE.PNG"); CHECK(last_log == "viewer refused"); shot("viewer-missing", UI_VIEWER);
+    disk["D:\\A.PNG"] = "\x89PNG\r\n....";
+    ui_view("D:\\A.PNG"); CHECK(last_log == "viewer picture");
+    pictures_drawn = 0; shot("viewer-picture", UI_VIEWER);
+    CHECK(pictures_drawn == 1 && picture_box.w < 600 && picture_box.w * 100 / 640 == picture_box.h);
+    disk["D:\\B.PNG"] = "\x89PNG HUGE..."; ui_view("D:\\B.PNG"); CHECK(last_log == "viewer refused"); shot("viewer-huge", UI_VIEWER, -1, -1, 1);
+    disk["D:\\C.PNG"] = "\x89PNG BAD...."; ui_view("D:\\C.PNG"); CHECK(last_log == "viewer refused");
+    disk["D:\\P.HTM"] = "<p>page"; ui_view("D:\\P.HTM"); CHECK(last_log == "viewer document");
+    shot("viewer-html", UI_VIEWER); shot("viewer-html-ar", UI_VIEWER, -1, -1, 1);
+    ui_command(UI_VIEWER, UI_KEY_END); shot("viewer-html-end", UI_VIEWER);
+    disk["D:\\Q.HTM"] = "<p>BAD"; ui_view("D:\\Q.HTM"); CHECK(last_log == "viewer refused");
+    disk["D:\\T.TXT"] = "plain\r\ntext\n"; ui_view("D:\\T.TXT"); shot("viewer-text", UI_VIEWER);
+    disk["D:\\N.DAT"] = std::string("a\0b", 3); ui_view("D:\\N.DAT"); CHECK(last_log == "viewer refused");
+    disk["D:\\Z.DOCX"] = "PK\x03\x04....";
+    ui_view("D:\\Z.DOCX"); CHECK(last_log == "viewer archive");
+    shot("viewer-zip", UI_VIEWER); shot("viewer-zip-ar", UI_VIEWER, -1, -1, 1);
+    entry_reads = 0;
+    press(UI_VIEWER, 200, 84); CHECK(!entry_reads); // selects
+    press(UI_VIEWER, 200, 84); CHECK(entry_reads == 1); // opens
+    shot("viewer-entry", UI_VIEWER); shot("viewer-entry-ar", UI_VIEWER, -1, -1, 1);
+    CHECK(ui_command(UI_VIEWER, UI_KEY_ESCAPE) == 1 && ui_command(UI_VIEWER, UI_KEY_ESCAPE) == 0);
+    ui_command(UI_VIEWER, UI_KEY_DOWN); ui_char(UI_VIEWER, '\n'); CHECK(entry_reads == 2);
+    ui_char(UI_VIEWER, '\b');
+    ui_command(UI_VIEWER, UI_KEY_DOWN); ui_char(UI_VIEWER, '\n'); CHECK(last_log == "viewer refused");
+    shot("viewer-entry-refused", UI_VIEWER);
+    press(UI_VIEWER, 50, 20); shot("viewer-zip-again", UI_VIEWER); // "Contents"
+    ui_command(UI_VIEWER, UI_KEY_HOME); ui_char(UI_VIEWER, '\n'); CHECK(entry_reads == 3); // a folder does not open
 
     // Random keys, clicks and sizes never draw outside or read outside.
     for (int i = 0; i < 30000; ++i) {

@@ -258,6 +258,7 @@ static const win32_export_entry_t *lookup_in_table(
 static void *win32_direct_import(const char *dll_name, const char *func_name)
 {
     void *data = win32_msvcrt_lookup_data(dll_name, func_name);
+    if (data == NULL) data = (void *)(uintptr_t)win32_msvcp60_lookup_data(dll_name, func_name);
     return data != NULL ? data : (void *)(uintptr_t)win32_native_export(dll_name, func_name);
 }
 
@@ -307,7 +308,38 @@ static const win32_export_entry_t *win32_lookup_export(
     }
 
     tbl = win32_more_exports(&n);
+    hit = lookup_in_table(tbl, n, dll_name, func_name, ordinal);
+    if (hit != NULL) {
+        return hit;
+    }
+
+    tbl = win32_extra_dlls1_exports(&n);
+    hit = lookup_in_table(tbl, n, dll_name, func_name, ordinal);
+    if (hit != NULL) {
+        return hit;
+    }
+
+    tbl = win32_shlwapi_exports(&n);
+    hit = lookup_in_table(tbl, n, dll_name, func_name, ordinal);
+    if (hit != NULL) {
+        return hit;
+    }
+
+    tbl = win32_shell32_exports(&n);
+    hit = lookup_in_table(tbl, n, dll_name, func_name, ordinal);
+    if (hit != NULL) {
+        return hit;
+    }
+
+    tbl = win32_msvcp60_exports(&n);
     return lookup_in_table(tbl, n, dll_name, func_name, ordinal);
+}
+
+uint64_t win32_call_export(const char *dll_name, const char *func_name, const uint64_t *args)
+{
+    static const uint64_t none[WIN32_MAX_TRAMP_ARGS];
+    const win32_export_entry_t *e = win32_lookup_export(dll_name, func_name, 0ULL);
+    return e != NULL ? e->fn(args != NULL ? args : none) : 0ULL;
 }
 
 static void *win32_bind_resolved_export(
@@ -423,6 +455,7 @@ int win32_runtime_init(
     win32_kernel32_extra_reset();
     win32_user32_gdi_reset(rt);
     win32_msvcrt_reset(rt);
+    win32_msvcp60_reset();
     return ERR_OK;
 }
 

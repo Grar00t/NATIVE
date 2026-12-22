@@ -15,7 +15,7 @@ global win32_guest_exit
 global win32_get_thunk_ptr
 global win32_get_unresolved_ptr
 
-%define MAX_IMPORT_SLOTS     256
+%define MAX_IMPORT_SLOTS     768
 %define MAX_UNRESOLVED_SLOTS 256
 
 section .bss

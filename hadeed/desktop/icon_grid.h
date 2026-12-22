@@ -17,6 +17,7 @@ enum desktop_action {
     ACTION_CALCULATOR,
     ACTION_SHEET,
     ACTION_DEVICES,
+    ACTION_VIEWER,
     ACTION_RESTART,
     ACTION_POWER_OFF
 };

@@ -3349,8 +3349,8 @@ int main(void)
     (void)win32_more_exports(&more_count);
     const size_t total_exports = count + user32_count + text_count + gdi32_count + msvcrt_count + more_count;
 
-    CHECK(count == 135U, 2230);
-    CHECK(total_exports == 426U, 2231);
+    CHECK(count == 136U, 2230);
+    CHECK(total_exports == 427U, 2231);
 
     printf("KERNEL32_EXTRA_TEST=PASS apis=%zu exports=%zu\n", count, total_exports);
     return 0;

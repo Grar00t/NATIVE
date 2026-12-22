@@ -11,7 +11,7 @@
 extern "C" {
 #endif
 
-enum ui_app { UI_CALCULATOR, UI_SHEET, UI_DEVICES, UI_MEMORY, UI_SETTINGS, UI_FILES, UI_APPS };
+enum ui_app { UI_CALCULATOR, UI_SHEET, UI_DEVICES, UI_MEMORY, UI_SETTINGS, UI_FILES, UI_VIEWER, UI_APPS };
 enum ui_key {
     UI_KEY_LEFT, UI_KEY_RIGHT, UI_KEY_UP, UI_KEY_DOWN, UI_KEY_HOME, UI_KEY_END, UI_KEY_DELETE,
     UI_KEY_PAGE_UP, UI_KEY_PAGE_DOWN, UI_KEY_TAB, UI_KEY_ESCAPE, UI_KEY_SAVE, UI_KEY_NEW
@@ -30,6 +30,9 @@ void ui_char(enum ui_app app, char c);
 int ui_command(enum ui_app app, enum ui_key key);
 /* A number for the button at a point, 0 for none: a change needs a redraw. */
 int ui_hover(enum ui_app app, struct hal_box area, int x, int y, int arabic);
+/* Loads a file into the Viewer: a picture, an HTML or text document, or a ZIP,
+ * DOCX or XLSX archive, told apart by their bytes. */
+void ui_view(const char *path);
 /* 1 while the application holds changes that no file has. */
 int ui_unsaved(void);
 

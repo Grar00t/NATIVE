@@ -148,6 +148,23 @@ void win32_guest_sleep_ms(uint32_t ms);
 /* The clock GetTickCount reads. */
 uint64_t win32_guest_now_ms(void);
 
+/* Calls a function another DLL exports here; 0 when there is none. args must
+ * hold as many values as that function takes. (win32_dispatch.c) */
+uint64_t win32_call_export(const char *dll_name, const char *func_name, const uint64_t *args);
+
+/* The path_info and dir_create hooks of the running guest (kernel32_extra.c). */
+uint32_t win32_path_info(const char *path, win32_path_info_t *out);
+uint32_t win32_make_directory(const char *path);
+
+/* A modal window to choose a file or folder (win32_extra_dlls1.c). path holds
+ * the first choice and gets the full path chosen; filter is a pattern list
+ * such as "*.txt;*.c", or NULL. Returns 0 when cancelled. */
+#define WIN32_PICK_OPEN   0
+#define WIN32_PICK_SAVE   1
+#define WIN32_PICK_FOLDER 2
+int win32_pick_path(uint64_t owner, uint64_t wide_title, int mode, const uint16_t *filter,
+                    uint16_t *path, size_t cap);
+
 /* Module lifecycle (kernel32_extra.c): a registered system DLL is loaded
  * when pinned (kernel32), explicitly LoadLibrary'd, or bound through the
  * PE import table. win32_module_loaded_handle returns 0 for unknown or

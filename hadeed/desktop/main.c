@@ -6,6 +6,8 @@
 #include "third_party/olive.c"
 #include "theme.h"
 #include "layout.h"
+#include "codecs.h"
+#include "llm.h"
 /* The screen size is the one the loader hands over (display_init), not the
  * 1024x768 layout.h boots at. Every SCREEN_W, SCREEN_H and TASK_Y below, and
  * in icon_grid.h, reads these variables. MIN is the smallest size the fixed
@@ -55,6 +57,7 @@ static int screen_w = 1024, screen_h = 768;
 #define BACK_BYTES ((usize)SCREEN_W * SCREEN_H * sizeof(u32))
 #define FB_VIRTUAL 0xffff800100000000UL
 #define BACK_VIRTUAL 0xffff800102000000UL
+#define CODEC_VIRTUAL 0xffff800103000000UL
 #define VIDEO_HANDOFF 0x6600UL
 
 struct video_handoff { u32 physical; u16 pitch, width, height; };
@@ -87,7 +90,7 @@ static u32 backbuffer_order;
 
 enum window_id {
     WIN_MEMORY, WIN_TERMINAL, WIN_DOCUMENT, WIN_SETTINGS, WIN_FILES,
-    WIN_CALCULATOR, WIN_SHEET, WIN_DEVICES, WIN_COUNT, WIN_NONE = WIN_COUNT
+    WIN_CALCULATOR, WIN_SHEET, WIN_DEVICES, WIN_VIEWER, WIN_COUNT, WIN_NONE = WIN_COUNT
 };
 /* Bounds of each window: its current bounds while it is open, and where it
  * reopens while it is closed. */
@@ -101,12 +104,14 @@ static struct { struct box r; } windows[WIN_COUNT] = {
     [WIN_CALCULATOR] = {{360, 130, 0, 0}},
     [WIN_SHEET] = {{120, 90, 0, 0}},
     [WIN_DEVICES] = {{200, 110, 0, 0}},
+    [WIN_VIEWER] = {{240, 100, 0, 0}},
 };
 /* The windows whose inside is C++ (ui/); the others are drawn here. */
 static const signed char window_app[WIN_COUNT] = {
     [WIN_TERMINAL] = -1, [WIN_DOCUMENT] = -1,
     [WIN_MEMORY] = UI_MEMORY, [WIN_SETTINGS] = UI_SETTINGS, [WIN_FILES] = UI_FILES,
     [WIN_CALCULATOR] = UI_CALCULATOR, [WIN_SHEET] = UI_SHEET, [WIN_DEVICES] = UI_DEVICES,
+    [WIN_VIEWER] = UI_VIEWER,
 };
 static int is_ui(int id) { return id >= 0 && id < WIN_COUNT && window_app[id] >= 0; }
 static enum ui_app ui_of(int id) { return (enum ui_app)window_app[id]; }
@@ -234,6 +239,19 @@ static int map_span(u64 physical, u64 virtual_address, usize pages)
     return 0;
 }
 
+static int map_wc_span(u64 physical, u64 virtual_address, usize pages)
+{
+    while (pages) {
+        usize n = 512UL - ((virtual_address >> 12) & 511UL);
+        if (n > pages) n = pages;
+        if (map_wc_pages_4k(physical, virtual_address, n)) return -1;
+        physical += n * HADEED_PAGE_SIZE;
+        virtual_address += n * HADEED_PAGE_SIZE;
+        pages -= n;
+    }
+    return 0;
+}
+
 static void display_init(void)
 {
     const volatile struct video_handoff *v =
@@ -251,7 +269,8 @@ static void display_init(void)
         physical + bytes > 0x100000000UL) fail("framebuffer_descriptor");
     screen_w = (int)v->width;
     screen_h = (int)v->height;
-    if (map_span(physical - offset, FB_VIRTUAL, pages)) fail("framebuffer_map");
+    memory_enable_wc_pat();
+    if (map_wc_span(physical - offset, FB_VIRTUAL, pages)) fail("framebuffer_map");
     framebuffer = (volatile u32 *)(usize)(FB_VIRTUAL + offset);
     framebuffer_stride = v->pitch / sizeof(u32);
 
@@ -262,6 +281,19 @@ static void display_init(void)
         fail("backbuffer_map");
     canvas = olivec_canvas((u32 *)(usize)BACK_VIRTUAL, SCREEN_W, SCREEN_H, SCREEN_W);
 
+}
+
+/* The Viewer's decoders work in pages of their own. Without them the desktop
+ * still starts, and the Viewer says it cannot show the file. */
+static void codec_memory_init(void)
+{
+    const usize pages = CODEC_ARENA_BYTES / HADEED_PAGE_SIZE;
+    const u64 physical = page_alloc(pages_to_order(pages));
+    if (!physical || map_span(physical, CODEC_VIRTUAL, pages)) {
+        debug_text("DESKTOP_CODEC_MEMORY=NONE\n");
+        return;
+    }
+    codec_arena_use((void *)(usize)CODEC_VIRTUAL);
 }
 
 /* Continues UEFI loader squares. Redraw from square 0 so the count
@@ -529,6 +561,8 @@ static void capture_line(const char *text)
     if (*text || captured.used == SHELL_TEXT_MAX) captured.full = 1;
     else captured.text[captured.used++] = '\n';
 }
+
+static void term_ai(const char *arg);
 
 /* Prints text, splitting it at newlines and wrapping long lines. */
 static void term_print(const char *text)
@@ -1265,9 +1299,9 @@ static void term_ring3_line(const char *line)
 }
 
 /* desktop/linker.ld loads the kernel at 1 MiB and asserts it is at most
- * 512 KiB; __kernel_file_end marks the end of the loaded bytes. */
+ * 1 MiB; __kernel_file_end marks the end of the loaded bytes. */
 #define KERNEL_LOAD_ADDRESS 0x00100000UL
-#define KERNEL_FILE_LIMIT 524288UL
+#define KERNEL_FILE_LIMIT 1048576UL
 extern const char __kernel_file_end[];
 
 /* about: what this desktop is and what it runs with, from live values. */
@@ -1329,6 +1363,7 @@ static void term_run(const char *cmd)
     if (str_eq(cmd, "help") || str_eq(cmd, "Get-Help") ||
         str_eq(cmd, "get-help") || str_eq(cmd, "?")) {
         term_print("help     this list\n"
+                   "ai       ai model.gguf your words: a language model on this machine\n"
                    "mem      physical memory from the Hadeed page allocator\n"
                    "uptime   time since boot, from the PIT at 100 Hz\n"
                    "date     date and time; tz +3 sets the time zone\n"
@@ -1462,6 +1497,8 @@ static void term_run(const char *cmd)
         set_ui(WIN_SHEET, 1);
     } else if (str_eq(cmd, "devices")) {
         set_ui(WIN_DEVICES, 1);
+    } else if ((arg = after_word(cmd, "ai"))) {
+        term_ai(arg);
     } else if ((arg = after_word(cmd, "open"))) {
         if (*arg) open_file(arg);
         else open_document();
@@ -1786,7 +1823,7 @@ static void term_key(char c)
 
 /* The commands Tab completes; the short name where there are several. */
 static const char *const term_commands[] = {
-    "about", "append", "audio", "calc", "cat", "clear", "cls", "date", "devices", "dhcp", "dir", "echo", "fetch",
+    "about", "ai", "append", "audio", "calc", "cat", "clear", "cls", "date", "devices", "dhcp", "dir", "echo", "fetch",
     "files", "free", "Get-ChildItem", "Get-Content", "Get-Date", "Get-Help", "Get-Memory",
     "Get-Uptime", "Get-Volume", "help", "ifconfig", "ipconfig", "lang", "ls", "mem", "memwin",
     "mkdir", "mkfile", "net", "nslookup", "open", "peinfo", "ping", "poweroff", "reboot",
@@ -1956,6 +1993,9 @@ static void debug_value(const char *name, u64 value)
 static int doc_whole = 1; /* the window holds all the bytes of the file it shows */
 static int doc_unsaved;
 
+static int has_extension(const char *name, const char *upper);
+static void set_ui(int id, int value);
+
 static void load_file(const char *name)
 {
     static u8 bytes[DOC_FILE_BYTES];
@@ -1984,7 +2024,7 @@ static void load_file(const char *name)
         debug_value("DESKTOP_DOCUMENT_PICTURE ", picture.width * (u64)picture.height);
     } else {
         picture.width = picture.height = 0;
-        if (document_load(&doc, bytes, size)) term_print("only the first 4096 bytes are shown");
+        if (document_load(&doc, bytes, size)) term_print("only the first 24576 bytes are shown");
         doc_unsaved = 0;
         doc_whole = size == (size_t)doc.length;
         for (size_t i = 0; i < size && doc_whole; ++i) doc_whole = bytes[i] == (u8)doc.text[i];
@@ -2006,6 +2046,16 @@ static void open_file(const char *name)
         {"Open another document?", "فتح مستند آخر؟"},
         {"The changes that were not saved will be lost.", "ستُفقد التغييرات التي لم تُحفظ."},
         {"Discard changes", "ترك التغييرات"}};
+    /* Pictures, pages and archives go to the Viewer, which only reads: the
+     * document and its unsaved changes stay as they are. */
+    static const char *const viewed[] = {".PNG", ".JPG", ".JPEG", ".BMP", ".GIF", ".HTM", ".HTML",
+                                         ".ZIP", ".DOCX", ".XLSX"};
+    for (unsigned i = 0; i < sizeof viewed / sizeof *viewed; ++i) {
+        if (!has_extension(name, viewed[i])) continue;
+        set_ui(WIN_VIEWER, 1);
+        ui_view(name);
+        return;
+    }
     append(wanted_file, 0, sizeof wanted_file, name);
     if (doc_unsaved) ui_ask(&question, open_wanted_file);
     else open_wanted_file();
@@ -2098,6 +2148,61 @@ static uint32_t win32_hook_file_delete(void *ctx, const char *path)
     (void)ctx;
     const struct fat32_fs *fs = win32_path_volume(path);
     return fs ? win32_fat32_error(fat32_unlink(fs, path)) : WIN32_ERROR_NOT_READY;
+}
+
+static void win32_info_from(const struct fat32_dirent *e, win32_path_info_t *out)
+{
+    /* The low bits of a FAT attribute are the Win32 ones; none is NORMAL. */
+    out->attributes = e->attr & 0x37U;
+    if (out->attributes == 0U) out->attributes = 0x80U;
+    out->size = e->size;
+    size_t i = 0U;
+    for (; e->name[i] != '\0' && i + 1U < sizeof out->name; ++i) out->name[i] = e->name[i];
+    out->name[i] = '\0';
+}
+
+static uint32_t win32_hook_path_info(void *ctx, const char *path, win32_path_info_t *out)
+{
+    (void)ctx;
+    struct fat32_dirent entry;
+    const struct fat32_fs *fs = win32_path_volume(path);
+    if (!fs) return WIN32_ERROR_NOT_READY;
+    const int rc = fat32_stat(fs, path, &entry);
+    if (rc == FAT32_OK) win32_info_from(&entry, out);
+    return win32_fat32_error(rc);
+}
+
+struct win32_dir_pick { uint32_t left; int found; win32_path_info_t *out; };
+
+static int win32_dir_pick_cb(const struct fat32_dirent *e, void *user)
+{
+    struct win32_dir_pick *pick = user;
+    if ((e->attr & FAT32_ATTR_VOLUME_ID) != 0U ||
+        (e->name[0] == '.' && (e->name[1] == '\0' || (e->name[1] == '.' && e->name[2] == '\0')))) return 0;
+    if (pick->left-- != 0U) return 0;
+    win32_info_from(e, pick->out);
+    pick->found = 1;
+    return 1;
+}
+
+static uint32_t win32_hook_dir_entry(void *ctx, const char *path, uint32_t index, win32_path_info_t *out)
+{
+    (void)ctx;
+    struct win32_dir_pick pick = { index, 0, out };
+    const struct fat32_fs *fs = win32_path_volume(path);
+    if (!fs) return WIN32_ERROR_NOT_READY;
+    const int rc = fat32_list_dir(fs, path, win32_dir_pick_cb, &pick);
+    if (pick.found) return WIN32_ERROR_SUCCESS;
+    return rc == FAT32_OK ? WIN32_ERROR_NO_MORE_FILES : win32_fat32_error(rc);
+}
+
+static uint32_t win32_hook_dir_create(void *ctx, const char *path)
+{
+    (void)ctx;
+    const struct fat32_fs *fs = win32_path_volume(path);
+    if (!fs) return WIN32_ERROR_NOT_READY;
+    const int rc = fat32_mkdir(fs, path);
+    return rc == FAT32_ERR_NOT_FOUND ? WIN32_ERROR_PATH_NOT_FOUND : win32_fat32_error(rc);
 }
 
 _Static_assert(WIN32_HOOK_WRITE_CREATE == FAT32_WRITE_CREATE, "file_write CREATE flag");
@@ -2371,6 +2476,98 @@ static void guest_output_show(void)
     draw(&guest);
 }
 
+#define AI_TOKENS 64
+#define AI_PROMPT 256
+
+/* One byte of the model's answer. A full line is broken at its last space, and
+ * never inside a UTF-8 character. */
+static void ai_byte(char c)
+{
+    if (c == '\n') { guest_line_end(); return; }
+    if ((unsigned char)c < 32U) return;
+    if (guest_line_len >= TERM_COLS - 4 && (c & 0xc0) != 0x80) {
+        usize space = guest_line_len;
+        while (space && guest_line[space - 1U] != ' ') --space;
+        const usize end = guest_line_len;
+        if (space) guest_line_len = space - 1U;
+        guest_line_end();
+        draw(&guest);
+        /* The word cut off starts the next line; it is still in the buffer. */
+        for (usize i = space; space && i < end; ++i) guest_line[guest_line_len++] = guest_line[i];
+    }
+    guest_line[guest_line_len++] = c;
+}
+
+static void ai_answer(struct llm *model, const char *words)
+{
+    static int tokens[AI_PROMPT];
+    const int count = llm_prompt(model, words, tokens, AI_PROMPT);
+    if (count <= 0) { term_print("ai: the question is too long"); return; }
+    const float *scores = 0;
+    for (int i = 0; i < count; ++i) {
+        scores = llm_eval(model, tokens[i]);
+        if (!scores) { term_print("ai: the question is too long"); return; }
+    }
+    u64 seed = 1U;
+    guest_line_len = 0;
+    for (int i = 0; scores && i < AI_TOKENS; ++i) {
+        const int token = llm_pick(model, scores, 0U, &seed);
+        if (llm_is_end(model, token)) break;
+        char piece[64];
+        const usize length = llm_piece(model, token, piece, sizeof piece);
+        for (usize b = 0; b < length; ++b) ai_byte(piece[b]);
+        scores = llm_eval(model, token);
+    }
+    if (guest_line_len) guest_line_end();
+}
+
+/* ai <model.gguf> <words>: runs the model on the processor. The file and the
+ * working memory are taken from the page allocator and given back after. */
+static void term_ai(const char *arg)
+{
+    char name[TERM_COLS + 1], path[TERM_COLS + 4];
+    usize n = 0;
+    while (arg[n] && arg[n] != ' ' && n < TERM_COLS) { name[n] = arg[n]; ++n; }
+    name[n] = '\0';
+    const char *words = arg + n;
+    while (*words == ' ') ++words;
+    if (!n || !*words) { term_print("usage: ai <model.gguf> <words>"); return; }
+    const struct fat32_fs *fs = drive_path(name, path, sizeof path);
+    if (!fs) { term_print("that drive has no mounted FAT32 volume"); return; }
+    struct fat32_dirent entry;
+    if (fat32_stat(fs, path, &entry) != FAT32_OK || !entry.size) {
+        term_print("ai: no such model file");
+        return;
+    }
+    const u32 file_order = pages_to_order(((u64)entry.size + HADEED_PAGE_SIZE - 1U) / HADEED_PAGE_SIZE);
+    const u64 file_phys = file_order <= HADEED_MAX_ORDER ? page_alloc(file_order) : 0U;
+    u32 work_order = 13U; /* 32 MiB, or less on a small machine */
+    u64 work_phys = 0U;
+    while (file_phys && !(work_phys = page_alloc(work_order)) && work_order > 10U) --work_order;
+    if (!work_phys) {
+        term_print("ai: not enough memory for this model");
+    } else {
+        u8 *const bytes = (u8 *)(usize)file_phys;
+        size_t size = 0U;
+        struct llm *model = 0;
+        term_print("ai: reading the model");
+        draw(&guest);
+        if (fat32_read_file(fs, path, bytes, (usize)HADEED_PAGE_SIZE << file_order, &size) != FAT32_OK) {
+            term_print("ai: cannot read the model");
+        } else {
+            const char *const wrong = llm_open(&model, bytes, size, (void *)(usize)work_phys,
+                                               (usize)HADEED_PAGE_SIZE << work_order);
+            debug_text("DESKTOP_AI ");
+            debug_text(wrong ? wrong : "READY");
+            debug_text("\n");
+            if (wrong) { term_print("ai:"); term_print(wrong); }
+            else { draw(&guest); ai_answer(model, words); debug_text("DESKTOP_AI_DONE\n"); }
+        }
+    }
+    if (work_phys) page_free(work_phys, work_order);
+    if (file_phys) page_free(file_phys, file_order);
+}
+
 /* The guest's window messages: each desktop poll is translated into a batch
  * (win32_input.c) and handed out one message per call. poll_input never
  * blocks; wait_input is where GetMessage sleeps while the queue is empty. */
@@ -2499,7 +2696,8 @@ static void run_win32_file(const char *name)
         win32_hook_file_create, win32_hook_file_sync, win32_hook_file_delete,
         win32_hook_file_write, win32_hook_text_measure, win32_hook_mem_text_out,
         win32_hook_fb_restore, win32_hook_fb_read_row, win32_hook_wait_input_for,
-        win32_hook_zone_minutes
+        win32_hook_zone_minutes, win32_hook_path_info, win32_hook_dir_entry,
+        win32_hook_dir_create
     };
     char path[TERM_COLS + 4];
     size_t size = 0U;
@@ -2759,6 +2957,7 @@ static void run_action(int action)
     case ACTION_CALCULATOR: set_ui(WIN_CALCULATOR, 1); break;
     case ACTION_SHEET: set_ui(WIN_SHEET, 1); break;
     case ACTION_DEVICES: set_ui(WIN_DEVICES, 1); break;
+    case ACTION_VIEWER: set_ui(WIN_VIEWER, 1); break;
     case ACTION_RESTART: request_power(0, 0); break;
     case ACTION_POWER_OFF: request_power(1, 0); break;
     default: break;
@@ -2768,14 +2967,14 @@ static void run_action(int action)
 static const int launcher_actions[LAUNCHER_ROWS] = {
     ACTION_MEMORY, ACTION_TERMINAL, ACTION_THEME, ACTION_LANGUAGE, ACTION_DOCUMENT,
     ACTION_FILES, ACTION_SETTINGS, ACTION_CALCULATOR, ACTION_SHEET, ACTION_DEVICES,
-    ACTION_RESTART, ACTION_POWER_OFF,
+    ACTION_VIEWER, ACTION_RESTART, ACTION_POWER_OFF,
 };
 
 static const char *const launcher_labels[LAUNCHER_ROWS][2] = {
     {"Memory", "الذاكرة"}, {"Terminal", "الطرفية"}, {"Theme", "المظهر"}, {"Language", "اللغة"},
     {"Document", "المستند"}, {"Files", "الملفات"}, {"Settings", "الإعدادات"},
     {"Calculator", "الحاسبة"}, {"Sheet", "الجداول"}, {"Devices", "الأجهزة"},
-    {"Restart", "إعادة التشغيل"}, {"Power off", "إيقاف التشغيل"},
+    {"Viewer", "العارض"}, {"Restart", "إعادة التشغيل"}, {"Power off", "إيقاف التشغيل"},
 };
 
 /* Whether a launcher row's English name holds what was typed. */
@@ -3593,7 +3792,12 @@ static void draw_task_item(const struct desktop_input *input, struct box b, cons
     if (active)
         fill(canvas, (struct box){b.x, b.y + b.h - TAB_INDICATOR_H, b.w, TAB_INDICATOR_H},
              PAL->accent);
-    text_centered(b, b.y + UI_BASELINE, label, PAL->text_primary);
+    /* Many tabs are narrow: a long name stops at the tab's edge. */
+    const int x0 = theme_clip.x0, y0 = theme_clip.y0, x1 = theme_clip.x1, y1 = theme_clip.y1;
+    theme_clip.x0 = b.x + 1 > x0 ? b.x + 1 : x0;
+    theme_clip.x1 = b.x + b.w - 1 < x1 ? b.x + b.w - 1 : x1;
+    if (theme_clip.x1 > theme_clip.x0) text_centered(b, b.y + UI_BASELINE, label, PAL->text_primary);
+    theme_clip.x0 = x0; theme_clip.y0 = y0; theme_clip.x1 = x1; theme_clip.y1 = y1;
 }
 
 static const char *window_title(int id)
@@ -3648,7 +3852,18 @@ static void draw_launcher(const struct desktop_input *input)
                            launcher_match(row);
         if (launcher_actions[row] == ACTION_RESTART)
             fill(canvas, (struct box){b.x, b.y, b.w, 1}, PAL->border_subtle);
-        text_leading(b, TEXT_INSET, b.y + LAUNCHER_BASELINE, launcher_labels[row][ui.rtl],
+        /* A mark before each application's name; the rest are commands. */
+        const int application = launcher_actions[row] != ACTION_THEME &&
+                                launcher_actions[row] != ACTION_LANGUAGE &&
+                                launcher_actions[row] != ACTION_RESTART &&
+                                launcher_actions[row] != ACTION_POWER_OFF;
+        if (application) {
+            const int x = ui.rtl ? b.x + b.w - TEXT_INSET - LAUNCHER_MARK : b.x + TEXT_INSET;
+            fill(canvas, (struct box){x, b.y + (b.h - LAUNCHER_MARK) / 2, LAUNCHER_MARK, LAUNCHER_MARK},
+                 usable ? PAL->accent : PAL->border_subtle);
+        }
+        text_leading(b, TEXT_INSET + LAUNCHER_MARK + LAUNCHER_MARK_GAP, b.y + LAUNCHER_BASELINE,
+                     launcher_labels[row][ui.rtl],
                      usable ? PAL->text_primary : PAL->text_muted);
     }
 }
@@ -4369,6 +4584,7 @@ void kmain(void)
     if (!usable_pages) fail("memory_map");
     heap_init();
     display_init();
+    codec_memory_init();
     boot_stage_mark(6);
     check_high_paging();
     boot_stage_mark(7);
