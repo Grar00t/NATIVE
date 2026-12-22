@@ -37,6 +37,8 @@ static int screen_w = 1024, screen_h = 768;
 #include "power.h"
 #include "pci.h"
 #include "document.h"
+#include "shell_line.h"
+#include "shell_text.h"
 #include "wm.h"
 #include "window_manager.h"
 #include "pe_info.h"
@@ -74,6 +76,8 @@ extern void pit_init_100hz(void);
 
 static Olivec_Canvas canvas;
 static int launcher_open;
+static char launcher_query[24]; /* typed while the launcher is open */
+static int launcher_query_len;
 static int panel_open, panel_month; /* months from the current one */
 static volatile u32 *framebuffer;
 static usize framebuffer_stride;
@@ -108,11 +112,14 @@ static int title_click_window = WIN_NONE, title_click_x, title_click_y;
 static struct { int theme; int rtl; } ui = {THEME_LIGHT, 1};
 #define TERM_COLS 64
 #define TERM_ROWS 15
+#define TERM_HISTORY 300
 #define TERM_LINE 20
-static char term_lines[TERM_ROWS][TERM_COLS + 1];
+static char term_lines[TERM_HISTORY][TERM_COLS + 1];
 static int term_count;
-static char term_input[TERM_COLS + 1];
-static int term_len;
+static int term_back; /* lines scrolled up from the newest */
+static struct shell_line term_edit;
+/* What the commands of a pipe print, instead of the window. */
+static struct { int on, full; size_t used; char text[SHELL_TEXT_MAX + 1U]; } captured;
 
 /* The document window: a text with a caret, or a picture. */
 #define DOC_NAME_CHARS 48
@@ -386,6 +393,17 @@ static int rtc_read(struct rtc_time *out)
     return 0;
 }
 
+/* The CMOS clock holds UTC; the desktop shows it in this zone. Win32 programs
+ * get UTC. */
+static int zone_minutes = 3 * 60;
+
+static int local_time(struct rtc_time *out)
+{
+    if (!rtc_read(out)) return 0;
+    rtc_shift(out, zone_minutes);
+    return 1;
+}
+
 static usize append(char *out, usize used, usize size, const char *s)
 {
     while (*s && used + 1 < size) out[used++] = *s++;
@@ -461,20 +479,35 @@ static const char *after_word(const char *line, const char *word)
 /* Adds one line to the terminal history, scrolling the oldest away. */
 static void term_line(const char *text, usize n)
 {
-    if (term_count == TERM_ROWS) {
-        for (int i = 1; i < TERM_ROWS; ++i)
+    if (term_count == TERM_HISTORY) {
+        for (int i = 1; i < TERM_HISTORY; ++i)
             for (int j = 0; j <= TERM_COLS; ++j) term_lines[i - 1][j] = term_lines[i][j];
         --term_count;
     }
-    usize i = 0;
-    for (; i < n && i < TERM_COLS; ++i) term_lines[term_count][i] = text[i];
-    term_lines[term_count][i] = '\0';
+    /* The terminal's font holds ASCII only: a tab shows as a space, any other
+     * character as one question mark. */
+    usize used = 0;
+    for (usize i = 0; i < n && used < TERM_COLS; ++i) {
+        const u8 c = (u8)text[i];
+        if (c == '\r' || (c & 0xc0U) == 0x80U) continue;
+        term_lines[term_count][used++] = c == '\t' ? ' ' : c < ' ' || c > '~' ? '?' : (char)c;
+    }
+    term_lines[term_count][used] = '\0';
     ++term_count;
+    term_back = 0;
+}
+
+static void capture_line(const char *text)
+{
+    while (*text && captured.used < SHELL_TEXT_MAX) captured.text[captured.used++] = *text++;
+    if (*text || captured.used == SHELL_TEXT_MAX) captured.full = 1;
+    else captured.text[captured.used++] = '\n';
 }
 
 /* Prints text, splitting it at newlines and wrapping long lines. */
 static void term_print(const char *text)
 {
+    if (captured.on) { capture_line(text); return; }
     while (1) {
         usize n = 0;
         while (text[n] && text[n] != '\n') ++n;
@@ -695,8 +728,50 @@ static void term_ls(const char *arg)
     }
     usize used = append_number(out, 0, sizeof out, ctx.entries);
     append(out, used, sizeof out, ctx.entries == 1 ? " entry" : " entries");
-    term_print(out);
+    if (!captured.on) term_print(out);
     debug_value("DESKTOP_LS entries=", ctx.entries);
+}
+
+/* cat PATH: a text file, line by line. */
+static void term_cat(const char *arg)
+{
+    char path[TERM_COLS + 4];
+    size_t size = 0;
+    if (!*arg) { term_print("usage: cat <file>"); return; }
+    const struct fat32_fs *fs = drive_path(arg, path, sizeof path);
+    if (!fs) { term_print("cat: that drive has no mounted FAT32 volume"); return; }
+    const u64 phys = page_alloc(4U); /* 64 KiB, the limit of open too */
+    if (!phys) { term_print("cat: out of memory"); return; }
+    char *const text = (char *)(usize)phys;
+    const int rc = fat32_read_file(fs, path, (u8 *)text, DOC_FILE_BYTES - 1U, &size);
+    if (rc != FAT32_OK) {
+        term_print(rc == FAT32_ERR_NOT_FOUND ? "cat: file not found"
+                   : rc == FAT32_ERR_IS_DIR ? "cat: that is a directory"
+                   : rc == FAT32_ERR_TOO_LARGE ? "cat: the file is over 64 KiB"
+                                               : "cat: disk read failed");
+    } else {
+        for (size_t i = 0; i < size; ++i) if (!text[i]) text[i] = '?';
+        if (size && text[size - 1U] == '\n') --size;
+        text[size] = '\0';
+        term_print(text);
+        debug_value("DESKTOP_CAT bytes=", size);
+    }
+    page_free(phys, 4U);
+}
+
+/* tz [+H[:MM]]: the zone the clock is shown in, until the next start. */
+static void term_zone(const char *arg)
+{
+    char out[RTC_ZONE_CHARS + 16];
+    char zone[RTC_ZONE_CHARS];
+    if (*arg && !rtc_parse_zone(arg, &zone_minutes)) {
+        term_print("usage: tz [+H[:MM]|-H[:MM]], as in tz +3");
+        return;
+    }
+    rtc_format_zone(zone_minutes, zone);
+    append(out, append(out, 0, sizeof out, "time zone "), sizeof out, zone);
+    term_print(out);
+    debug_text("DESKTOP_ZONE "); debug_text(zone); debug_text("\n");
 }
 
 /* The file commands: mkfile (create only), write, append, mkdir and rm. The
@@ -1230,7 +1305,7 @@ static void term_run(const char *cmd)
         term_print("help     this list\n"
                    "mem      physical memory from the Hadeed page allocator\n"
                    "uptime   time since boot, from the PIT at 100 Hz\n"
-                   "date     wall clock from the CMOS RTC\n"
+                   "date     date and time; tz +3 sets the time zone\n"
                    "ver      kernel and desktop build\n"
                    "about    build, renderer, display and memory figures\n"
                    "echo X   print X\n"
@@ -1240,6 +1315,7 @@ static void term_run(const char *cmd)
                    "open X   show text or picture X (D: unless X names C:)\n"
                    "win32 X  run PE32+ X (D: unless X names C:)\n"
                    "ls [P]   list directory P, C:\\ or D:\\ (dir, Get-ChildItem)\n"
+                   "cat P    print text file P (type, Get-Content)\n"
                    "mkfile   create file: mkfile <path> [text]\n"
                    "write P T   replace file P with text T; append P T adds\n"
                    "mkdir P  create directory P; rm P deletes a file\n"
@@ -1258,7 +1334,14 @@ static void term_run(const char *cmd)
                    "clear    clear the screen (cls, Clear-Host)\n"
                    "usb      USB ports and what is on them\n"
                    "reboot   write the disks and restart\n"
-                   "poweroff write the disks and switch the machine off");
+                   "poweroff write the disks and switch the machine off\n"
+                   "A | B    B works on the text A prints: grep findstr sort\n"
+                   "         uniq head tail wc, or the PowerShell names\n"
+                   "         Select-String Sort-Object Get-Unique\n"
+                   "         Select-Object Measure-Object Out-Null\n"
+                   "A > P    write what A prints to file P; >> adds to it\n"
+                   "keys     Tab completes, Up/Down and Ctrl+R recall,\n"
+                   "         Page Up/Down scroll, Ctrl+A E K U C L");
     } else if (str_eq(cmd, "Get-Memory") ||
                str_eq(cmd, "get-memory")) {
         native_get_memory();
@@ -1296,12 +1379,16 @@ static void term_run(const char *cmd)
                str_eq(cmd, "get-date")) {
         struct rtc_time now;
         char day[RTC_DATE_CHARS], hms[RTC_TIME_CHARS];
-        if (rtc_read(&now)) {
+        if (local_time(&now)) {
+            char zone[RTC_ZONE_CHARS];
             rtc_format_date(&now, day);
             rtc_format_time(&now, hms);
+            rtc_format_zone(zone_minutes, zone);
             used = append(out, 0, sizeof out, day);
             used = append(out, used, sizeof out, " ");
-            append(out, used, sizeof out, hms);
+            used = append(out, used, sizeof out, hms);
+            used = append(out, used, sizeof out, " ");
+            append(out, used, sizeof out, zone);
             term_print(out);
         } else {
             term_print("CMOS clock not readable");
@@ -1362,6 +1449,12 @@ static void term_run(const char *cmd)
         term_resolve(arg);
     } else if ((arg = after_word(cmd, "fetch"))) {
         term_fetch(arg);
+    } else if ((arg = after_word(cmd, "cat")) || (arg = after_word(cmd, "type")) ||
+               (arg = after_word(cmd, "gc")) || (arg = after_word(cmd, "Get-Content")) ||
+               (arg = after_word(cmd, "get-content"))) {
+        term_cat(arg);
+    } else if ((arg = after_word(cmd, "tz"))) {
+        term_zone(arg);
     } else if ((arg = after_word(cmd, "ls"))) {
         term_ls(arg);
     } else if ((arg = after_word(cmd, "mkfile"))) {
@@ -1418,7 +1511,7 @@ static void term_run(const char *cmd)
         else term_print("tone: 441 Hz played");
     } else if (str_eq(cmd, "clear") || str_eq(cmd, "cls") ||
                str_eq(cmd, "Clear-Host") || str_eq(cmd, "clear-host")) {
-        term_count = 0;
+        term_count = term_back = 0;
     } else if (str_eq(cmd, "reboot") ||
                str_eq(cmd, "Restart-Computer") ||
                str_eq(cmd, "restart-computer")) {
@@ -1429,10 +1522,75 @@ static void term_run(const char *cmd)
     } else if (str_eq(cmd, "usb")) {
         term_usb();
     } else {
+        const char *filter = NULL;
+        for (unsigned i = 0; !filter && (filter = shell_filter_name(i)) && !after_word(cmd, filter); ++i)
+            filter = NULL;
+        if (filter && after_word(cmd, filter)) {
+            used = append(out, 0, sizeof out, filter);
+            append(out, used, sizeof out, " works on the output of a command: cat FILE | ...");
+            term_print(out);
+            return;
+        }
         used = append(out, 0, sizeof out, "unknown command: ");
         used = append(out, used, sizeof out, cmd);
         append(out, used, sizeof out, "  (type help)");
         term_print(out);
+    }
+}
+
+/* Runs "a | b > file", or a single command as it stands. */
+static void term_pipeline(const char *line)
+{
+    static struct shell_pipeline p;
+    char out[TERM_COLS + 16];
+    const char *wrong = NULL;
+    int plain = 1;
+    for (const char *c = line; *c; ++c) plain &= *c != '|' && *c != '>';
+    if (plain) { term_run(line); return; }
+    if ((wrong = shell_parse(line, &p))) {
+        append(out, append(out, 0, sizeof out, "shell: "), sizeof out, wrong);
+        term_print(out);
+        return;
+    }
+    captured.used = 0;
+    captured.full = 0;
+    captured.on = 1;
+    term_run(p.stage[0]);
+    captured.on = 0;
+    if (captured.full) { term_print("shell: more than 32 KiB of output; nothing was done with it"); return; }
+    for (int i = 1; i < p.stages; ++i) {
+        const enum shell_filter_result rc = shell_filter(p.stage[i], captured.text, &captured.used, &wrong);
+        if (rc == SHELL_FILTER_OK) continue;
+        usize used = append(out, 0, sizeof out, "shell: ");
+        used = append(out, used, sizeof out, p.stage[i]);
+        used = append(out, used, sizeof out, ": ");
+        append(out, used, sizeof out, rc == SHELL_FILTER_USAGE ? wrong : "cannot stand after a pipe");
+        term_print(out);
+        return;
+    }
+    if (p.file) {
+        char path[TERM_COLS + 4];
+        const struct fat32_fs *fs = drive_path(p.file, path, sizeof path);
+        const int rc = !fs ? FAT32_ERR_READ_ONLY
+                     : fat32_write_file(fs, path, 0U, (const u8 *)captured.text, captured.used,
+                                        FAT32_WRITE_CREATE | (p.append ? FAT32_WRITE_APPEND : FAT32_WRITE_TRUNC));
+        usize used = append(out, 0, sizeof out, rc == FAT32_OK ? "wrote " : "shell: cannot write ");
+        used = append(out, used, sizeof out, path);
+        if (rc == FAT32_OK) {
+            used = append(out, used, sizeof out, ", ");
+            used = append_number(out, used, sizeof out, captured.used);
+            append(out, used, sizeof out, " bytes");
+        } else {
+            used = append(out, used, sizeof out, ", FAT32 error ");
+            append_number(out, used, sizeof out, (u64)rc);
+        }
+        term_print(out);
+        debug_line(out);
+    } else if (captured.used) {
+        if (captured.text[captured.used - 1U] == '\n') --captured.used;
+        captured.text[captured.used] = '\0';
+        term_print(captured.text);
+        debug_text("DESKTOP_PIPE "); debug_line(captured.text);
     }
 }
 
@@ -1559,49 +1717,132 @@ static void open_terminal(void)
 
 static void term_submit(const char *command)
 {
-    char echo[TERM_COLS + 16];
+    char echo[SHELL_LINE_MAX + 16];
+    char line[SHELL_LINE_MAX + 1]; /* command may be the input line, which a guest program reuses */
+    append(line, 0, sizeof line, command);
     usize used = append(echo, 0, sizeof echo, "hadeed> ");
     append(echo, used, sizeof echo, command);
     term_print(echo);
     debug_text("DESKTOP_TERMINAL_RUN ");
     debug_text(command);
     debug_text("\n");
-    term_run(command);
+    term_pipeline(line);
 }
 
 static void term_key(char c)
 {
-    if (c == '\b') {
-        if (term_len) term_input[--term_len] = '\0';
-    } else if (c == '\n') {
-        term_submit(term_input);
-        term_len = 0;
-        term_input[0] = '\0';
-    } else if (c >= ' ' && c <= '~' && term_len < TERM_COLS - 9) {
-        term_input[term_len++] = c;
-        term_input[term_len] = '\0';
-    }
+    term_back = 0;
+    if (c == '\b') shell_line_backspace(&term_edit);
+    else if (c == '\n') {
+        shell_line_remember(&term_edit);
+        term_submit(term_edit.text);
+        shell_line_clear(&term_edit);
+    } else (void)shell_line_insert(&term_edit, c);
 }
 
-/* Ctrl+C leaves the line in the output and starts a new one, Ctrl+U erases
- * it, Ctrl+L clears the output and keeps it. */
-static void term_control(unsigned key)
+/* The commands Tab completes; the short name where there are several. */
+static const char *const term_commands[] = {
+    "about", "append", "audio", "cat", "clear", "cls", "date", "dhcp", "dir", "echo", "fetch",
+    "files", "free", "Get-ChildItem", "Get-Content", "Get-Date", "Get-Help", "Get-Memory",
+    "Get-Uptime", "Get-Volume", "help", "ifconfig", "ipconfig", "lang", "ls", "mem", "memwin",
+    "mkdir", "mkfile", "net", "nslookup", "open", "peinfo", "ping", "poweroff", "reboot",
+    "repair", "resolve", "Resolve-DnsName", "Restart-Computer", "ring3", "rm", "settings",
+    "shutdown", "Stop-Computer", "sync", "Test-Connection", "theme", "tone", "type", "tz",
+    "uname", "uptime", "usb", "ver", "volume", "win32", "write", "Write-Output",
+};
+
+static int match_file(const struct fat32_dirent *entry, void *user)
 {
-    if (key == DESKTOP_KEY_CLEAR) {
-        term_count = 0;
-        debug_text("DESKTOP_TERMINAL_CLEAR\n");
-        return;
+    char name[sizeof entry->name + 2];
+    if (entry->name[0] == '.') return 0;
+    append(name, append(name, 0, sizeof name, entry->name), sizeof name,
+           entry->attr & FAT32_ATTR_DIRECTORY ? "\\" : "");
+    shell_match(user, name);
+    return 0;
+}
+
+/* Tab: completes the word before the caret as far as its matches agree, and
+ * lists them when that adds nothing. */
+static void term_complete(void)
+{
+    static struct shell_matches m;
+    static char word[SHELL_LINE_MAX + 1];
+    enum shell_word kind;
+    char path[TERM_COLS + 4];
+    int start = shell_line_word(&term_edit, &kind), n = 0, name = 0;
+    for (int i = start; i < term_edit.caret; ++i) {
+        word[n++] = term_edit.text[i];
+        if (word[n - 1] == '\\' || word[n - 1] == ':') name = n;
     }
-    if (key == DESKTOP_KEY_LINE_CANCEL) {
-        char line[TERM_COLS + 16];
+    word[n] = '\0';
+    m = (struct shell_matches){.want = word + (kind == SHELL_WORD_ARGUMENT ? name : 0)};
+    if (kind == SHELL_WORD_COMMAND) {
+        for (usize i = 0; i < sizeof term_commands / sizeof term_commands[0]; ++i)
+            shell_match(&m, term_commands[i]);
+    } else if (kind == SHELL_WORD_FILTER) {
+        const char *filter;
+        for (unsigned i = 0; (filter = shell_filter_name(i)); ++i) shell_match(&m, filter);
+    } else {
+        char folder[SHELL_LINE_MAX + 1];
+        append(folder, 0, (usize)name + 1U, word);
+        const struct fat32_fs *fs = drive_path(folder, path, sizeof path);
+        if (!fs || fat32_list_dir(fs, path, match_file, &m) != FAT32_OK) return;
+        start += name;
+    }
+    if (!m.count) return;
+    const int had = term_edit.length;
+    if (!shell_line_replace(&term_edit, start, m.common)) return;
+    int end = 0;
+    while (m.common[end]) ++end;
+    if (m.count == 1 && end && m.common[end - 1] != '\\' && !term_edit.text[term_edit.caret])
+        (void)shell_line_insert(&term_edit, ' ');
+    else if (m.count > 1 && term_edit.length == had) term_print(m.list);
+    debug_text("DESKTOP_COMPLETE "); debug_line(term_edit.text);
+}
+
+/* The editing keys. Ctrl+C leaves the line in the output and starts a new
+ * one, Ctrl+U erases it, Ctrl+L clears the output and keeps it. Returns 0 for
+ * a key that means nothing here. */
+static int term_control(unsigned key, int ctrl)
+{
+    const int most = term_count > TERM_ROWS ? term_count - TERM_ROWS : 0;
+    switch (key) {
+    case DESKTOP_KEY_CLEAR:
+        term_count = term_back = 0;
+        debug_text("DESKTOP_TERMINAL_CLEAR\n");
+        return 1;
+    case DESKTOP_KEY_LINE_CANCEL: {
+        char line[SHELL_LINE_MAX + 16];
         usize used = append(line, 0, sizeof line, "hadeed> ");
-        used = append(line, used, sizeof line, term_input);
+        used = append(line, used, sizeof line, term_edit.text);
         append(line, used, sizeof line, "^C");
         term_print(line);
+    } /* fall through */
+    case DESKTOP_KEY_LINE_ERASE:
+        shell_line_clear(&term_edit);
+        debug_text("DESKTOP_TERMINAL_LINE_EMPTY\n");
+        return 1;
+    case DESKTOP_KEY_LEFT: shell_line_move(&term_edit, ctrl ? SHELL_WORD_LEFT : SHELL_LEFT); return 1;
+    case DESKTOP_KEY_RIGHT: shell_line_move(&term_edit, ctrl ? SHELL_WORD_RIGHT : SHELL_RIGHT); return 1;
+    case DESKTOP_KEY_UP: shell_line_move(&term_edit, SHELL_OLDER); break;
+    case DESKTOP_KEY_DOWN: shell_line_move(&term_edit, SHELL_NEWER); break;
+    case DESKTOP_KEY_LINE_START:
+    case DESKTOP_KEY_HOME: shell_line_move(&term_edit, SHELL_HOME); return 1;
+    case DESKTOP_KEY_END: shell_line_move(&term_edit, SHELL_END); return 1;
+    case DESKTOP_KEY_DELETE: shell_line_delete(&term_edit); return 1;
+    case DESKTOP_KEY_LINE_CUT: shell_line_cut_end(&term_edit); break;
+    case DESKTOP_KEY_SEARCH: (void)shell_line_search(&term_edit); break;
+    case DESKTOP_KEY_TAB: term_complete(); return 1;
+    case DESKTOP_KEY_PAGE_UP:
+        term_back = term_back + TERM_ROWS - 1 < most ? term_back + TERM_ROWS - 1 : most;
+        return 1;
+    case DESKTOP_KEY_PAGE_DOWN:
+        term_back = term_back > TERM_ROWS - 1 ? term_back - (TERM_ROWS - 1) : 0;
+        return 1;
+    default: return 0;
     }
-    term_len = 0;
-    term_input[0] = '\0';
-    debug_text("DESKTOP_TERMINAL_LINE_EMPTY\n");
+    debug_text("DESKTOP_TERMINAL_LINE "); debug_line(term_edit.text);
+    return 1;
 }
 
 static void set_window(int value)
@@ -1663,6 +1904,9 @@ static void debug_value(const char *name, u64 value)
 }
 
 /* Opens a file of disk D. The contents decide whether it is a picture. */
+static int doc_whole = 1; /* the window holds all the bytes of the file it shows */
+static int doc_unsaved;
+
 static void open_file(const char *name)
 {
     static u8 bytes[DOC_FILE_BYTES];
@@ -1692,10 +1936,14 @@ static void open_file(const char *name)
     } else {
         picture.width = picture.height = 0;
         if (document_load(&doc, bytes, size)) term_print("only the first 4096 bytes are shown");
+        doc_unsaved = 0;
+        doc_whole = size == (size_t)doc.length;
+        for (size_t i = 0; i < size && doc_whole; ++i) doc_whole = bytes[i] == (u8)doc.text[i];
         doc_top_line = 0;
         debug_value("DESKTOP_DOCUMENT_TEXT ", (u64)doc.length);
     }
     append(doc_name, 0, sizeof doc_name, name);
+    if (!str_eq(doc_name, name)) doc_whole = 0; /* the name was cut */
     update_document();
     open_document();
 }
@@ -1965,8 +2213,7 @@ static uint32_t win32_hook_console_read(void *ctx, char *buf, size_t cap, size_t
     if (buf == NULL || cap == 0U || out_len == NULL)
         return WIN32_ERROR_INVALID_PARAMETER;
     win32_guest_input_ready();
-    term_len = 0;
-    term_input[0] = '\0';
+    shell_line_clear(&term_edit);
     draw(&guest);
     for (;;) {
         desktop_input_poll(&guest);
@@ -1974,24 +2221,21 @@ static uint32_t win32_hook_console_read(void *ctx, char *buf, size_t cap, size_t
         for (unsigned i = 0; i < guest.text_len; ++i) {
             const char c = guest.text[i];
             if (c == '\b') {
-                if (term_len) term_input[--term_len] = '\0';
+                shell_line_backspace(&term_edit);
                 changed = 1;
             } else if (c == '\n') {
                 size_t n = 0U;
-                while (term_input[n] && n + 1U < cap) {
-                    buf[n] = term_input[n];
+                while (term_edit.text[n] && n + 1U < cap) {
+                    buf[n] = term_edit.text[n];
                     ++n;
                 }
                 buf[n++] = '\n';
-                term_print(term_input);
-                term_len = 0;
-                term_input[0] = '\0';
+                term_print(term_edit.text);
+                shell_line_clear(&term_edit);
                 draw(&guest);
                 *out_len = n;
                 return WIN32_ERROR_SUCCESS;
-            } else if (c >= ' ' && c <= '~' && term_len < TERM_COLS - 9) {
-                term_input[term_len++] = c;
-                term_input[term_len] = '\0';
+            } else if (shell_line_insert(&term_edit, c)) {
                 changed = 1;
             }
         }
@@ -2078,6 +2322,7 @@ static void run_win32_file(const char *name)
 static void document_key(char c)
 {
     if (picture.width) return;
+    doc_unsaved = 1;
     if (c == '\b') document_backspace(&doc);
     else if (c == '\n') (void)document_insert(&doc, '\n');
     else if (doc_arabic_keys) (void)document_insert_arabic_key(&doc, c);
@@ -2096,6 +2341,68 @@ static void show_notice(const char *text)
 }
 
 static int notice_shown(void) { return notice_end != 0UL; }
+
+/* Ctrl+N: an empty document without a file. Text that was not saved goes only
+ * on a second press while the warning shows. */
+static void new_document(void)
+{
+    static u64 confirm_until;
+    if (doc_unsaved && g_ticks >= confirm_until) {
+        confirm_until = g_ticks + NOTICE_TICKS;
+        show_notice(ui.rtl ? "لم يُحفظ المستند. كرر الطلب للمتابعة."
+                           : "Not saved yet. Ctrl+S saves; Ctrl+N again discards.");
+        return;
+    }
+    confirm_until = 0UL;
+    doc_unsaved = 0;
+    doc_whole = 1;
+    doc_name[0] = '\0';
+    doc_top_line = 0;
+    picture.width = picture.height = 0;
+    (void)document_load(&doc, (const unsigned char *)"", 0U);
+    update_document();
+    debug_text("DESKTOP_DOCUMENT_NEW\n");
+}
+
+#define NEW_DOCUMENTS 99U
+
+/* Ctrl+S: writes the document to its file, or a new one to D:\DOCn.TXT. A
+ * file the window could not hold whole is left alone. */
+static void save_document(void)
+{
+    char path[TERM_COLS + 4];
+    char name[DOC_NAME_CHARS];
+    int rc = FAT32_ERR_READ_ONLY;
+    if (picture.width || !doc_whole) {
+        show_notice(ui.rtl ? "لا يمكن حفظ هذا الملف: لم يُقرأ كاملا كنص."
+                           : "Not saved: this file was not read whole as text.");
+        return;
+    }
+    if (doc_name[0]) {
+        const struct fat32_fs *fs = drive_path(doc_name, path, sizeof path);
+        if (fs) rc = fat32_write_file(fs, path, 0U, (const u8 *)doc.text, (size_t)doc.length,
+                                      FAT32_WRITE_CREATE | FAT32_WRITE_TRUNC);
+    } else {
+        for (unsigned n = 1U; n <= NEW_DOCUMENTS; ++n) {
+            usize used = append(name, 0, sizeof name, "DOC");
+            used = append_number(name, used, sizeof name, n);
+            append(name, used, sizeof name, ".TXT");
+            const struct fat32_fs *fs = drive_path(name, path, sizeof path);
+            if (!fs) break;
+            rc = fat32_create_file(fs, path, (const u8 *)doc.text, (size_t)doc.length);
+            if (rc != FAT32_ERR_EXISTS) break;
+        }
+        if (rc == FAT32_OK) append(doc_name, 0, sizeof doc_name, name);
+    }
+    if (rc == FAT32_OK) {
+        doc_unsaved = 0;
+        show_notice(ui.rtl ? "حُفظ المستند." : "The document was saved.");
+        debug_text("DESKTOP_DOCUMENT_SAVED "); debug_line(path);
+    } else {
+        show_notice(ui.rtl ? "تعذر حفظ المستند على القرص." : "The disk did not take the document.");
+        debug_value("DESKTOP_DOCUMENT_SAVE_ERROR ", (u64)rc);
+    }
+}
 
 /* Writes what the disks still hold in their caches, then restarts or switches
  * off. When a disk refuses, the first request says so and only a second one
@@ -2136,6 +2443,8 @@ static void set_launcher(int value)
     if (value) set_panel(0);
     if (launcher_open == value) return;
     launcher_open = value;
+    launcher_query_len = 0;
+    launcher_query[0] = '\0';
     debug_text(value ? "DESKTOP_LAUNCHER_OPEN\n" : "DESKTOP_LAUNCHER_CLOSE\n");
 }
 
@@ -2191,6 +2500,46 @@ static const int launcher_actions[LAUNCHER_ROWS] = {
     ACTION_MEMORY, ACTION_TERMINAL, ACTION_THEME, ACTION_LANGUAGE, ACTION_DOCUMENT,
     ACTION_FILES, ACTION_SETTINGS, ACTION_RESTART, ACTION_POWER_OFF,
 };
+
+static const char *const launcher_labels[LAUNCHER_ROWS][2] = {
+    {"Memory", "الذاكرة"}, {"Terminal", "الطرفية"}, {"Theme", "المظهر"}, {"Language", "اللغة"},
+    {"Document", "المستند"}, {"Files", "الملفات"}, {"Settings", "الإعدادات"},
+    {"Restart", "إعادة التشغيل"}, {"Power off", "إيقاف التشغيل"},
+};
+
+/* Whether a launcher row's English name holds what was typed. */
+static int launcher_match(int row)
+{
+    for (const char *at = launcher_labels[row][0]; *at; ++at) {
+        int n = 0;
+        while (launcher_query[n] && at[n] && (at[n] | 0x20) == (launcher_query[n] | 0x20)) ++n;
+        if (!launcher_query[n]) return 1;
+    }
+    return 0;
+}
+
+static int launcher_first_match(void)
+{
+    for (int row = 0; row < LAUNCHER_ROWS; ++row) if (launcher_match(row)) return row;
+    return -1;
+}
+
+static void launcher_key(char c)
+{
+    if (c == '\b') {
+        if (launcher_query_len) launcher_query[--launcher_query_len] = '\0';
+    } else if (c == '\n') {
+        const int row = launcher_query_len ? launcher_first_match() : -1;
+        if (row < 0) return;
+        set_launcher(0);
+        run_action(launcher_actions[row]);
+        return;
+    } else if (launcher_query_len + 1 < (int)sizeof launcher_query) {
+        launcher_query[launcher_query_len++] = c;
+        launcher_query[launcher_query_len] = '\0';
+    }
+    debug_text("DESKTOP_LAUNCHER_QUERY "); debug_line(launcher_query);
+}
 
 static struct box memory_rect(void) { return windows[WIN_MEMORY].r; }
 static struct box terminal_rect(void) { return windows[WIN_TERMINAL].r; }
@@ -2469,6 +2818,76 @@ static void click_window(int id, int x, int y)
     else if (id == WIN_FILES) click_files(x, y);
 }
 
+/* The window whose taskbar tab is at a point, or WIN_NONE. */
+static const int tab_slot[WIN_COUNT] = {
+    [WIN_MEMORY] = TASK_MEMORY, [WIN_TERMINAL] = TASK_TERMINAL, [WIN_DOCUMENT] = TASK_DOCUMENT,
+    [WIN_SETTINGS] = TASK_SETTINGS, [WIN_FILES] = TASK_FILES,
+};
+
+static int tab_at(int x, int y)
+{
+    for (int id = 0; id < WIN_COUNT; ++id)
+        if ((id == WIN_MEMORY || id == WIN_TERMINAL || window_open(id)) &&
+            box_has(task_box(tab_slot[id], ui.rtl), x, y)) return id;
+    return WIN_NONE;
+}
+
+/* The menu of a taskbar tab: open or restore, maximize, minimize, close. */
+enum tab_menu_row { TAB_SHOW, TAB_MAXIMIZE, TAB_MINIMIZE, TAB_CLOSE };
+_Static_assert(TAB_CLOSE + 1 == TAB_MENU_ROWS, "one tab menu row per command");
+static int tab_menu = WIN_NONE;
+
+static struct box tab_menu_box(void)
+{
+    return layout_tab_menu(task_box(tab_slot[tab_menu], ui.rtl), SCREEN_H, ui.rtl);
+}
+
+static int tab_menu_usable(int row)
+{
+    const int mode = window_mode(tab_menu);
+    if (row == TAB_SHOW) return mode != WM_NORMAL;
+    if (row == TAB_MAXIMIZE) return mode == WM_NORMAL;
+    if (row == TAB_MINIMIZE) return mode == WM_NORMAL || mode == WM_MAXIMIZED;
+    return mode >= 0;
+}
+
+static void set_tab_menu(int id)
+{
+    if (tab_menu == id) return;
+    tab_menu = id;
+    if (id == WIN_NONE) debug_text("DESKTOP_TAB_MENU_CLOSE\n");
+    else {
+        set_launcher(0);
+        set_panel(0);
+        debug_value("DESKTOP_TAB_MENU ", (u64)id);
+    }
+}
+
+static void run_tab_menu(int id, int row)
+{
+    if (row == TAB_MAXIMIZE) maximize_window(id);
+    else if (row == TAB_MINIMIZE) minimize_window(id);
+    else if (row == TAB_CLOSE) close_window(id);
+    else if (window_open(id)) restore_window(id);
+    else if (id == WIN_MEMORY) open_memory();
+    else open_terminal();
+}
+
+/* GUI+Left and GUI+Right: the window at that edge of the screen, its size
+ * kept, since the windows are drawn for one size. */
+static void move_to_edge(int id, int right)
+{
+    struct wm_rect r;
+    if (id == WIN_NONE) return;
+    if (window_mode(id) == WM_MAXIMIZED) restore_window(id);
+    if (wm_bounds(&shell_wm, (uint32_t)id, &r) != 0) return;
+    r.x = right ? SCREEN_W - r.w : 0;
+    if (wm_move(&shell_wm, (uint32_t)id, r) != 0) return;
+    sync_window_bounds(id);
+    dragging = 0;
+    debug_value(right ? "DESKTOP_WINDOW_RIGHT " : "DESKTOP_WINDOW_LEFT ", (u64)id);
+}
+
 static void click_taskbar(int x, int y)
 {
     if (box_has(task_box(TASK_MEMORY, ui.rtl), x, y)) {
@@ -2534,6 +2953,18 @@ static void show_desktop(void)
  * taskbar, windows, desktop icons. */
 static void click(int x, int y)
 {
+    if (tab_menu != WIN_NONE) {
+        const int id = tab_menu;
+        const struct box menu = tab_menu_box();
+        for (int row = 0; row < TAB_MENU_ROWS; ++row)
+            if (box_has(tab_menu_row_box(menu, row), x, y) && tab_menu_usable(row)) {
+                set_tab_menu(WIN_NONE);
+                run_tab_menu(id, row);
+                return;
+            }
+        if (box_has(menu, x, y)) return;
+        set_tab_menu(WIN_NONE);
+    }
     if (box_has(task_box(TASK_CLOCK, ui.rtl), x, y)) {
         const int open = !panel_open;
         set_launcher(0);
@@ -2711,17 +3142,27 @@ static void draw_terminal(const struct desktop_input *input)
     fill(canvas, (struct box){r.x + 1, r.y + TITLE_H, r.w - 2, r.h - TITLE_H - 1}, PAL->term_bg);
     const int left = r.x + TEXT_INSET;
     int baseline = r.y + TERM_FIRST_BASELINE;
-    for (int i = 0; i < term_count; ++i, baseline += TERM_LINE)
+    const int first = term_count > TERM_ROWS ? term_count - TERM_ROWS - term_back : 0;
+    for (int i = first; i < term_count && i < first + TERM_ROWS; ++i, baseline += TERM_LINE)
         if (term_lines[i][0])
             write_text_in(&face_mono, left, baseline, ALIGN_LEFT, TEXT_LTR, term_lines[i],
                           after_word(term_lines[i], "hadeed>") ? PAL->term_prompt : PAL->term_fg);
     write_text_in(&face_mono, left, baseline, ALIGN_LEFT, TEXT_LTR, "hadeed>", PAL->term_prompt);
     const int input_x = left + mono_width("hadeed> ");
-    if (term_len)
-        write_text_in(&face_mono, input_x, baseline, ALIGN_LEFT, TEXT_LTR, term_input, PAL->term_fg);
-    if (top_window() == WIN_TERMINAL && (g_ticks / 50UL) % 2UL == 0UL)
-        fill(canvas, (struct box){input_x + mono_width(term_input), baseline - CARET_ASCENT,
-                                  CARET_W, CARET_H}, PAL->term_fg);
+    /* A line longer than the window scrolls sideways to keep the caret in it. */
+    const int columns = TERM_COLS - 8;
+    const int shift = term_edit.caret >= columns ? term_edit.caret - columns + 1 : 0;
+    char shown[TERM_COLS + 1];
+    append(shown, 0, (usize)columns + 1U, term_edit.text + shift);
+    if (shown[0])
+        write_text_in(&face_mono, input_x, baseline, ALIGN_LEFT, TEXT_LTR, shown, PAL->term_fg);
+    if (top_window() == WIN_TERMINAL && (g_ticks / 50UL) % 2UL == 0UL) {
+        shown[term_edit.caret - shift] = '\0';
+        /* A block after the text, a bar between two characters. */
+        fill(canvas, (struct box){input_x + mono_width(shown), baseline - CARET_ASCENT,
+                                  term_edit.caret == term_edit.length ? CARET_W : 2, CARET_H},
+             PAL->term_fg);
+    }
 }
 
 static void draw_picture(struct box body)
@@ -3032,7 +3473,7 @@ static void draw_taskbar(const struct desktop_input *input)
                    ui.theme == THEME_DARK ? tr("Dark", "داكن") : tr("Light", "فاتح"), 0);
     char clock[RTC_TIME_CHARS] = "--:--:--";
     struct rtc_time now;
-    if (rtc_read(&now)) rtc_format_time(&now, clock);
+    if (local_time(&now)) rtc_format_time(&now, clock);
     const struct box tray = task_box(TASK_CLOCK, ui.rtl);
     write_text_in(&face_ui, tray.x + tray.w / 2, tray.y + UI_BASELINE, ALIGN_CENTER, TEXT_LTR,
                   clock, PAL->text_primary);
@@ -3043,18 +3484,39 @@ static void draw_launcher(const struct desktop_input *input)
     const struct box menu = layout_launcher_menu(SCREEN_W, SCREEN_H, ui.rtl);
     fill(canvas, menu, PAL->bg_surface);
     frame(canvas, menu, PAL->border_control);
-    const char *labels[LAUNCHER_ROWS] = {
-        tr("Memory", "الذاكرة"), tr("Terminal", "الطرفية"),
-        tr("Theme", "المظهر"), tr("Language", "اللغة"), tr("Document", "المستند"),
-        tr("Files", "الملفات"), tr("Settings", "الإعدادات"),
-        tr("Restart", "إعادة التشغيل"), tr("Power off", "إيقاف التشغيل"),
-    };
+    const int found = launcher_query_len ? launcher_first_match() : -1;
+    if (launcher_query_len) {
+        const struct box search = layout_launcher_search(SCREEN_W, SCREEN_H, ui.rtl);
+        fill(canvas, search, PAL->bg_surface);
+        frame(canvas, search, PAL->accent);
+        write_text_in(&face_mono, search.x + TEXT_INSET, search.y + LAUNCHER_BASELINE, ALIGN_LEFT,
+                      TEXT_LTR, launcher_query, PAL->text_primary);
+    }
     for (int row = 0; row < LAUNCHER_ROWS; ++row) {
         const struct box b = launcher_row_box(row, ui.rtl);
-        if (box_has(b, input->x, input->y)) fill(canvas, b, PAL->bg_panel);
-        const int usable = launcher_actions[row] != ACTION_POWER_OFF || power_can_off();
+        if (row == found || box_has(b, input->x, input->y)) fill(canvas, b, PAL->bg_panel);
+        const int usable = (launcher_actions[row] != ACTION_POWER_OFF || power_can_off()) &&
+                           launcher_match(row);
         if (launcher_actions[row] == ACTION_RESTART)
             fill(canvas, (struct box){b.x, b.y, b.w, 1}, PAL->border_subtle);
+        text_leading(b, TEXT_INSET, b.y + LAUNCHER_BASELINE, launcher_labels[row][ui.rtl],
+                     usable ? PAL->text_primary : PAL->text_muted);
+    }
+}
+
+static void draw_tab_menu(const struct desktop_input *input)
+{
+    const struct box menu = tab_menu_box();
+    const char *labels[TAB_MENU_ROWS] = {
+        window_open(tab_menu) ? tr("Restore", "استعادة") : tr("Open", "فتح"),
+        tr("Maximize", "تكبير"), tr("Minimize", "تصغير"), tr("Close", "إغلاق"),
+    };
+    fill(canvas, menu, PAL->bg_surface);
+    frame(canvas, menu, PAL->border_control);
+    for (int row = 0; row < TAB_MENU_ROWS; ++row) {
+        const struct box b = tab_menu_row_box(menu, row);
+        const int usable = tab_menu_usable(row);
+        if (usable && box_has(b, input->x, input->y)) fill(canvas, b, PAL->bg_panel);
         text_leading(b, TEXT_INSET, b.y + LAUNCHER_BASELINE, labels[row],
                      usable ? PAL->text_primary : PAL->text_muted);
     }
@@ -3085,7 +3547,7 @@ static void draw_calendar(const struct desktop_input *input, struct box panel)
         {"Thu", "خ"}, {"Fri", "ج"}, {"Sat", "س"}};
     struct rtc_time now;
     char text[48];
-    if (!rtc_read(&now)) {
+    if (!local_time(&now)) {
         text_leading(panel, PANEL_PAD, panel.y + 22, tr("The clock cannot be read", "تعذرت قراءة الساعة"),
                      PAL->text_muted);
         return;
@@ -3215,6 +3677,9 @@ static void cursor_move(int cx, int cy)
 static int hover_id(int x, int y)
 {
     int id = 1;
+    if (tab_menu != WIN_NONE)
+        for (int row = 0; row < TAB_MENU_ROWS; ++row)
+            if (box_has(tab_menu_row_box(tab_menu_box(), row), x, y)) return -1 - row;
     static const int fixed_slots[] = {
         TASK_START, TASK_MEMORY, TASK_TERMINAL, TASK_LANGUAGE, TASK_THEME,
     };
@@ -3344,6 +3809,7 @@ static void draw_area(const struct desktop_input *input, struct box damage)
     theme_clip_set(damage);
     if (launcher_open) draw_launcher(input);
     if (panel_open) draw_panel(input);
+    if (tab_menu != WIN_NONE) draw_tab_menu(input);
     if (notice_shown()) draw_notice();
     theme_clip_open();
     const int old_x = cursor_x, old_y = cursor_y;
@@ -3849,7 +4315,7 @@ void kmain(void)
     {
         struct rtc_time boot_time;
         char day[RTC_DATE_CHARS], hms[RTC_TIME_CHARS];
-        if (rtc_read(&boot_time)) {
+        if (local_time(&boot_time)) {
             rtc_format_date(&boot_time, day);
             rtc_format_time(&boot_time, hms);
             debug_text("DESKTOP_CLOCK "); debug_text(day);
@@ -3878,9 +4344,14 @@ void kmain(void)
             debug_text("PS2_INTERRUPTS=PASS\n");
             irq_reported = 1;
         }
+        const int launcher_before = launcher_open;
         const int focus = launcher_open ? WIN_NONE : top_window();
         const int editing = focus == WIN_DOCUMENT;
         const int typing = focus == WIN_TERMINAL || editing;
+        if (launcher_open && input.text_len) {
+            for (unsigned i = 0; i < input.text_len && launcher_open; ++i) launcher_key(input.text[i]);
+            changed = 1;
+        }
         if (typing && input.text_len) {
             for (unsigned i = 0; i < input.text_len; ++i) {
                 if (editing) document_key(input.text[i]);
@@ -3903,12 +4374,37 @@ void kmain(void)
             update_document();
             changed = 1;
         }
+        const int ctrl = (input.modifiers & INPUT_MOD_CTRL) != 0U;
+        if (editing && !picture.width &&
+            (input.key == DESKTOP_KEY_HOME || input.key == DESKTOP_KEY_END || input.key == DESKTOP_KEY_DELETE)) {
+            const struct document_line line = doc.line[document_cursor_line(&doc)];
+            if (input.key == DESKTOP_KEY_HOME) doc.cursor = ctrl ? 0 : line.start;
+            else if (input.key == DESKTOP_KEY_END) {
+                /* The end of every line but the last is the start of the next. */
+                const int last = ctrl || line.end == doc.length;
+                doc.cursor = last ? doc.length : line.end;
+                if (!last || (!ctrl && line.end > line.start && doc.text[line.end - 1] == '\n'))
+                    document_step(&doc, 0);
+            } else {
+                const int at = doc.cursor;
+                document_step(&doc, 1);
+                if (doc.cursor != at) { document_backspace(&doc); doc_unsaved = 1; }
+                debug_value("DESKTOP_DOCUMENT_BYTES ", (u64)doc.length);
+            }
+            update_document();
+            changed = 1;
+        }
+        if (focus == WIN_TERMINAL && term_control(input.key, ctrl)) {
+            input.key = DESKTOP_KEY_NONE;
+            changed = 1;
+        }
         switch (input.key) {
         case DESKTOP_KEY_MEMORY:
-            if (!typing) { set_window(!window_visible(WIN_MEMORY)); changed = 1; }
+            if (!typing && !launcher_open) { set_window(!window_visible(WIN_MEMORY)); changed = 1; }
             break;
         case DESKTOP_KEY_ESCAPE:
-            if (launcher_open) set_launcher(0);
+            if (tab_menu != WIN_NONE) set_tab_menu(WIN_NONE);
+            else if (launcher_open) set_launcher(0);
             else if (panel_open) set_panel(0);
             else close_window(top_window());
             changed = 1;
@@ -3934,7 +4430,19 @@ void kmain(void)
                 changed = 1;
             }
             break;
+        case DESKTOP_KEY_EDGE_LEFT:
+        case DESKTOP_KEY_EDGE_RIGHT:
+            move_to_edge(top_window(), input.key == DESKTOP_KEY_EDGE_RIGHT);
+            changed = 1;
+            break;
+        case DESKTOP_KEY_NEW:
+            if (editing) { new_document(); changed = 1; }
+            break;
+        case DESKTOP_KEY_SAVE:
+            if (editing) { save_document(); changed = 1; }
+            break;
         case DESKTOP_KEY_START:
+            set_tab_menu(WIN_NONE);
             set_launcher(!launcher_open);
             changed = 1;
             break;
@@ -3956,17 +4464,15 @@ void kmain(void)
         case DESKTOP_KEY_INPUT_LANGUAGE:
             if (editing) { set_document_keys(!doc_arabic_keys); changed = 1; }
             break;
-        case DESKTOP_KEY_LINE_CANCEL:
-        case DESKTOP_KEY_LINE_ERASE:
-        case DESKTOP_KEY_CLEAR:
-            if (focus == WIN_TERMINAL) { term_control(input.key); changed = 1; }
-            break;
         case DESKTOP_KEY_LEFT: input.x -= 12; break;
         case DESKTOP_KEY_RIGHT: input.x += 12; break;
         case DESKTOP_KEY_UP: input.y -= 12; break;
         case DESKTOP_KEY_DOWN: input.y += 12; break;
         case DESKTOP_KEY_ENTER:
-            if (!typing) { click(input.x, input.y); changed = 1; }
+            if (!typing && !launcher_query_len && launcher_before == launcher_open) {
+                click(input.x, input.y);
+                changed = 1;
+            }
             break;
         default: break;
         }
@@ -3975,6 +4481,7 @@ void kmain(void)
         if (input.x >= (int)SCREEN_W) input.x = SCREEN_W - 1;
         if (input.y >= (int)SCREEN_H) input.y = SCREEN_H - 1;
         if (input.pressed & 1U) { click(input.x, input.y); changed = 1; }
+        if (input.pressed & 2U) { set_tab_menu(tab_at(input.x, input.y)); changed = 1; }
         if (dragging && ((input.buttons | input.released) & 1U)) {
             struct box *w = &windows[drag_window].r;
             const int x = clamp(input.x - drag_dx, 0, SCREEN_W - w->w);

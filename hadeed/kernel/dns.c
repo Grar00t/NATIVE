@@ -215,7 +215,7 @@ bool dns_start(dns_query_t *q, net_iface_t *iface, tcp_stack_t *tcp, const char 
     q->now_ms = now_ms;
     q->status = DNS_PENDING;
     size_t n = 0U;
-    while (name[n] && n < DNS_NAME_MAX) { q->name[n] = name[n]; ++n; }
+    while (n < DNS_NAME_MAX && name[n]) { q->name[n] = name[n]; ++n; }
     q->name[n] = '\0';
     q->query_len = dns_encode_query(q->query, sizeof q->query, id, name);
     if (!q->query_len || name[n]) { fail(q, iface, DNS_FAIL_NAME); return false; }

@@ -41,7 +41,7 @@ native_object_t *native_object_alloc(native_obj_kind_t kind, const char *name)
         obj->kind = kind;
         if (name) {
             size_t len = 0;
-            while (name[len] && len < NATIVE_OBJ_NAME_MAX - 1U) {
+            while (len < NATIVE_OBJ_NAME_MAX - 1U && name[len]) {
                 obj->name[len] = name[len];
                 ++len;
             }

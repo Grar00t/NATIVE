@@ -341,6 +341,11 @@ static unsigned arrow_command(unsigned usage, unsigned locks)
     case INPUT_USAGE_RIGHT: return DESKTOP_KEY_RIGHT;
     case INPUT_USAGE_UP: return DESKTOP_KEY_UP;
     case INPUT_USAGE_DOWN: return DESKTOP_KEY_DOWN;
+    case INPUT_USAGE_HOME: return DESKTOP_KEY_HOME;
+    case INPUT_USAGE_END: return DESKTOP_KEY_END;
+    case INPUT_USAGE_DELETE: return DESKTOP_KEY_DELETE;
+    case INPUT_USAGE_PAGE_UP: return DESKTOP_KEY_PAGE_UP;
+    case INPUT_USAGE_PAGE_DOWN: return DESKTOP_KEY_PAGE_DOWN;
     default: break;
     }
     if (locks & INPUT_LOCK_NUM) return DESKTOP_KEY_NONE;
@@ -349,6 +354,11 @@ static unsigned arrow_command(unsigned usage, unsigned locks)
     case INPUT_USAGE_KP_6: return DESKTOP_KEY_RIGHT;
     case INPUT_USAGE_KP_8: return DESKTOP_KEY_UP;
     case INPUT_USAGE_KP_2: return DESKTOP_KEY_DOWN;
+    case INPUT_USAGE_KP_7: return DESKTOP_KEY_HOME;
+    case INPUT_USAGE_KP_1: return DESKTOP_KEY_END;
+    case INPUT_USAGE_KP_PERIOD: return DESKTOP_KEY_DELETE;
+    case INPUT_USAGE_KP_9: return DESKTOP_KEY_PAGE_UP;
+    case INPUT_USAGE_KP_3: return DESKTOP_KEY_PAGE_DOWN;
     default: return DESKTOP_KEY_NONE;
     }
 }
@@ -360,6 +370,8 @@ unsigned input_key_command(const struct input_key_event *event)
         if (event->repeat) return DESKTOP_KEY_NONE;
         if (event->usage == INPUT_USAGE_UP) return DESKTOP_KEY_MAXIMIZE;
         if (event->usage == INPUT_USAGE_DOWN) return DESKTOP_KEY_MINIMIZE;
+        if (event->usage == INPUT_USAGE_LEFT) return DESKTOP_KEY_EDGE_LEFT;
+        if (event->usage == INPUT_USAGE_RIGHT) return DESKTOP_KEY_EDGE_RIGHT;
         if (event->usage == INPUT_USAGE_D) return DESKTOP_KEY_SHOW_DESKTOP;
         if (event->usage == INPUT_USAGE_E) return DESKTOP_KEY_FILES;
         if (event->usage == INPUT_USAGE_SPACE) return DESKTOP_KEY_INPUT_LANGUAGE;
@@ -375,10 +387,16 @@ unsigned input_key_command(const struct input_key_event *event)
         if (event->usage == INPUT_USAGE_C) return DESKTOP_KEY_LINE_CANCEL;
         if (event->usage == INPUT_USAGE_U) return DESKTOP_KEY_LINE_ERASE;
         if (event->usage == INPUT_USAGE_L) return DESKTOP_KEY_CLEAR;
+        if (event->usage == INPUT_USAGE_A) return DESKTOP_KEY_LINE_START;
+        if (event->usage == INPUT_USAGE_E) return DESKTOP_KEY_END;
+        if (event->usage == INPUT_USAGE_K) return DESKTOP_KEY_LINE_CUT;
+        if (event->usage == INPUT_USAGE_R) return DESKTOP_KEY_SEARCH;
+        if (event->usage == INPUT_USAGE_S) return DESKTOP_KEY_SAVE;
+        if (event->usage == INPUT_USAGE_N) return DESKTOP_KEY_NEW;
     }
     switch (event->usage) {
     case INPUT_USAGE_F4: return alt && !ctrl ? DESKTOP_KEY_CLOSE : DESKTOP_KEY_NONE;
-    case INPUT_USAGE_TAB: return alt && !ctrl ? DESKTOP_KEY_ALT_TAB : DESKTOP_KEY_NONE;
+    case INPUT_USAGE_TAB: return ctrl ? DESKTOP_KEY_NONE : alt ? DESKTOP_KEY_ALT_TAB : DESKTOP_KEY_TAB;
     case INPUT_USAGE_T: return alt && ctrl ? DESKTOP_KEY_CTRL_ALT_T : DESKTOP_KEY_NONE;
     case INPUT_USAGE_M: return DESKTOP_KEY_MEMORY;
     case INPUT_USAGE_ESCAPE: return DESKTOP_KEY_ESCAPE;

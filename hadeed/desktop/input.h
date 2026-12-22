@@ -25,7 +25,20 @@ enum desktop_key {
     DESKTOP_KEY_INPUT_LANGUAGE,/* GUI+Space */
     DESKTOP_KEY_LINE_CANCEL,   /* Ctrl+C */
     DESKTOP_KEY_LINE_ERASE,    /* Ctrl+U */
-    DESKTOP_KEY_CLEAR          /* Ctrl+L */
+    DESKTOP_KEY_CLEAR,         /* Ctrl+L */
+    DESKTOP_KEY_LINE_START,    /* Ctrl+A */
+    DESKTOP_KEY_LINE_CUT,      /* Ctrl+K */
+    DESKTOP_KEY_SEARCH,        /* Ctrl+R */
+    DESKTOP_KEY_SAVE,          /* Ctrl+S */
+    DESKTOP_KEY_NEW,           /* Ctrl+N */
+    DESKTOP_KEY_TAB,
+    DESKTOP_KEY_HOME,
+    DESKTOP_KEY_END,           /* also Ctrl+E */
+    DESKTOP_KEY_DELETE,
+    DESKTOP_KEY_PAGE_UP,
+    DESKTOP_KEY_PAGE_DOWN,
+    DESKTOP_KEY_EDGE_LEFT,     /* GUI+Left */
+    DESKTOP_KEY_EDGE_RIGHT     /* GUI+Right */
 };
 
 /* Physical keys, numbered as usages of the USB HID Keyboard/Keypad page

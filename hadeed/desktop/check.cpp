@@ -174,6 +174,11 @@ class Desktop {
     void key_up(const std::string &q) {events(std::string("{\"type\":\"key\",\"data\":{\"down\":false,\"key\":{\"type\":\"qcode\",\"data\":")+quote(q)+"}}}");pause(80ms);}
     void button(bool down) {events(std::string("{\"type\":\"btn\",\"data\":{\"down\":")+(down?"true":"false")+",\"button\":\"left\"}}");pause(80ms);}
     void click(){button(true);button(false);}
+    void right_click() {
+        for(const char *down:{"true","false"}) {
+            events(std::string("{\"type\":\"btn\",\"data\":{\"down\":")+down+",\"button\":\"right\"}}");pause(80ms);
+        }
+    }
     /* Expected colours are written out here and not read from the generated
      * header, so a generator defect cannot agree with its own output. */
     struct Colors {Pixel background,grid,surface,panel,border,accent,term_bg,cursor_edge,cursor_fill;};
@@ -277,7 +282,13 @@ class Desktop {
     }
     void park() {move(940,400);}
     void type(const std::string &text,const std::string &m) {
-        for(char c:text)key(c==' '?std::string("spc"):c=='.'?std::string("dot"):std::string(1,c));
+        for(char c:text) {
+            const bool shift=c=='|'||c=='>';
+            if(shift)key_down("shift");
+            key(c==' '?std::string("spc"):c=='.'||c=='>'?std::string("dot"):c=='|'||c=='\\'?std::string("backslash")
+                :c=='-'?std::string("minus"):std::string(1,c));
+            if(shift)key_up("shift");
+        }
         change([this]{key("ret");},m);
     }
     std::string to_dark() const {return dark?"DESKTOP_THEME light":"DESKTOP_THEME dark";}
@@ -435,7 +446,7 @@ public:
         need(!indicator(boot,memory_tab)&&!indicator(boot,terminal_tab),"no tab is active on boot");
         golden(boot,"ar-light-desktop");
         pass("FLAT_BACKGROUND_AND_GRID");
-        marker("DESKTOP_CLOCK 2026-12-15 Tue ");pass("RTC_DATE_AND_WEEKDAY");
+        marker("DESKTOP_CLOCK 2026-12-15 Tue 12:4");pass("RTC_DATE_WEEKDAY_AND_ZONE");
 
         const Box home{416,16,400,302};
         change([this]{key("m");},"DESKTOP_WINDOW_OPEN");
@@ -598,6 +609,71 @@ public:
         change([&]{key("a");},"");
         change([&]{key_down("ctrl");key("u");key_up("ctrl");},"DESKTOP_TERMINAL_LINE_EMPTY");
         change([&]{key_down("ctrl");key("l");key_up("ctrl");},"DESKTOP_TERMINAL_CLEAR");
+        auto ctrl=[this](const char *k){key_down("ctrl");key(k);key_up("ctrl");};
+        /* Pipes, files, completion, history and caret keys. */
+        type("ls | grep -i note | tail 1","DESKTOP_PIPE ");
+        marker("  NOTE.TXT\n");
+        type("echo pear > out.txt","wrote D:\\out.txt, 5 bytes");
+        type("echo apple >> out.txt","wrote D:\\out.txt, 6 bytes");
+        type("cat out.txt | sort","DESKTOP_PIPE apple\npear\n");
+        type("cat nope.txt | sort | nosuch","");
+        type("rm out.txt","DESKTOP_RM_OK");
+        pass("TERMINAL_PIPES_AND_REDIRECTION");
+        for(auto k:{"p","e","i"})key(k);
+        change([&]{key("tab");},"DESKTOP_COMPLETE peinfo \n");
+        for(auto k:{"g","u"})key(k);
+        change([&]{key("tab");},"DESKTOP_COMPLETE peinfo GUI.EXE \n");
+        change([&]{ctrl("a");key("delete");key("delete");key("w");ctrl("k");},"DESKTOP_TERMINAL_LINE w\n");
+        change([&]{ctrl("u");},"DESKTOP_TERMINAL_LINE_EMPTY");
+        change([&]{key("up");},"DESKTOP_TERMINAL_LINE rm out.txt\n");
+        change([&]{key("up");key("up");},"DESKTOP_TERMINAL_LINE cat out.txt | sort\n");
+        change([&]{ctrl("u");},"DESKTOP_TERMINAL_LINE_EMPTY");
+        for(auto k:{"p","e","a","r"})key(k);
+        change([&]{ctrl("r");},"DESKTOP_TERMINAL_LINE echo pear > out.txt\n");
+        change([&]{ctrl("u");},"DESKTOP_TERMINAL_LINE_EMPTY");
+        pass("TERMINAL_LINE_EDITING");
+        type("tz -5","DESKTOP_ZONE UTC-05:00");
+        type("tz","DESKTOP_ZONE UTC-05:00");
+        type("help","DESKTOP_TERMINAL_RUN help");park();
+        settle("terminal-help",[&](const Frame &f){return window_at(f,term,true);});
+        change([&]{key("pgup");},"");
+        pass("TERMINAL_SCROLLS_BACK");
+        /* The window at either edge, then the menu of its taskbar tab. */
+        change([&]{gui("right");},"DESKTOP_WINDOW_RIGHT 1");
+        settle("edge-right",[&](const Frame &f){return window_at(f,{360,362,664,368},true);});
+        change([&]{gui("left");},"DESKTOP_WINDOW_LEFT 1");
+        settle("edge-left",[&](const Frame &f){return window_at(f,{0,362,664,368},true);});
+        pass("WINDOW_TO_EDGE");
+        const Box tab=placed(terminal_tab);
+        const Box menu{rtl?tab.x+tab.w-160:tab.x,586,160,144};
+        auto open_menu=[&]{move(tab.x+tab.w/2,744);change([this]{right_click();},"DESKTOP_TAB_MENU 1");};
+        auto pick=[&](int row,const std::string &m){tap({menu.x+8,menu.y+8+row*32,144,32},m);};
+        open_menu();park();
+        settle("tab-menu",[&](const Frame &f){return solid(f,{menu.x,menu.y,menu.w,1},now().border)
+            &&solid(f,{menu.x+2,menu.y+2,4,4},now().surface);});
+        change([&]{key("esc");},"DESKTOP_TAB_MENU_CLOSE");
+        open_menu();pick(1,"DESKTOP_WINDOW_MAXIMIZE 1");
+        open_menu();pick(0,"DESKTOP_WINDOW_RESTORE 1");
+        open_menu();pick(2,"DESKTOP_WINDOW_MINIMIZE 1");
+        open_menu();pick(0,"DESKTOP_WINDOW_RESTORE 1");
+        open_menu();pick(3,"DESKTOP_TERMINAL_CLOSE");
+        open_menu();pick(0,"DESKTOP_TERMINAL_OPEN");
+        pass("TASKBAR_TAB_MENU");
+        change([&]{key("meta_l");},"DESKTOP_LAUNCHER_OPEN");
+        for(auto k:{"d","o","c"})key(k);
+        park();settle("launcher-search",[&](const Frame &f){return solid(f,{placed(launcher).x,393,220,1},now().accent);});
+        change([&]{key("ret");},"DESKTOP_DOCUMENT_OPEN");
+        pass("LAUNCHER_SEARCH");
+        change([&]{ctrl("n");},"DESKTOP_DOCUMENT_NEW");
+        change([&]{key("h");key("g");key("a");},"DESKTOP_DOCUMENT_BYTES 6\n");
+        change([&]{key("home");key("delete");},"DESKTOP_DOCUMENT_BYTES 4\n");
+        change([&]{ctrl("n");},"DESKTOP_NOTICE Not saved yet.");
+        change([&]{ctrl("s");},"DESKTOP_DOCUMENT_SAVED D:\\DOC1.TXT");
+        change([&]{key("end");key("backspace");},"DESKTOP_DOCUMENT_BYTES 2\n");
+        change([&]{ctrl("s");},"DESKTOP_DOCUMENT_SAVED D:\\DOC1.TXT");
+        change([&]{ctrl("n");},"DESKTOP_DOCUMENT_NEW");
+        change([&]{key("esc");},"DESKTOP_DOCUMENT_CLOSE");
+        pass("DOCUMENT_EDITING_KEYS");
         change([&]{key_down("alt");key("f4");key_up("alt");},"DESKTOP_TERMINAL_CLOSE");
         change([&]{key("meta_l");},"DESKTOP_LAUNCHER_OPEN");
         change([&]{key("esc");},"DESKTOP_LAUNCHER_CLOSE");

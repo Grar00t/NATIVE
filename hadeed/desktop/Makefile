@@ -22,9 +22,9 @@ CFLAGS := -std=c11 -Oz -ffunction-sections -fdata-sections -Wall -Wextra -Wpedan
 
 C_SOURCES := kernel/idt.c kernel/pic.c kernel/pit.c kernel/memory.c \
              kernel/heap.c kernel/ata.c kernel/fat32.c kernel/pci.c kernel/pci_cfg.c kernel/disk.c kernel/ahci.c kernel/nvme.c kernel/delay.c kernel/acpi_power.c kernel/power.c kernel/hid_mouse.c kernel/xhci.c \
-             desktop/document.c desktop/media.c desktop/main.c desktop/input.c desktop/input_decode.c desktop/wm.c desktop/window_manager.c desktop/win32_input.c desktop/pe_info.c desktop/third_party_wiring.c desktop/native_app.c desktop/plutovg_stubs.c \
+             desktop/document.c desktop/media.c desktop/shell_line.c desktop/shell_text.c desktop/main.c desktop/input.c desktop/input_decode.c desktop/wm.c desktop/window_manager.c desktop/win32_input.c desktop/pe_info.c desktop/third_party_wiring.c desktop/native_app.c desktop/plutovg_stubs.c \
              kernel/native_object.c tests/exclusive_harness.c tests/fat32_persist.c \
-             kernel/user_mode.c kernel/net_stack.c kernel/dhcp.c kernel/tcp.c kernel/dns.c kernel/http.c kernel/net_dev.c kernel/e1000.c kernel/virtio_net.c kernel/virtio_pci.c kernel/virtio_snd.c kernel/dma.c kernel/fw_cfg.c \
+             kernel/user_mode.c kernel/net_stack.c kernel/dhcp.c kernel/tcp.c kernel/dns.c kernel/http.c kernel/net_dev.c kernel/e1000.c kernel/rtl8168.c kernel/virtio_net.c kernel/virtio_pci.c kernel/virtio_snd.c kernel/dma.c kernel/fw_cfg.c \
              kernel/audio_ring.c kernel/audio_dev.c kernel/hda.c
 ASM_SOURCES := kernel/entry.asm kernel/isr.asm desktop/ps2_irq.asm kernel/user_entry.asm desktop/user_programs.asm
 COMPAT_C_SOURCES := compat/mem_pool.c compat/pe_loader.c compat/pe_page_permissions.c compat/test_pe_loader.c \
@@ -51,7 +51,7 @@ TEXT_OBJS := $(BUILD)/desktop/text/text.o $(TEXT_GEN)/sheenbidi.o
 
 $(BUILD)/desktop/main.o: CFLAGS += -Idesktop/text -I$(TEXT_GEN) -Icompat
 $(BUILD)/desktop/pe_info.o: CFLAGS += -Icompat
-$(BUILD)/desktop/main.o: desktop/input.h desktop/theme.h desktop/layout.h desktop/icon_grid.h desktop/third_party/olive.c \
+$(BUILD)/desktop/main.o: desktop/input.h desktop/shell_line.h desktop/shell_text.h desktop/rtc.h desktop/theme.h desktop/layout.h desktop/icon_grid.h desktop/third_party/olive.c \
                          desktop/text/text.h $(TEXT_GEN)/atlas.h $(BUILD)/icons.h \
                          $(BUILD)/c11_tokens.h compat/win32_dispatch.h
 
@@ -165,6 +165,26 @@ power-boot: $(IMAGE)
 	    { echo "power-boot: $$machine $$want: QEMU did not end by itself" >&2; grep POWER $$log >&2; exit 1; }; \
 	grep -q "^$${want##*:}$$" $$log || { echo "power-boot: $$machine: no $${want##*:}" >&2; exit 1; }; \
 	echo "power-boot: $$machine $${want%%:*} passed"; done; done
+
+$(BUILD)/shell-test: tests/shell_test.c desktop/shell_line.c desktop/shell_line.h desktop/shell_text.c desktop/shell_text.h
+	mkdir -p $(dir $@)
+	$(HOSTCC) -std=c11 -O2 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
+	    -Wall -Wextra -Wpedantic -Werror -Idesktop tests/shell_test.c desktop/shell_line.c desktop/shell_text.c -o $@
+
+.PHONY: shell-test
+shell-test: $(BUILD)/shell-test
+	$(BUILD)/shell-test
+
+# QEMU has no RTL8168, so the driver runs against a model of the chip.
+$(BUILD)/rtl8168-test: tests/rtl8168_test.c kernel/rtl8168.c kernel/rtl8168.h
+	mkdir -p $(dir $@)
+	$(HOSTCC) -std=c11 -O2 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
+	    -DHADEED_HOST_TEST -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Wpedantic -Werror -Ikernel \
+	    tests/rtl8168_test.c kernel/rtl8168.c -o $@
+
+.PHONY: rtl8168-test
+rtl8168-test: $(BUILD)/rtl8168-test
+	ASAN_OPTIONS=detect_leaks=0 $(BUILD)/rtl8168-test
 
 .PHONY: acpi-power-test
 acpi-power-test: $(BUILD)/acpi-power-test
@@ -303,7 +323,7 @@ fat32-persist-boot: $(IMAGE) $(BUILD)/fat32-d.img $(BUILD)/fat32-persist-host
 	done; echo "fat32-persist-boot: $$dev passed"; done; \
 	test "$$golden" = "$$(sha256sum < $$b/fat32-d.img)"
 
-check: $(IMAGE) text-test rtc-test acpi-power-test power-boot wm-test win32-input-test app-test net-stack-test ring3-boot fat32-test fat32-write-test $(BUILD)/desktop-check $(BUILD)/generate-tokens
+check: $(IMAGE) text-test rtc-test shell-test rtl8168-test acpi-power-test power-boot wm-test win32-input-test app-test net-stack-test ring3-boot fat32-test fat32-write-test $(BUILD)/desktop-check $(BUILD)/generate-tokens
 	$(BUILD)/generate-icons --test desktop/icons.txt
 	$(BUILD)/generate-tokens --test desktop/identity/tokens/c11.tokens.json
 	$(MAKE) -C compat test

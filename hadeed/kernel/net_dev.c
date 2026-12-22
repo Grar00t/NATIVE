@@ -2,6 +2,7 @@
 #include "net_dev.h"
 
 #include "e1000.h"
+#include "rtl8168.h"
 #include "hw_io.h"
 #include "virtio_net.h"
 
@@ -79,6 +80,10 @@ int net_dev_probe(void)
             rc = virtio_net_init(d, mac);
             if (rc == 0)
                 g_driver = &virtio_net_driver;
+        } else if (d->vendor == PCI_VENDOR_REALTEK && d->device == PCI_DEVICE_RTL8168) {
+            rc = rtl8168_init(d, mac);
+            if (rc == 0)
+                g_driver = &rtl8168_driver;
         } else {
             continue;
         }
@@ -120,13 +125,21 @@ void net_dev_poll(void)
     const uint32_t now = now_ms();
     const uint64_t rx = g_iface.rx_frames, tx = g_iface.tx_frames;
     const uint32_t ip = g_iface.ip;
+    /* A card needs seconds after its reset to agree on a speed, and cables
+     * come and go. */
+    const bool link = g_driver->link_up();
+    const bool link_changed = link != g_iface.link_up;
+    g_iface.link_up = link;
+    if (link_changed)
+        hw_debug_str(link ? "NET_LINK up\n" : "NET_LINK down\n");
     net_set_time(&g_iface, now);
     (void)g_driver->poll(&g_iface);
     dhcp_tick(&g_dhcp, &g_iface, now);
     tcp_tick(&g_tcp, now);
     dns_tick(&g_dns, &g_iface, now);
     http_get_tick(&g_http, now);
-    if (g_iface.rx_frames != rx || g_iface.tx_frames != tx || g_iface.ip != ip)
+    if (g_iface.rx_frames != rx || g_iface.tx_frames != tx || g_iface.ip != ip ||
+        link_changed)
         net_object_sync(&g_iface);
 }
 

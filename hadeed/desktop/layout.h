@@ -160,6 +160,31 @@ static inline struct box layout_launcher_row(int row, int fb_w, int fb_h, int rt
                         menu.w - 2 * LAUNCHER_PAD, LAUNCHER_ROW_H};
 }
 
+/* The search box appears on top of the launcher once something is typed. */
+static inline struct box layout_launcher_search(int fb_w, int fb_h, int rtl)
+{
+    const struct box menu = layout_launcher_menu(fb_w, fb_h, rtl);
+    return (struct box){menu.x, menu.y - LAUNCHER_ROW_H - 1, menu.w, LAUNCHER_ROW_H};
+}
+
+/* The menu a right click opens over a taskbar tab, from the tab's leading
+ * edge. */
+#define TAB_MENU_ROWS 4
+#define TAB_MENU_W 160
+#define TAB_MENU_H (2 * LAUNCHER_PAD + TAB_MENU_ROWS * LAUNCHER_ROW_H)
+
+static inline struct box layout_tab_menu(struct box tab, int fb_h, int rtl)
+{
+    return (struct box){rtl ? tab.x + tab.w - TAB_MENU_W : tab.x, fb_h - TASKBAR_H - TAB_MENU_H,
+                        TAB_MENU_W, TAB_MENU_H};
+}
+
+static inline struct box tab_menu_row_box(struct box menu, int row)
+{
+    return (struct box){menu.x + LAUNCHER_PAD, menu.y + LAUNCHER_PAD + row * LAUNCHER_ROW_H,
+                        menu.w - 2 * LAUNCHER_PAD, LAUNCHER_ROW_H};
+}
+
 /* b, laid out inside panel from its left edge, or its mirror image there. */
 static inline struct box box_inside(struct box panel, struct box b, int rtl)
 {

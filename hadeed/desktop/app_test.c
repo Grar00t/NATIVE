@@ -164,7 +164,7 @@ static void keyboard_test(void)
     (void)pop_key(&q); (void)pop_key(&q);
     e = pop_key(&q); CHECK(e.usage == INPUT_USAGE_LEFT_ALT && !e.down && e.modifiers == 0);
     CHECK(ps2_bytes(&q, (const unsigned char[]){0x0f}, 1) == 1);
-    e = pop_key(&q); CHECK(input_key_command(&e) == DESKTOP_KEY_NONE && input_key_char(&e) == 0);
+    e = pop_key(&q); CHECK(input_key_command(&e) == DESKTOP_KEY_TAB && input_key_char(&e) == 0);
     CHECK(ps2_bytes(&q, (const unsigned char[]){0x8f, 0x32, 0x32, 0xb2, 0xe0, 0x48, 0xe0, 0x48}, 8) == 6);
     (void)pop_key(&q);
     e = pop_key(&q); CHECK(input_key_command(&e) == DESKTOP_KEY_MEMORY && input_key_char(&e) == 'm');
@@ -183,6 +183,13 @@ static void keyboard_test(void)
         {{0, 0x1d}, 0x2e, DESKTOP_KEY_LINE_CANCEL},       /* Ctrl+C */
         {{0, 0x1d}, 0x16, DESKTOP_KEY_LINE_ERASE},        /* Ctrl+U */
         {{0, 0x1d}, 0x26, DESKTOP_KEY_CLEAR},             /* Ctrl+L */
+        {{0, 0x1d}, 0x1e, DESKTOP_KEY_LINE_START},        /* Ctrl+A */
+        {{0, 0x1d}, 0x12, DESKTOP_KEY_END},               /* Ctrl+E */
+        {{0, 0x1d}, 0x25, DESKTOP_KEY_LINE_CUT},          /* Ctrl+K */
+        {{0, 0x1d}, 0x13, DESKTOP_KEY_SEARCH},            /* Ctrl+R */
+        {{0, 0x1d}, 0x1f, DESKTOP_KEY_SAVE},              /* Ctrl+S */
+        {{0, 0x1d}, 0x31, DESKTOP_KEY_NEW},               /* Ctrl+N */
+        {{0, 0x1d}, 0x0f, DESKTOP_KEY_NONE},              /* Ctrl+Tab */
         {{0, 0x2a}, 0x3e, DESKTOP_KEY_NONE},              /* Shift+F4 */
         {{0, 0x2a}, 0x26, DESKTOP_KEY_NONE},              /* Shift+L */
     };
@@ -207,8 +214,8 @@ static void keyboard_test(void)
     e = pop_key(&q); CHECK(!input_key_tap(&alone, &e));
     e = pop_key(&q); CHECK(input_key_tap(&alone, &e));
 
-    /* GUI+Up and GUI+Down are window commands, once per press; GUI+Left does
-     * not move the pointer. */
+    /* GUI+Up and GUI+Down are window commands, once per press; GUI+Left moves
+     * the window, not the pointer. */
     CHECK(ps2_bytes(&q, (const unsigned char[]){0xe0, 0x5b, 0xe0, 0x48, 0xe0, 0x48, 0xe0, 0xc8,
                                                0xe0, 0x50, 0xe0, 0xd0, 0xe0, 0x4b, 0xe0, 0xcb,
                                                0xe0, 0xdb}, 18) == 9);
@@ -218,7 +225,7 @@ static void keyboard_test(void)
     (void)pop_key(&q);
     e = pop_key(&q); CHECK(input_key_command(&e) == DESKTOP_KEY_MINIMIZE);
     (void)pop_key(&q);
-    e = pop_key(&q); CHECK(input_key_command(&e) == DESKTOP_KEY_NONE);
+    e = pop_key(&q); CHECK(input_key_command(&e) == DESKTOP_KEY_EDGE_LEFT);
     (void)pop_key(&q); (void)pop_key(&q);
     CHECK(ps2_bytes(&q, (const unsigned char[]){0xe0, 0x48, 0xe0, 0xc8}, 4) == 2);
     e = pop_key(&q); CHECK(input_key_command(&e) == DESKTOP_KEY_UP);
