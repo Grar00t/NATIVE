@@ -47,3 +47,13 @@ asm/weights
 .aider*
 *.bak
 apps/native-launcher-bin
+# Skipper — machine-local artifacts (hook scratch + derived index), never commit
+.claude/.skipper-*
+.skipper/*
+!.skipper/receipts/
+# Tool state (groundwork plugin), never commit
+.groundwork/
+# Third-party sources, ~540 MB: fetch pinned commits with hadeed/fetch_vendor.sh
+hadeed/vendor/
+# Stray tokenizer files written by test runs from the repo root
+/niyah_tokenizer_v1*.bin
