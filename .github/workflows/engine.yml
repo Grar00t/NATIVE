@@ -1,11 +1,10 @@
 name: engine
 
-# Builds and tests only the C11 engine; other folders never trigger or slow it.
+# Builds and tests only the C11 engine. Manual only: the real gate is the free
+# local run, scripts/ci_local.sh, wired in as a git pre-push hook
+# (ln -sf ../../scripts/pre-push .git/hooks/pre-push). Start this from the
+# Actions tab only if you want a run on GitHub's machines.
 on:
-  push:
-    paths: ["engine/**", ".github/workflows/engine.yml"]
-  pull_request:
-    paths: ["engine/**", ".github/workflows/engine.yml"]
   workflow_dispatch:
 
 permissions:

@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# git pre-push hook: run scripts/ci_local.sh when the pushed commits touch the
+# engine (or the CI script itself). Install once with:
+#   ln -sf ../../scripts/pre-push .git/hooks/pre-push
+# Skip in an emergency with: git push --no-verify
+set -uo pipefail
+
+root="$(git rev-parse --show-toplevel)"
+zero="0000000000000000000000000000000000000000"
+need=0
+
+# stdin: <local ref> <local sha> <remote ref> <remote sha>, one line per ref
+while read -r _local_ref local_sha _remote_ref remote_sha; do
+    [ "$local_sha" = "$zero" ] && continue            # deleting a remote branch
+    if [ "$remote_sha" = "$zero" ]; then              # new branch: compare with origin/main
+        base="$(git merge-base "$local_sha" origin/main 2>/dev/null || true)"
+    else
+        base="$remote_sha"
+    fi
+    if [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+        need=1                                        # unknown base: be safe and test
+        continue
+    fi
+    if git diff --name-only "$base" "$local_sha" | grep -qE '^(engine/|scripts/ci_local\.sh$)'; then
+        need=1
+    fi
+done
+
+if [ "$need" = 0 ]; then
+    echo "pre-push: no engine changes, local CI skipped"
+    exit 0
+fi
+
+echo "pre-push: engine changed, running scripts/ci_local.sh (skip with --no-verify)"
+"$root/scripts/ci_local.sh"

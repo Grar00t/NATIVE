@@ -34,8 +34,6 @@ NATIVE contains an Arabic programming language that compiles to x86-64, two mode
 
 ## Niyah engine (C11)
 
-[![engine CI](https://github.com/Grar00t/NATIVE/actions/workflows/engine.yml/badge.svg)](https://github.com/Grar00t/NATIVE/actions/workflows/engine.yml)
-
 A transformer engine in C11 with no dependency beyond the C library: BPE
 tokenizer, CPU training (OpenMP and CUDA optional), generation, and a local
 prompt server. Build and test it with one command (CMake 3.20+, a C11 compiler):
@@ -43,6 +41,11 @@ prompt server. Build and test it with one command (CMake 3.20+, a C11 compiler):
 ~~~sh
 cmake -S engine -B build/engine -DCMAKE_BUILD_TYPE=Release && cmake --build build/engine -j && ctest --test-dir build/engine
 ~~~
+
+Tests run locally before every push that touches `engine/`:
+`scripts/ci_local.sh` builds with gcc, clang, ASan+UBSan and OpenMP and runs
+`ctest` on each (install the hook once with
+`ln -sf ../../scripts/pre-push .git/hooks/pre-push`).
 
 Tokenizer v1 vs v2, measured on 12 CPU threads with a 37.6 MB Arabic + code
 corpus ([full table and caveats](engine/docs/TOKENIZER_V2.md#benchmark-2026-12-22)):
