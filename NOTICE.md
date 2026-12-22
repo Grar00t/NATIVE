@@ -2,7 +2,7 @@
 
 | Source | Included notice |
 | --- | --- |
-| C11 engine | [0BSD](engine/LICENSE) |
+| C11 engine (Niyah) | [AGPL-3.0-only](engine/LICENSE), or a paid commercial license ([COMMERCIAL.md](COMMERCIAL.md)). Copies of the engine up to commit 2f974ee were released under 0BSD and keep it, except `engine/src/niyah_tarab.c` and `engine/include/niyah/niyah_tarab.h`, which were released under MIT (not 0BSD) and keep MIT for those copies. |
 | Language implementation | [MIT](lang/LICENSE) |
 | Morphology sources imported into the assembly tools | [MIT](asm/src/morph_tokenizer/upstream/LICENSE) |
 | BIOS kernel | [MIT](hadeed/LICENSE) |

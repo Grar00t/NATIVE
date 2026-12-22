@@ -95,3 +95,11 @@ files for inference: `niyah/model_mmap.h`.
 | `tools/` | the command-line programs |
 | `tests/` | unit tests and end-to-end CLI checks run by `ctest` |
 | `docs/` | command and file-format references |
+
+## License
+
+Copyright (C) 2026 Sulaiman Alshammari. Free under the
+[GNU AGPL-3.0](LICENSE): use, change and share it; if you ship a changed
+version or run one as a network service, publish your source under the same
+license. A commercial license for closed products is available; see
+[COMMERCIAL.md](../COMMERCIAL.md). The Niyah name is not part of the license.

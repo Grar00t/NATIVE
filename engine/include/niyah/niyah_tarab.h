@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: AGPL-3.0-only */
 #ifndef NIYAH_TARAB_H
 #define NIYAH_TARAB_H
 

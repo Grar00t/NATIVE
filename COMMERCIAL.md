@@ -24,6 +24,14 @@ price, written success criteria, and part payment before work starts. Custom
 features are quoted separately. No exclusivity and no transfer of project
 ownership unless a written agreement says so explicitly.
 
+## Niyah engine: commercial license
+
+The engine (`engine/`) is free under the GNU AGPL-3.0: anyone may use, study,
+change and share it, and whoever ships a changed version, or runs one as a
+network service, must publish their source under the same license. A company
+that wants to build it into a closed product or service buys a commercial
+license instead, with terms set in a written agreement.
+
 ## Fair terms
 
 - No forced subscription to keep using a purchased version.
