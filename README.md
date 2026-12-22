@@ -32,6 +32,59 @@ maintenance, no remote disablement.
 
 NATIVE contains an Arabic programming language that compiles to x86-64, two model runtimes written in C, a local text index, and a small BIOS kernel. The language tools and model runtimes run on the host. The kernel boots separately and runs its own memory and matrix checks.
 
+## Niyah engine (C11)
+
+[![engine CI](https://github.com/Grar00t/NATIVE/actions/workflows/engine.yml/badge.svg)](https://github.com/Grar00t/NATIVE/actions/workflows/engine.yml)
+
+A transformer engine in C11 with no dependency beyond the C library: BPE
+tokenizer, CPU training (OpenMP and CUDA optional), generation, and a local
+prompt server. Build and test it with one command (CMake 3.20+, a C11 compiler):
+
+~~~sh
+cmake -S engine -B build/engine -DCMAKE_BUILD_TYPE=Release && cmake --build build/engine -j && ctest --test-dir build/engine
+~~~
+
+Tokenizer v1 vs v2, measured on 12 CPU threads with a 37.6 MB Arabic + code
+corpus ([full table and caveats](engine/docs/TOKENIZER_V2.md#benchmark-2026-12-22)):
+
+| | v1 | v2 |
+| --- | --- | --- |
+| Train 37.6 MB → 32,768 vocab | 62.3 s, 1,559 MB peak | 3.4 s, 186 MB peak |
+| Train 2.07 GB, streamed | not run | 23.8 s, 190 MB peak |
+| Encode, 1 / 12 threads | 3.1 MB/s / single-threaded | 55 / 333 MB/s |
+| Code, tokens per KB (fewer is better) | **181.5** | 339.0 |
+| Arabic, tokens per KB (fewer is better) | **153.4** | 168.2 |
+
+v2 trains and encodes much faster and adds reserved tokens for tool calls,
+files and chat roles; v1 still packs text into fewer tokens, because its
+merges cross spaces and line breaks.
+
+From text to a reply in about 8 seconds on a 6-core desktop CPU (this checks
+the pipeline; 30 updates produce noise, not language). It works in `build/demo`:
+
+~~~sh
+mkdir -p build/demo && cd build/demo && N=../engine
+cat ../../README.md ../../engine/README.md ../../engine/docs/*.md > corpus.txt
+$N/niyah tokenizer-train --corpus corpus.txt --tokenizer-out tok.bin --target-vocab 2000 --min-pair-frequency 2
+$N/niyah shard --tokenizer tok.bin --corpus corpus.txt --shard-out shard.bin --sequence-length 128
+$N/niyah-train new --tokenizer tok.bin --shard shard.bin --checkpoint-out m.ckpt --cursor-out m.cursor \
+  --updates 30 --batch-size 4 --accumulation-steps 1 --model-seed 1 --data-seed 1 --context-length 160 \
+  --embedding-dim 64 --layers 2 --heads 4 --kv-heads 4 --ffn-hidden-dim 256 --rms-norm-eps 1e-5 \
+  --tie-word-embeddings 1 --learning-rate 3e-3 --beta1 0.9 --beta2 0.95 --epsilon 1e-8 \
+  --weight-decay 0.1 --max-grad-norm 1 --warmup-steps 5
+$N/niyah run --tokenizer tok.bin --checkpoint m.ckpt --prompt "The engine" --max-new-tokens 24 --temperature 0
+~~~
+
+Output files must not exist yet: delete `build/demo` to rerun. The full guide is in
+[engine/README.md](engine/README.md).
+
+| Part | License |
+| --- | --- |
+| Niyah engine (`engine/`) | [AGPL-3.0-only](engine/LICENSE), or a paid [commercial license](COMMERCIAL.md) |
+| Hadeed kernel and desktop, language, Ribat | MIT (see [NOTICE.md](NOTICE.md)) |
+| Other original NATIVE material | [MIRROR LICENSE v1.0](LICENSE) |
+| Third-party files | Their own licenses, listed in [NOTICE.md](NOTICE.md) |
+
 ## Build and run
 
 Use x86-64 Linux or WSL. The host build needs C11 and C++17 compilers, static C and math libraries, Make, CMake 3.20 or later, GNU binutils, NASM, and the WebAssembly Binary Toolkit (`wabt`). The boot test uses `qemu-system-x86_64`. Build on a Linux filesystem, including when using WSL.

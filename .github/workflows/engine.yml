@@ -1,0 +1,48 @@
+name: engine
+
+# Builds and tests only the C11 engine; other folders never trigger or slow it.
+on:
+  push:
+    paths: ["engine/**", ".github/workflows/engine.yml"]
+  pull_request:
+    paths: ["engine/**", ".github/workflows/engine.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: engine-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: gcc release
+            cc: gcc
+            flags: -DCMAKE_BUILD_TYPE=Release
+          - name: clang release
+            cc: clang
+            flags: -DCMAKE_BUILD_TYPE=Release
+          - name: gcc asan+ubsan
+            cc: gcc
+            flags: -DCMAKE_BUILD_TYPE=Debug -DNIYAH_ENABLE_SANITIZERS=ON
+          - name: gcc openmp
+            cc: gcc
+            flags: -DCMAKE_BUILD_TYPE=Release -DNIYAH_ENABLE_OPENMP=ON
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Configure
+        run: CC=${{ matrix.cc }} cmake -S engine -B build/engine ${{ matrix.flags }}
+      - name: Build
+        run: cmake --build build/engine -j "$(nproc)"
+      - name: Test
+        run: ctest --test-dir build/engine -j "$(nproc)" --output-on-failure
