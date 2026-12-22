@@ -121,6 +121,19 @@ static void check_same_merges(void)
     }
 }
 
+/* The speed limit only means something in an optimized build without
+ * sanitizers; an ASan/UBSan debug build is several times slower. */
+#if defined(__SANITIZE_ADDRESS__) || !defined(__OPTIMIZE__)
+#define NIYAH_TEST_TIME_LIMIT 0
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(undefined_behavior_sanitizer)
+#define NIYAH_TEST_TIME_LIMIT 0
+#endif
+#endif
+#ifndef NIYAH_TEST_TIME_LIMIT
+#define NIYAH_TEST_TIME_LIMIT 1
+#endif
+
 static void check_speed(void)
 {
     const size_t n = 8U * 1024U * 1024U;
@@ -136,7 +149,11 @@ static void check_speed(void)
     seconds = (double)(t1.tv_sec - t0.tv_sec) + (double)(t1.tv_nsec - t0.tv_nsec) / 1e9;
     printf("TRAIN bytes=%zu target_vocab=%u merges=%zu seconds=%.3f\n",
            n, cfg.target_vocab_size, niyah_tokenizer_merge_count(tok), seconds);
+#if NIYAH_TEST_TIME_LIMIT
     CHECK(seconds < 60.0, "8 MiB to an 8192 vocabulary in under 60 s");
+#else
+    printf("TRAIN time limit skipped (unoptimized or sanitized build)\n");
+#endif
     niyah_tokenizer_destroy(tok);
     free(text);
 }
