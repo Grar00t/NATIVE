@@ -48,6 +48,8 @@ typedef struct NiyahPrepareOptions {
     int have_sequence_length;
     uint32_t min_actual_vocab_size;
     int have_min_actual_vocab_size;
+    uint32_t tokenizer_version;
+    uint32_t space_prefix;
 } NiyahPrepareOptions;
 
 typedef struct NiyahShardOptions {
@@ -95,6 +97,11 @@ static void usage(FILE *stream)
         "      --target-vocab N --min-pair-frequency N --sequence-length N\n"
         "      [--min-actual-vocab N] [--record-mode stream|blank-line]\n"
         "      [--response-delimiter TEXT ...]\n"
+        "      [--tokenizer-version 1|2] [--space-prefix 0|1]\n"
+        "\n"
+        "  niyah tokenizer-train --corpus FILE [--corpus FILE ...] --tokenizer-out TOK\n"
+        "      --target-vocab N --min-pair-frequency N [--space-prefix 0|1]\n"
+        "      (version 2, streams files of any size)\n"
         "\n"
         "  niyah shard --tokenizer TOK --corpus FILE --shard-out SHARD\n"
         "      --sequence-length N\n"
@@ -226,6 +233,8 @@ static int parse_prepare_options(
     int i;
 
     memset(options, 0, sizeof(*options));
+    options->tokenizer_version = 1U;
+    options->space_prefix = 1U;
 
     options->response_delimiters =
         (const char **)calloc(
@@ -272,6 +281,20 @@ static int parse_prepare_options(
                 return 0;
             }
             options->have_min_actual_vocab_size = 1;
+        } else if (strcmp(key, "--tokenizer-version") == 0) {
+            value = next_value(argc, argv, &i);
+            if (value == NULL ||
+                !parse_u32(value, &options->tokenizer_version) ||
+                (options->tokenizer_version != 1U && options->tokenizer_version != 2U)) {
+                return 0;
+            }
+        } else if (strcmp(key, "--space-prefix") == 0) {
+            value = next_value(argc, argv, &i);
+            if (value == NULL ||
+                !parse_u32(value, &options->space_prefix) ||
+                options->space_prefix > 1U) {
+                return 0;
+            }
         } else if (strcmp(key, "--sequence-length") == 0) {
             value = next_value(argc, argv, &i);
             if (value == NULL ||
@@ -866,11 +889,19 @@ static int prepare_command(int argc, char **argv)
     tokenizer_config.min_pair_frequency =
         options.min_pair_frequency;
 
-    status = niyah_tokenizer_train(
-        corpus,
-        corpus_size,
-        &tokenizer_config,
-        &tokenizer);
+    if (options.tokenizer_version == 2U) {
+        NiyahTokenizerV2Config v2_config;
+        v2_config.target_vocab_size = options.target_vocab_size;
+        v2_config.min_pair_frequency = options.min_pair_frequency;
+        v2_config.flags = options.space_prefix ? NIYAH_TOKENIZER_V2_SPACE_PREFIX : 0U;
+        status = niyah_tokenizer_train_v2_bytes(corpus, corpus_size, &v2_config, &tokenizer);
+    } else {
+        status = niyah_tokenizer_train(
+            corpus,
+            corpus_size,
+            &tokenizer_config,
+            &tokenizer);
+    }
     if (status != NIYAH_OK) {
         exit_code = fail_status("tokenizer_train", status);
         goto cleanup;
@@ -2322,6 +2353,122 @@ cleanup:
     return exit_code;
 }
 
+/* Streams every --corpus file through a v2 chunk counter (16 MiB at a time),
+ * so the corpus never has to fit in memory; only its unique chunks do. */
+static int tokenizer_train_command(int argc, char **argv)
+{
+    const char **corpus_paths = (const char **)calloc((size_t)argc, sizeof(char *));
+    size_t corpus_count = 0U;
+    const char *tokenizer_out = NULL;
+    uint32_t target = 0U;
+    uint32_t min_frequency = 0U;
+    uint32_t space_prefix = 1U;
+    int have_target = 0;
+    int have_min = 0;
+    NiyahChunkCounter *counter = NULL;
+    NiyahTokenizer *tokenizer = NULL;
+    NiyahTokenizerV2Config config;
+    NiyahPublication stage = {0};
+    uint8_t *block = NULL;
+    unsigned long long total = 0ULL;
+    NiyahStatus status;
+    int exit_code = 1;
+    int i;
+    size_t f;
+
+    if (corpus_paths == NULL) return 1;
+    for (i = 2; i < argc; ++i) {
+        const char *key = argv[i];
+        const char *value = next_value(argc, argv, &i);
+        if (value == NULL) goto bad_usage;
+        if (strcmp(key, "--corpus") == 0) {
+            corpus_paths[corpus_count++] = value;
+        } else if (strcmp(key, "--tokenizer-out") == 0) {
+            tokenizer_out = value;
+        } else if (strcmp(key, "--target-vocab") == 0) {
+            if (!parse_u32(value, &target)) goto bad_usage;
+            have_target = 1;
+        } else if (strcmp(key, "--min-pair-frequency") == 0) {
+            if (!parse_u32(value, &min_frequency) || min_frequency == 0U) goto bad_usage;
+            have_min = 1;
+        } else if (strcmp(key, "--space-prefix") == 0) {
+            if (!parse_u32(value, &space_prefix) || space_prefix > 1U) goto bad_usage;
+        } else {
+            goto bad_usage;
+        }
+    }
+    if (corpus_count == 0U || tokenizer_out == NULL || !have_target || !have_min ||
+        target < NIYAH_TOKENIZER_V2_BASE_VOCAB_SIZE) {
+        goto bad_usage;
+    }
+    if (niyah_publish_path_state(tokenizer_out) != 0) {
+        fprintf(stderr, "error_stage=output_exists status=NIYAH_ERR_INVALID_ARGUMENT\n");
+        free(corpus_paths);
+        return 2;
+    }
+
+    config.target_vocab_size = target;
+    config.min_pair_frequency = min_frequency;
+    config.flags = space_prefix ? NIYAH_TOKENIZER_V2_SPACE_PREFIX : 0U;
+    status = niyah_chunk_counter_create(config.flags, &counter);
+    block = (uint8_t *)malloc((size_t)16U * 1024U * 1024U);
+    if (status != NIYAH_OK || block == NULL) {
+        exit_code = fail_status("counter_create", status != NIYAH_OK ? status : NIYAH_ERR_OUT_OF_MEMORY);
+        goto cleanup;
+    }
+    for (f = 0U; f < corpus_count; ++f) {
+        FILE *file = niyah_file_open(corpus_paths[f], "rb");
+        size_t got;
+        if (file == NULL) {
+            exit_code = fail_status("corpus_read", NIYAH_ERR_IO);
+            goto cleanup;
+        }
+        while ((got = fread(block, 1U, (size_t)16U * 1024U * 1024U, file)) != 0U) {
+            status = niyah_chunk_counter_feed(counter, block, got);
+            if (status != NIYAH_OK) break;
+            total += (unsigned long long)got;
+        }
+        if (status == NIYAH_OK && ferror(file) != 0) status = NIYAH_ERR_IO;
+        fclose(file);
+        if (status == NIYAH_OK) status = niyah_chunk_counter_end_document(counter);
+        if (status != NIYAH_OK) {
+            exit_code = fail_status("corpus_count", status);
+            goto cleanup;
+        }
+    }
+    fprintf(stderr, "TOKENIZER_COUNT bytes=%llu unique_chunks=%zu chunk_bytes=%zu\n",
+            total, niyah_chunk_counter_unique(counter), niyah_chunk_counter_bytes(counter));
+
+    status = niyah_tokenizer_train_v2(counter, &config, &tokenizer);
+    if (status != NIYAH_OK) {
+        exit_code = fail_status("tokenizer_train", status);
+        goto cleanup;
+    }
+    status = niyah_publish_begin(tokenizer_out, &stage);
+    if (status == NIYAH_OK) status = niyah_tokenizer_save(tokenizer, stage.path);
+    if (status == NIYAH_OK) status = niyah_publish_commit(&stage, tokenizer_out, 0);
+    if (status != NIYAH_OK) {
+        exit_code = fail_status("tokenizer_publication", status);
+        goto cleanup;
+    }
+    fprintf(stdout, "TOKENIZER_TRAIN=PASS version=2 vocab=%zu merges=%zu bytes=%llu\n",
+            niyah_tokenizer_vocab_size(tokenizer), niyah_tokenizer_merge_count(tokenizer), total);
+    exit_code = 0;
+
+cleanup:
+    if (niyah_publish_cleanup(&stage) != NIYAH_OK) exit_code = 1;
+    free(block);
+    niyah_chunk_counter_destroy(counter);
+    niyah_tokenizer_destroy(tokenizer);
+    free(corpus_paths);
+    return exit_code;
+
+bad_usage:
+    usage(stderr);
+    free(corpus_paths);
+    return 2;
+}
+
 static int niyah_cli_main(int argc, char **argv)
 {
     if (argc == 3 && strcmp(argv[1], "calc") == 0) {
@@ -2345,6 +2492,11 @@ static int niyah_cli_main(int argc, char **argv)
     if (argc >= 2 &&
         strcmp(argv[1], "shard") == 0) {
         return shard_command(argc, argv);
+    }
+
+    if (argc >= 2 &&
+        strcmp(argv[1], "tokenizer-train") == 0) {
+        return tokenizer_train_command(argc, argv);
     }
 
     if (argc >= 2 &&

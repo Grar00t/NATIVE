@@ -87,6 +87,7 @@ add_library(niyah STATIC
     src/niyah_math.c
     src/niyah_sha256.c
     src/niyah_tokenizer.c
+    src/niyah_tokenizer_v2.c
     src/tarab_core.c
     src/harmonic_gemm.c
     src/niyah_tarab.c
@@ -113,6 +114,12 @@ target_include_directories(niyah
     PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
+
+# Tokenizer v2 encodes on several threads (POSIX threads, or C11 threads).
+find_package(Threads)
+if(Threads_FOUND)
+    target_link_libraries(niyah PUBLIC Threads::Threads)
+endif()
 
 if(NIYAH_ENABLE_CUDA)
     target_link_libraries(niyah_cuda_backend PRIVATE niyah)
@@ -210,6 +217,14 @@ else()
     target_compile_options(niyah_cli PRIVATE -Wall -Wextra -Wpedantic -Werror)
 endif()
 
+# Local text server (POSIX sockets).
+if(NOT WIN32)
+    add_executable(niyah_listen tools/niyah_listen.c)
+    set_target_properties(niyah_listen PROPERTIES OUTPUT_NAME "niyah-listen")
+    target_link_libraries(niyah_listen PRIVATE niyah)
+    target_compile_options(niyah_listen PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+
 add_executable(niyah_probe tools/niyah_probe.c)
 target_link_libraries(niyah_probe PRIVATE niyah)
 if(MSVC)
@@ -226,6 +241,19 @@ if(NIYAH_BUILD_TESTS)
 
     add_test(NAME niyah_cli_help_test
              COMMAND niyah_cli --help)
+
+    if(NOT WIN32)
+        add_executable(niyah_listen_test tests/test_listen.c)
+        target_compile_options(niyah_listen_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+        add_test(NAME niyah_listen_test
+            COMMAND ${CMAKE_COMMAND}
+                -DNIYAH_CLI=$<TARGET_FILE:niyah_cli>
+                -DNIYAH_TRAIN=$<TARGET_FILE:niyah_train>
+                -DNIYAH_LISTEN=$<TARGET_FILE:niyah_listen>
+                -DNIYAH_LISTEN_TEST=$<TARGET_FILE:niyah_listen_test>
+                -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_niyah_listen.cmake)
+    endif()
 
     add_test(NAME niyah_cli_prepare_test
         COMMAND ${CMAKE_COMMAND}
@@ -657,6 +685,28 @@ if(NIYAH_BUILD_TESTS)
 
     add_executable(niyah_tokenizer_test tests/test_tokenizer.c)
     target_link_libraries(niyah_tokenizer_test PRIVATE niyah)
+
+    add_executable(niyah_tokenizer_ranked_test tests/test_tokenizer_ranked.c)
+    target_link_libraries(niyah_tokenizer_ranked_test PRIVATE niyah)
+    target_compile_options(niyah_tokenizer_ranked_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    add_test(NAME niyah_tokenizer_ranked_test
+        COMMAND niyah_tokenizer_ranked_test ${CMAKE_CURRENT_BINARY_DIR})
+
+    add_executable(niyah_tokenizer_train_test tests/test_tokenizer_train.c)
+    target_link_libraries(niyah_tokenizer_train_test PRIVATE niyah)
+    target_compile_options(niyah_tokenizer_train_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    add_test(NAME niyah_tokenizer_train_test COMMAND niyah_tokenizer_train_test)
+
+    add_executable(niyah_tokenizer_v2_test tests/test_tokenizer_v2.c)
+    target_link_libraries(niyah_tokenizer_v2_test PRIVATE niyah)
+    target_compile_options(niyah_tokenizer_v2_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    add_test(NAME niyah_tokenizer_v2_test
+        COMMAND niyah_tokenizer_v2_test ${CMAKE_CURRENT_BINARY_DIR})
+    add_test(NAME niyah_tokenizer_v2_cli_test
+        COMMAND ${CMAKE_COMMAND}
+            -DNIYAH_CLI=$<TARGET_FILE:niyah_cli>
+            -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_tokenizer_v2_cli.cmake)
 
     add_executable(niyah_tarab_test tests/test_niyah_tarab.c)
     target_link_libraries(niyah_tarab_test PRIVATE niyah)

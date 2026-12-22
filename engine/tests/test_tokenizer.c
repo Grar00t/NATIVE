@@ -202,7 +202,8 @@ static int check_persistence(const NiyahTokenizer *tokenizer,
     CHECK(rejected == NULL);
     data[size - 1U] ^= 1U;
 
-    data[8U] = 2U;
+    /* Version 2 is now a real format, so use the next unknown one. */
+    data[8U] = 3U;
     CHECK(write_file(bad, data, size));
     CHECK(niyah_tokenizer_load(
               bad, &rejected) ==
