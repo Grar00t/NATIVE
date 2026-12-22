@@ -1,3 +1,11 @@
 LIBRARY gdi32.dll
 EXPORTS
+    BitBlt
+    CreateCompatibleBitmap
+    CreateCompatibleDC
+    CreateSolidBrush
+    DeleteDC
+    DeleteObject
+    GetPixel
+    SelectObject
     TextOutA

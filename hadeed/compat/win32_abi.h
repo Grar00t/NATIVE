@@ -280,9 +280,11 @@ _Static_assert(offsetof(WIN32_TEB, LastErrorValue) == 0x68U, "WIN32_TEB.LastErro
 /* Assembly bridge (win32_trampoline.asm) */
 #define WIN32_MAX_IMPORT_SLOTS     256U
 #define WIN32_MAX_UNRESOLVED_SLOTS 256U
-#define WIN32_MAX_TRAMP_ARGS       12U
+#define WIN32_MAX_TRAMP_ARGS       16U
 
 extern uint32_t win32_trampoline_sse;
+/* Top of the stack a guest program runs on; 0 keeps the caller's. */
+extern uint64_t win32_guest_stack_top;
 
 uint64_t win32_call_guest(
     const void *entry,

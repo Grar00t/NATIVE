@@ -36,37 +36,47 @@ int main(void)
     CHECK(ev[0].msg == WIN32_INPUT_WM_LBUTTONUP && ev[0].wparam == 0U);
     in.released = 0U;
 
-    /* Typed text: shift wraps only the characters that need it. */
-    memcpy(in.text, "aB!\n", 4); in.text_len = 4U;
-    const unsigned n = win32_input_translate(&st, &in, ev, WIN32_INPUT_MAX_EVENTS, NULL);
-    static const unsigned want[][2] = {
-        { WIN32_INPUT_WM_KEYDOWN, 'A' }, { WIN32_INPUT_WM_KEYUP, 'A' },
-        { WIN32_INPUT_WM_KEYDOWN, 0x10 }, { WIN32_INPUT_WM_KEYDOWN, 'B' },
-        { WIN32_INPUT_WM_KEYUP, 'B' }, { WIN32_INPUT_WM_KEYUP, 0x10 },
-        { WIN32_INPUT_WM_KEYDOWN, 0x10 }, { WIN32_INPUT_WM_KEYDOWN, '1' },
-        { WIN32_INPUT_WM_KEYUP, '1' }, { WIN32_INPUT_WM_KEYUP, 0x10 },
-        { WIN32_INPUT_WM_KEYDOWN, 0x0D }, { WIN32_INPUT_WM_KEYUP, 0x0D },
-    };
-    CHECK(n == sizeof want / sizeof want[0]);
-    for (unsigned i = 0; i < n; ++i) CHECK(ev[i].msg == want[i][0] && ev[i].wparam == want[i][1]);
-    in.text_len = 0U;
+    /* Keys: a press, its repeat and its release are three messages. */
+    in.events[0] = (struct desktop_key_event){INPUT_USAGE_A, 1, 0, 0, 0};
+    in.events[1] = (struct desktop_key_event){INPUT_USAGE_A, 1, 1, 0, 0};
+    in.events[2] = (struct desktop_key_event){INPUT_USAGE_A, 0, 0, 0, 0};
+    in.events[3] = (struct desktop_key_event){INPUT_USAGE_ESCAPE, 1, 0, 0, 0};
+    in.event_count = 4U;
+    CHECK(win32_input_translate(&st, &in, ev, WIN32_INPUT_MAX_EVENTS, &dropped) == 4U && dropped == 0U);
+    CHECK(ev[0].msg == WIN32_INPUT_WM_KEYDOWN && ev[0].wparam == 'A' && ev[0].lparam == 1);
+    CHECK(ev[1].msg == WIN32_INPUT_WM_KEYDOWN && ev[1].lparam == (1LL | 1LL << 30));
+    CHECK(ev[2].msg == WIN32_INPUT_WM_KEYUP && ev[2].lparam == (1LL | 3LL << 30));
+    CHECK(ev[3].msg == WIN32_INPUT_WM_KEYDOWN && ev[3].wparam == 0x1BU);
 
-    /* Escape closes the focused window. */
-    in.key = DESKTOP_KEY_ESCAPE;
-    CHECK(win32_input_translate(&st, &in, ev, WIN32_INPUT_MAX_EVENTS, NULL) == 1U &&
-          ev[0].msg == WIN32_INPUT_WM_CLOSE);
-    in.key = DESKTOP_KEY_NONE;
+    /* Alt+F4 arrives as system keys; the arrow is an extended key. */
+    in.events[0] = (struct desktop_key_event){INPUT_USAGE_LEFT_ALT, 1, 0, INPUT_MOD_LEFT_ALT, 0};
+    in.events[1] = (struct desktop_key_event){INPUT_USAGE_F4, 1, 0, INPUT_MOD_LEFT_ALT, 0};
+    in.events[2] = (struct desktop_key_event){INPUT_USAGE_LEFT_ALT, 0, 0, 0, 0};
+    in.events[3] = (struct desktop_key_event){INPUT_USAGE_LEFT, 1, 0, 0, 0};
+    CHECK(win32_input_translate(&st, &in, ev, WIN32_INPUT_MAX_EVENTS, NULL) == 4U);
+    CHECK(ev[0].msg == WIN32_INPUT_WM_SYSKEYDOWN && ev[0].wparam == 0x12U);
+    CHECK(ev[1].msg == WIN32_INPUT_WM_SYSKEYDOWN && ev[1].wparam == 0x73U && (ev[1].lparam & 1LL << 29));
+    CHECK(ev[2].msg == WIN32_INPUT_WM_SYSKEYUP && ev[2].wparam == 0x12U);
+    CHECK(ev[3].msg == WIN32_INPUT_WM_KEYDOWN && ev[3].wparam == 0x25U && (ev[3].lparam & 1LL << 24));
 
     /* A short buffer keeps the first events and counts the rest. */
-    memcpy(in.text, "XYZ", 3); in.text_len = 3U;
-    CHECK(win32_input_translate(&st, &in, ev, 5U, &dropped) == 5U && dropped == 7U);
+    CHECK(win32_input_translate(&st, &in, ev, 3U, &dropped) == 3U && dropped == 1U);
+    in.event_count = 0U;
 
-    /* Every OEM key round-trips to its character in both shift states. */
-    int shift = 0;
-    CHECK(win32_input_vk_for_char('/', &shift) == 0xBFU && !shift);
-    CHECK(win32_input_vk_for_char('?', &shift) == 0xBFU && shift);
-    CHECK(win32_input_vk_for_char('"', &shift) == 0xDEU && shift);
-    CHECK(win32_input_vk_for_char('\t', &shift) == 0U);
+    /* The keypad follows Num Lock; no two keys of a US layout share a code by mistake. */
+    CHECK(win32_input_vk(INPUT_USAGE_KP_7, INPUT_LOCK_NUM) == 0x67U && win32_input_vk(INPUT_USAGE_KP_7, 0U) == 0x24U);
+    CHECK(win32_input_vk(INPUT_USAGE_KP_0, INPUT_LOCK_NUM) == 0x60U && win32_input_vk(INPUT_USAGE_KP_0, 0U) == 0x2DU);
+    CHECK(win32_input_vk(INPUT_USAGE_SLASH, 0U) == 0xBFU && win32_input_vk(INPUT_USAGE_GRAVE, 0U) == 0xC0U);
+    CHECK(win32_input_vk(INPUT_USAGE_CAPS_LOCK, 0U) == 0x14U && win32_input_vk(INPUT_USAGE_F12, 0U) == 0x7BU);
+    CHECK(win32_input_vk(INPUT_USAGE_UP, 0U) == 0x26U && win32_input_vk(INPUT_USAGE_DELETE, 0U) == 0x2EU);
+    CHECK(win32_input_vk(INPUT_USAGE_NONE, 0U) == 0U);
+    unsigned char seen[256] = {0};
+    for (unsigned u = INPUT_USAGE_A; u <= INPUT_USAGE_UP; ++u) {
+        const unsigned vk = win32_input_vk(u, 0U);
+        if (vk == 0U) continue;
+        CHECK(vk < 256U && !seen[vk]);
+        seen[vk] = 1;
+    }
 
     puts("WIN32_INPUT_TEST=PASS");
     return 0;

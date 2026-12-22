@@ -1124,6 +1124,69 @@ static uint64_t k32_ReadFile(const uint64_t *args) {
     return WIN32_TRUE;
 }
 
+static k32_handle_entry_t *open_file(uint64_t h)
+{
+    k32_handle_entry_t *ent = resolve_handle(h);
+    if (ent != NULL && ent->kind == HND_FILE) return ent;
+    win32_set_last_error(win32_runtime_active(), WIN32_ERROR_INVALID_HANDLE);
+    return NULL;
+}
+
+static uint64_t k32_GetFileSizeEx(const uint64_t *args) {
+    const k32_handle_entry_t *ent = open_file(args[0]);
+    int64_t *out = (int64_t *)(uintptr_t)args[1];
+    if (ent == NULL || out == NULL) return WIN32_FALSE;
+    *out = (int64_t)g_files[ent->file_idx].size;
+    win32_set_last_error(win32_runtime_active(), WIN32_ERROR_SUCCESS);
+    return WIN32_TRUE;
+}
+
+static uint64_t k32_GetFileSize(const uint64_t *args) {
+    int64_t size = 0;
+    uint32_t *high = (uint32_t *)(uintptr_t)args[1];
+    const uint64_t ex[2] = { args[0], (uint64_t)(uintptr_t)&size };
+    if (!k32_GetFileSizeEx(ex)) return 0xFFFFFFFFULL;
+    if (high != NULL) *high = (uint32_t)((uint64_t)size >> 32);
+    return (uint32_t)size;
+}
+
+/* Moves a handle's position; past the end is allowed, before the start not. */
+static int k32_seek(uint64_t h, int64_t distance, uint32_t method, int64_t *out_pos)
+{
+    k32_handle_entry_t *ent = open_file(h);
+    if (ent == NULL) return 0;
+    const int64_t from = method == 0U ? 0 : method == 1U ? (int64_t)ent->pos : (int64_t)g_files[ent->file_idx].size;
+    if (method > 2U || distance > INT64_MAX - from) {
+        win32_set_last_error(win32_runtime_active(), WIN32_ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    if (from + distance < 0) {
+        win32_set_last_error(win32_runtime_active(), 131U); /* ERROR_NEGATIVE_SEEK */
+        return 0;
+    }
+    ent->pos = (size_t)(from + distance);
+    *out_pos = from + distance;
+    win32_set_last_error(win32_runtime_active(), WIN32_ERROR_SUCCESS);
+    return 1;
+}
+
+static uint64_t k32_SetFilePointer(const uint64_t *args) {
+    int32_t *high = (int32_t *)(uintptr_t)args[2];
+    int64_t pos = 0;
+    const int64_t distance = high != NULL ? (int64_t)(((uint64_t)(uint32_t)*high << 32) | (uint32_t)args[1]) : (int64_t)(int32_t)args[1];
+    if (!k32_seek(args[0], distance, (uint32_t)args[3], &pos)) return 0xFFFFFFFFULL;
+    if (high != NULL) *high = (int32_t)(pos >> 32);
+    return (uint32_t)pos;
+}
+
+static uint64_t k32_SetFilePointerEx(const uint64_t *args) {
+    int64_t pos = 0;
+    int64_t *out = (int64_t *)(uintptr_t)args[2];
+    if (!k32_seek(args[0], (int64_t)args[1], (uint32_t)args[3], &pos)) return WIN32_FALSE;
+    if (out != NULL) *out = pos;
+    return WIN32_TRUE;
+}
+
 /* Writes to an open file: at the end with FILE_APPEND_DATA alone, else at
  * the handle's position. The memory is there before the disk changes. */
 static uint32_t k32_file_write(win32_runtime_t *rt, k32_handle_entry_t *ent,
@@ -1627,6 +1690,10 @@ static const win32_export_entry_t g_kernel32_exports[] = {
     { "kernel32.dll", "WriteFile",        0U, 5U, k32_WriteFile },
     { "kernel32.dll", "CloseHandle",      0U, 1U, k32_CloseHandle },
     { "kernel32.dll", "FlushFileBuffers", 0U, 1U, k32_FlushFileBuffers },
+    { "kernel32.dll", "GetFileSize",      0U, 2U, k32_GetFileSize },
+    { "kernel32.dll", "GetFileSizeEx",    0U, 2U, k32_GetFileSizeEx },
+    { "kernel32.dll", "SetFilePointer",   0U, 4U, k32_SetFilePointer },
+    { "kernel32.dll", "SetFilePointerEx", 0U, 4U, k32_SetFilePointerEx },
     { "kernel32.dll", "DeleteFileA",      0U, 1U, k32_DeleteFileA },
     { "kernel32.dll", "CreateMutexA",     0U, 3U, k32_CreateMutexA },
     { "kernel32.dll", "CreateMutexW",     0U, 3U, k32_CreateMutexW },

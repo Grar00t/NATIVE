@@ -64,5 +64,14 @@ audio or video files. The theme, the language and the time zone are not kept ove
 Pipes pass text, not PowerShell objects. Sheet cells take Latin typing only; Arabic is shown
 when a file holds it. The Terminal and Document windows, the Start menu and the clock panel are
 written in C and do not use the C++ toolkit. There are no user accounts, passwords or screen
-lock. `rm`, `write` and `>` in the terminal act without asking. Win32 support is
-limited to the bundled test programs. Terminal frames are checked by pixel assertions only, because the caret blinks.
+lock. `rm`, `write` and `>` in the terminal act without asking.
+
+Win32 support covers 64-bit programs built against `msvcrt.dll` (MinGW, for example): console
+programs, and windows with buttons, edit fields, lists, static text, message boxes, timers and GDI
+drawing. Every imported function must be among the 426 that are implemented; a program that calls
+another one stops there. Not implemented: menus, dialogs and icons from resources, combo boxes,
+scroll bars, the clipboard functions, threads, listing directories, the newer Microsoft C runtime,
+.NET and 32-bit programs. One program runs at a time, over the whole desktop and with the kernel's
+rights, so a program that hangs or misbehaves can stop the machine.
+
+Terminal frames are checked by pixel assertions only, because the caret blinks.

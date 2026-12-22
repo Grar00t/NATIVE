@@ -98,6 +98,28 @@ typedef struct {
     uint32_t (*file_write)(void *ctx, const char *path, uint64_t offset,
                            const uint8_t *data, size_t size, uint32_t flags,
                            size_t *out_written);
+    /* Size of one line of text as fb_text_out draws it, and the x of the
+     * insertion point before character caret. Nonzero means the line cannot
+     * be laid out. NULL: a fixed 8 by 16 cell is assumed. */
+    int (*text_measure)(void *ctx, const char *utf8, int caret, int *out_w,
+                        int *out_h, int *out_ascent, int *out_caret_x);
+    /* fb_text_out without a background into a BGRA bitmap in memory. stride
+     * counts pixels and is negative when rows run upwards. NULL: text into a
+     * memory DC fails. */
+    int (*mem_text_out)(void *ctx, uint32_t *pixels, int stride_px, int x, int y,
+                        int clip_x, int clip_y, int clip_w, int clip_h,
+                        const char *utf8, uint32_t fg_abgr);
+    /* Puts back what was on the screen before the guest drew there. NULL:
+     * the area keeps the pixels of a window that moved away. */
+    void (*fb_restore)(void *ctx, int x, int y, int w, int h);
+    /* Reads one row of the screen as BGRA. NULL: raster operations that need
+     * the destination fail on the screen. */
+    void (*fb_read_row)(void *ctx, int x, int y, int w, uint32_t *out_bgra);
+    /* wait_input that also returns, with 1, after ms milliseconds; timers
+     * need it. NULL: the guest sleeps for that long instead. */
+    int (*wait_input_for)(void *ctx, uint32_t ms);
+    /* Minutes local time is ahead of UTC. NULL: none. */
+    int (*zone_minutes)(void *ctx);
 } win32_platform_hooks_t;
 
 #ifndef PE_FREESTANDING
@@ -167,6 +189,10 @@ void win32_dispatch_dump_unresolved(void);
 /* Subsystem registration tables (kernel32_stubs.c, user32_gdi_bridge.c, msvcrt_stubs.c). */
 const win32_export_entry_t *win32_kernel32_exports(size_t *out_count);
 const win32_export_entry_t *win32_user32_exports(size_t *out_count);
+const win32_export_entry_t *win32_user32_text_exports(size_t *out_count);
+const win32_export_entry_t *win32_more_exports(size_t *out_count);
+/* Code an import is bound to without the call bridge, or NULL. */
+const void *win32_native_export(const char *dll_name, const char *func_name);
 const win32_export_entry_t *win32_gdi32_exports(size_t *out_count);
 const win32_export_entry_t *win32_msvcrt_exports(size_t *out_count);
 void *win32_msvcrt_lookup_data(const char *dll_name, const char *func_name);

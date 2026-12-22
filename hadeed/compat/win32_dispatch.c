@@ -253,6 +253,14 @@ static const win32_export_entry_t *lookup_in_table(
     return NULL;
 }
 
+/* What an import points at itself, without a call bridge: C library data, or
+ * machine code for the guest. */
+static void *win32_direct_import(const char *dll_name, const char *func_name)
+{
+    void *data = win32_msvcrt_lookup_data(dll_name, func_name);
+    return data != NULL ? data : (void *)(uintptr_t)win32_native_export(dll_name, func_name);
+}
+
 static const win32_export_entry_t *win32_lookup_export(
     const char *dll_name,
     const char *func_name,
@@ -280,6 +288,12 @@ static const win32_export_entry_t *win32_lookup_export(
         return hit;
     }
 
+    tbl = win32_user32_text_exports(&n);
+    hit = lookup_in_table(tbl, n, dll_name, func_name, ordinal);
+    if (hit != NULL) {
+        return hit;
+    }
+
     tbl = win32_gdi32_exports(&n);
     hit = lookup_in_table(tbl, n, dll_name, func_name, ordinal);
     if (hit != NULL) {
@@ -287,6 +301,12 @@ static const win32_export_entry_t *win32_lookup_export(
     }
 
     tbl = win32_msvcrt_exports(&n);
+    hit = lookup_in_table(tbl, n, dll_name, func_name, ordinal);
+    if (hit != NULL) {
+        return hit;
+    }
+
+    tbl = win32_more_exports(&n);
     return lookup_in_table(tbl, n, dll_name, func_name, ordinal);
 }
 
@@ -425,7 +445,7 @@ void *win32_import_resolver(
     }
 
     if (dll_name != NULL && func_name != NULL) {
-        void *data_ptr = win32_msvcrt_lookup_data(dll_name, func_name);
+        void *data_ptr = win32_direct_import(dll_name, func_name);
         if (data_ptr != NULL) {
             if (error != NULL) {
                 *error = 0;
@@ -513,7 +533,7 @@ void *win32_resolve_import(
     }
 
     if (dll_name != NULL && func_name != NULL) {
-        void *data_ptr = win32_msvcrt_lookup_data(dll_name, func_name);
+        void *data_ptr = win32_direct_import(dll_name, func_name);
         if (data_ptr != NULL) {
             *error = 0;
             return data_ptr;
@@ -592,6 +612,9 @@ int win32_load_pe_image(
     return ERR_OK;
 }
 
+#define WIN32_GUEST_STACK_BYTES (1024U * 1024U)
+#define WIN32_STACK_POOL_MIN    (8U * 1024U * 1024U)
+
 int win32_run_pe_image(win32_runtime_t *rt, uint64_t *out_exit_code) {
     if (rt == NULL || rt->image.image_base == NULL || rt->image.entry_point_rva == 0U) {
         return ERR_INVALID_ARG;
@@ -613,6 +636,18 @@ int win32_run_pe_image(win32_runtime_t *rt, uint64_t *out_exit_code) {
     uint64_t prev_gs = 0ULL;
     if (win32_bind_teb_gs(rt->teb, &prev_gs) != 0) {
         return ERR_INVALID_ARG;
+    }
+
+    /* A large pool gives the program a stack of the size Windows programs
+     * expect; the caller's (64 KiB in the kernel) is too small for many. */
+    void *stack = NULL;
+    win32_guest_stack_top = 0ULL;
+    if (rt->pool->capacity >= WIN32_STACK_POOL_MIN &&
+        mem_pool_alloc(rt->pool, WIN32_GUEST_STACK_BYTES, 4096U, &stack) == ERR_OK) {
+        const uint64_t limit = (uint64_t)(uintptr_t)stack, top = limit + WIN32_GUEST_STACK_BYTES;
+        win32_guest_stack_top = top;
+        memcpy(rt->teb->reserved0 + 0x08, &top, sizeof top);     /* TEB.StackBase */
+        memcpy(rt->teb->reserved0 + 0x10, &limit, sizeof limit); /* TEB.StackLimit */
     }
 
     const void *entry = (const void *)(rt->image.image_base + rt->image.entry_point_rva);

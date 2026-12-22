@@ -89,8 +89,8 @@ static msv_lconv_t g_lconv = {
     g_lconv_w_empty, g_lconv_w_empty, g_lconv_w_empty, g_lconv_w_empty,
     g_lconv_w_empty, g_lconv_w_empty, g_lconv_w_empty
 };
-static uint32_t g_lc_codepage = 1252U;
-static int32_t g_mb_cur_max = 1;
+static uint32_t g_lc_codepage = 65001U;
+static int32_t g_mb_cur_max = 4;
 static int32_t g_errno_value = 0;
 static char g_strerror_buf[64];
 
@@ -146,8 +146,8 @@ static void msv_reset_files_env(void)
 static void msv_reset_locale_state(void)
 {
     g_errno_value = 0;
-    g_lc_codepage = 1252U;
-    g_mb_cur_max = 1;
+    g_lc_codepage = 65001U;
+    g_mb_cur_max = 4;
     memset(g_strerror_buf, 0, sizeof(g_strerror_buf));
     g_lconv.decimal_point = g_lconv_decimal_point;
     g_lconv.thousands_sep = g_lconv_empty;
@@ -330,37 +330,6 @@ static size_t msv_emit_char(char *buf, size_t pos, size_t cap, char c)
     return pos + 1U;
 }
 
-static size_t msv_emit_str(char *buf, size_t pos, size_t cap, const char *s)
-{
-    const char *p = (s != NULL) ? s : "(null)";
-    while (*p != '\0') {
-        pos = msv_emit_char(buf, pos, cap, *p++);
-    }
-    return pos;
-}
-
-static size_t msv_emit_u64(char *buf, size_t pos, size_t cap, uint64_t v,
-                           uint32_t base, int upper)
-{
-    static const char lo[] = "0123456789abcdef";
-    static const char hi[] = "0123456789ABCDEF";
-    const char *digits = upper ? hi : lo;
-    char tmp[32];
-    size_t n = 0U;
-
-    if (v == 0ULL) {
-        return msv_emit_char(buf, pos, cap, '0');
-    }
-    while (v != 0ULL && n < sizeof(tmp)) {
-        tmp[n++] = digits[v % (uint64_t)base];
-        v /= (uint64_t)base;
-    }
-    while (n > 0U) {
-        pos = msv_emit_char(buf, pos, cap, tmp[--n]);
-    }
-    return pos;
-}
-
 static void msv_console_write(win32_runtime_t *rt, int is_stderr,
                               const char *data, size_t len)
 {
@@ -371,111 +340,294 @@ static void msv_console_write(win32_runtime_t *rt, int is_stderr,
     }
 }
 
+/* --- printf --- */
+
+/* The exact decimal digits of a finite double: digits d[0..n) with the point
+ * after the first `point` of them (negative: that many zeros before them). A
+ * binary fraction m / 2^k is m * 5^k / 10^k, so one big integer holds it. */
+#define MSV_BIG_LIMBS 90U
+#define MSV_DIGITS    (MSV_BIG_LIMBS * 9U + 2U)
+
+static size_t msv_exact_digits(uint64_t bits, char *d, int *point)
+{
+    uint32_t limb[MSV_BIG_LIMBS];   /* base 10^9, least first */
+    size_t limbs = 0U, n = 0U;
+    const int biased = (int)((bits >> 52) & 0x7FFU);
+    uint64_t m = (bits & 0xFFFFFFFFFFFFFULL) | (biased != 0 ? 1ULL << 52 : 0ULL);
+    int e = (biased != 0 ? biased : 1) - 1075;
+    *point = 1;
+    if (m == 0ULL) return 0U;
+    while (e < 0 && (m & 1ULL) == 0ULL) { m >>= 1; ++e; }
+    for (; m != 0ULL; m /= 1000000000ULL) limb[limbs++] = (uint32_t)(m % 1000000000ULL);
+    const uint32_t factor = e < 0 ? 5U : 2U;
+    for (int left = e < 0 ? -e : e; left > 0;) {
+        /* 5^11 < 2^26: limb * by + carry stays below 2^57. */
+        const int step = left < 11 ? left : 11;
+        uint64_t by = 1ULL, carry = 0ULL;
+        for (int k = 0; k < step; ++k) by *= factor;
+        for (size_t k = 0U; k < limbs; ++k) {
+            const uint64_t v = limb[k] * by + carry;
+            limb[k] = (uint32_t)(v % 1000000000ULL);
+            carry = v / 1000000000ULL;
+        }
+        if (carry != 0ULL && limbs < MSV_BIG_LIMBS) limb[limbs++] = (uint32_t)carry;
+        left -= step;
+    }
+    for (size_t k = limbs; k-- > 0U;) {
+        uint32_t v = limb[k], div = 100000000U;
+        for (int c = 0; c < 9; ++c, v %= div, div /= 10U) {
+            const char digit = (char)('0' + v / div);
+            if (n != 0U || digit != '0') d[n++] = digit;
+            if (div == 1U) break;
+        }
+    }
+    *point = (int)n - (e < 0 ? -e : 0);
+    return n;
+}
+
+/* Keeps the first `keep` digits, a half rounding away from zero as in
+ * msvcrt. Returns the count. */
+static size_t msv_round_digits(char *d, size_t n, int keep, int *point)
+{
+    if (keep >= (int)n) return n;
+    if (keep < 0) return 0U;
+    const int up = d[keep] >= '5';
+    size_t k = (size_t)keep;
+    if (!up) return k;
+    while (k > 0U && d[k - 1U] == '9') d[--k] = '0';
+    if (k > 0U) { ++d[k - 1U]; return (size_t)keep; }
+    /* 9.99 became 10.0 */
+    for (size_t q = (size_t)keep; q > 0U; --q) d[q] = d[q - 1U];
+    d[0] = '1';
+    ++*point;
+    return (size_t)keep + 1U;
+}
+
+typedef struct { char *buf; size_t pos, cap; } msv_out_t;
+static void msv_put(msv_out_t *o, char c) { o->pos = msv_emit_char(o->buf, o->pos, o->cap, c); }
+
+typedef struct { int left, plus, space, alt, zero, width, prec; } msv_spec_t;
+
+static void msv_pad(msv_out_t *o, int n, char c) { while (n-- > 0) msv_put(o, c); }
+
+static void msv_float(msv_out_t *o, uint64_t bits, msv_spec_t f, char type)
+{
+    static char d[MSV_DIGITS + 2U];
+    const int upper = type >= 'A' && type <= 'Z';
+    const char sign = (bits >> 63) != 0U ? '-' : f.plus ? '+' : f.space ? ' ' : 0;
+    char kind = upper ? (char)(type + 32) : type;
+    if (((bits >> 52) & 0x7FFU) == 0x7FFU) {
+        const char *word = (bits & 0xFFFFFFFFFFFFFULL) != 0U ? (upper ? "NAN" : "nan") : (upper ? "INF" : "inf");
+        const int len = 3 + (sign != 0);
+        if (!f.left) msv_pad(o, f.width - len, ' ');
+        if (sign != 0) msv_put(o, sign);
+        for (int k = 0; k < 3; ++k) msv_put(o, word[k]);
+        if (f.left) msv_pad(o, f.width - len, ' ');
+        return;
+    }
+    int point = 1, prec = f.prec < 0 ? 6 : f.prec;
+    size_t n = msv_exact_digits(bits, d, &point);
+    int strip = 0;
+    if (kind == 'g') {
+        if (prec == 0) prec = 1;
+        n = msv_round_digits(d, n, prec, &point);
+        const int exp10 = n != 0U ? point - 1 : 0;
+        strip = !f.alt;
+        kind = exp10 < -4 || exp10 >= prec ? 'e' : 'f';
+        prec = kind == 'e' ? prec - 1 : prec - 1 - exp10;
+        if (strip) {
+            while (n > 0U && d[n - 1U] == '0') --n;
+            const int need = kind == 'e' ? (int)n - 1 : (int)n - point;
+            prec = need < 0 ? 0 : need < prec ? need : prec;
+        }
+    } else {
+        n = msv_round_digits(d, n, kind == 'e' ? prec + 1 : point + prec, &point);
+    }
+    const int exp10 = n != 0U ? point - 1 : 0, whole = kind == 'e' || point < 1 || n == 0U ? 1 : point;
+    const int aexp = exp10 < 0 ? -exp10 : exp10, exp_len = kind == 'e' ? 5 : 0;
+    const int len = (sign != 0) + whole + (prec > 0 || f.alt ? 1 : 0) + prec + exp_len;
+    if (!f.left && !f.zero) msv_pad(o, f.width - len, ' ');
+    if (sign != 0) msv_put(o, sign);
+    if (!f.left && f.zero) msv_pad(o, f.width - len, '0');
+    /* Digit `at` places after the first one the notation shows. */
+    const int first = kind == 'e' ? 0 : n == 0U ? 0 : point - whole;
+    for (int k = 0; k < whole + prec; ++k) {
+        const int at = first + k;
+        if (k == whole) msv_put(o, '.');
+        msv_put(o, at >= 0 && at < (int)n ? d[at] : '0');
+    }
+    if (prec == 0 && f.alt) msv_put(o, '.');
+    if (kind == 'e') {
+        msv_put(o, upper ? 'E' : 'e');
+        msv_put(o, exp10 < 0 ? '-' : '+');
+        msv_put(o, (char)('0' + aexp / 100));     /* always three digits, as msvcrt */
+        msv_put(o, (char)('0' + aexp / 10 % 10));
+        msv_put(o, (char)('0' + aexp % 10));
+    }
+    if (f.left) msv_pad(o, f.width - len, ' ');
+}
+
+static void msv_integer(msv_out_t *o, uint64_t v, char sign, const char *prefix, unsigned base, int upper, msv_spec_t f)
+{
+    char digits[24];
+    int n = 0;
+    while (v != 0ULL) { digits[n++] = (upper ? "0123456789ABCDEF" : "0123456789abcdef")[v % base]; v /= base; }
+    if (n == 0 && f.prec != 0) digits[n++] = '0';
+    int zeros = f.prec > n ? f.prec - n : 0;
+    const int marks = (sign != 0) + (int)w32_strlen(prefix);
+    if (f.prec < 0 && f.zero && !f.left && f.width > marks + n) zeros = f.width - marks - n;
+    const int len = marks + zeros + n;
+    if (!f.left) msv_pad(o, f.width - len, ' ');
+    if (sign != 0) msv_put(o, sign);
+    while (*prefix != '\0') msv_put(o, *prefix++);
+    msv_pad(o, zeros, '0');
+    while (n > 0) msv_put(o, digits[--n]);
+    if (f.left) msv_pad(o, f.width - len, ' ');
+}
+
+/* One wide character as UTF-8; returns its bytes. */
+static int msv_wide(const uint16_t *w, char out[4], int *units)
+{
+    uint32_t cp = w[0];
+    *units = 1;
+    if (cp >= 0xD800U && cp < 0xDC00U && w[1] >= 0xDC00U && w[1] < 0xE000U) {
+        cp = 0x10000U + ((cp - 0xD800U) << 10) + (w[1] - 0xDC00U);
+        *units = 2;
+    } else if (cp >= 0xD800U && cp < 0xE000U) {
+        cp = 0xFFFDU;
+    }
+    if (cp < 0x80U) { out[0] = (char)cp; return 1; }
+    const int n = cp < 0x800U ? 2 : cp < 0x10000U ? 3 : 4;
+    for (int k = n - 1; k > 0; --k) { out[k] = (char)(0x80U | (cp & 0x3FU)); cp >>= 6; }
+    out[0] = (char)((n == 2 ? 0xC0U : n == 3 ? 0xE0U : 0xF0U) | cp);
+    return n;
+}
+
+static void msv_string(msv_out_t *o, uint64_t s, int wide, msv_spec_t f)
+{
+    const char *a = s != 0ULL ? (const char *)(uintptr_t)s : "(null)";
+    const uint16_t *w = (const uint16_t *)(uintptr_t)s;
+    char c[4];
+    int len = 0, units = 0;
+    if (s == 0ULL) wide = 0;
+    if (wide) {
+        for (int at = 0, n; w[at] != 0U; at += units, len += n) {
+            n = msv_wide(w + at, c, &units);
+            if (f.prec >= 0 && len + n > f.prec) break;
+        }
+    } else {
+        while ((f.prec < 0 || len < f.prec) && a[len] != '\0') ++len;
+    }
+    if (!f.left) msv_pad(o, f.width - len, ' ');
+    if (wide) {
+        for (int at = 0, done = 0; done < len; at += units) {
+            const int n = msv_wide(w + at, c, &units);
+            for (int k = 0; k < n; ++k) msv_put(o, c[k]);
+            done += n;
+        }
+    } else {
+        for (int k = 0; k < len; ++k) msv_put(o, a[k]);
+    }
+    if (f.left) msv_pad(o, f.width - len, ' ');
+}
+
 /* Formats into buf (cap bytes, always terminated when cap > 0) and returns
- * the full length the output needs, as C99 snprintf does. */
+ * the full length the output needs, as C99 snprintf does. %n is not carried
+ * out, as in msvcrt; its argument is passed over. */
 static size_t msv_format_core(char *buf, size_t cap, const char *fmt, const uint8_t *ap,
                               const uint64_t *arr, size_t arr_count)
 {
-    size_t pos = 0U;
+    msv_out_t o = { buf, 0U, cap };
     size_t idx = 0U;
-
+#define MSV_NEXT_ARG() (ap != NULL ? (ap += 8U, msv_rd_u64(ap - 8U)) : arr != NULL && idx < arr_count ? arr[idx++] : 0ULL)
     for (const char *p = fmt; *p != '\0'; ++p) {
-        if (*p != '%') {
-            pos = msv_emit_char(buf, pos, cap, *p);
-            continue;
+        if (*p != '%') { msv_put(&o, *p); continue; }
+        msv_spec_t f = { 0, 0, 0, 0, 0, 0, -1 };
+        for (++p;; ++p) {
+            if (*p == '-') f.left = 1;
+            else if (*p == '+') f.plus = 1;
+            else if (*p == ' ') f.space = 1;
+            else if (*p == '#') f.alt = 1;
+            else if (*p == '0') f.zero = 1;
+            else break;
         }
-        ++p;
-        while (*p == '-' || *p == '+' || *p == ' ' || *p == '#' || *p == '0') {
+        if (*p == '*') {
+            f.width = (int32_t)(uint32_t)MSV_NEXT_ARG();
+            if (f.width < 0) { f.left = 1; f.width = f.width == INT32_MIN ? 0 : -f.width; }
             ++p;
-        }
-        while (*p >= '0' && *p <= '9') {
-            ++p;
+        } else {
+            while (*p >= '0' && *p <= '9') { if (f.width < 100000) f.width = f.width * 10 + (*p - '0'); ++p; }
         }
         if (*p == '.') {
-            ++p;
-            while (*p >= '0' && *p <= '9') {
+            f.prec = 0;
+            if (*++p == '*') {
+                f.prec = (int32_t)(uint32_t)MSV_NEXT_ARG();
+                if (f.prec < 0) f.prec = -1;
                 ++p;
+            } else {
+                while (*p >= '0' && *p <= '9') { if (f.prec < 100000) f.prec = f.prec * 10 + (*p - '0'); ++p; }
             }
         }
-        int is_64 = 0;
-        if (*p == 'l') {
-            ++p;
-            if (*p == 'l') {
-                is_64 = 1;
-                ++p;
-            }
-        } else if (*p == 'z' || *p == 't') {
-            is_64 = 1;
+        int size = 4, wide = 0;
+        if (*p == 'l' || *p == 'w') {
+            wide = 1;
+            if (*p++ == 'l' && *p == 'l') { size = 8; wide = 0; ++p; }
+        } else if (*p == 'z' || *p == 't' || *p == 'j') {
+            size = 8;
             ++p;
         } else if (*p == 'h') {
-            ++p;
-            if (*p == 'h') {
-                ++p;
-            }
+            size = 2;
+            if (*++p == 'h') { size = 1; ++p; }
         } else if (p[0] == 'I' && p[1] == '6' && p[2] == '4') {
-            is_64 = 1;
+            size = 8;
             p += 3;
+        } else if (*p == 'L') {
+            ++p;
         }
-        if (*p == '\0') {
-            break;
-        }
-        if (*p == '%') {
-            pos = msv_emit_char(buf, pos, cap, '%');
-            continue;
-        }
-
-        uint64_t val = 0ULL;
-        if (ap != NULL) {
-            val = msv_rd_u64(ap);
-            ap += 8U;
-        } else if (arr != NULL && idx < arr_count) {
-            val = arr[idx++];
-        }
-
+        if (*p == '\0') break;
+        if (*p == '%') { msv_put(&o, '%'); continue; }
+        const uint64_t val = MSV_NEXT_ARG();
+        const uint64_t uval = size == 8 ? val : size == 4 ? (uint64_t)(uint32_t)val : size == 2 ? (uint64_t)(uint16_t)val : (uint64_t)(uint8_t)val;
         switch (*p) {
         case 'c':
-            pos = msv_emit_char(buf, pos, cap, (char)(val & 0xFFULL));
+        case 'C': {
+            const uint16_t one[2] = { (uint16_t)val, 0U };
+            char c[4];
+            int units = 0, n = 1;
+            if (wide || *p == 'C') n = msv_wide(one, c, &units);
+            else c[0] = (char)(val & 0xFFU);
+            if (!f.left) msv_pad(&o, f.width - n, ' ');
+            for (int k = 0; k < n; ++k) msv_put(&o, c[k]);
+            if (f.left) msv_pad(&o, f.width - n, ' ');
             break;
-        case 's':
-            pos = msv_emit_str(buf, pos, cap, (const char *)(uintptr_t)val);
-            break;
+        }
+        case 's': msv_string(&o, val, wide, f); break;
+        case 'S': msv_string(&o, val, 1, f); break;
         case 'd':
         case 'i': {
-            const int64_t sv = is_64 ? (int64_t)val : (int64_t)(int32_t)val;
-            if (sv < 0) {
-                pos = msv_emit_char(buf, pos, cap, '-');
-                pos = msv_emit_u64(buf, pos, cap,
-                                   (uint64_t)(-(sv + 1)) + 1ULL, 10U, 0);
-            } else {
-                pos = msv_emit_u64(buf, pos, cap, (uint64_t)sv, 10U, 0);
-            }
+            const int64_t sv = size == 8 ? (int64_t)val : size == 4 ? (int64_t)(int32_t)(uint32_t)val
+                             : size == 2 ? (int64_t)(int16_t)(uint16_t)val : (int64_t)(int8_t)(uint8_t)val;
+            msv_integer(&o, sv < 0 ? 0ULL - (uint64_t)sv : (uint64_t)sv, sv < 0 ? '-' : f.plus ? '+' : f.space ? ' ' : 0, "", 10U, 0, f);
             break;
         }
-        case 'u':
-            pos = msv_emit_u64(buf, pos, cap,
-                               is_64 ? val : (uint64_t)(uint32_t)val, 10U, 0);
-            break;
-        case 'x':
-        case 'X':
-            pos = msv_emit_u64(buf, pos, cap,
-                               is_64 ? val : (uint64_t)(uint32_t)val, 16U,
-                               (*p == 'X'));
-            break;
-        case 'p':
-            pos = msv_emit_str(buf, pos, cap, "0x");
-            pos = msv_emit_u64(buf, pos, cap, val, 16U, 0);
-            break;
+        case 'u': msv_integer(&o, uval, 0, "", 10U, 0, f); break;
+        case 'o': msv_integer(&o, uval, 0, f.alt && uval != 0ULL ? "0" : "", 8U, 0, f); break;
+        case 'x': msv_integer(&o, uval, 0, f.alt && uval != 0ULL ? "0x" : "", 16U, 0, f); break;
+        case 'X': msv_integer(&o, uval, 0, f.alt && uval != 0ULL ? "0X" : "", 16U, 1, f); break;
+        case 'p': msv_integer(&o, val, 0, "0x", 16U, 0, f); break;
+        case 'f': case 'F': case 'e': case 'E': case 'g': case 'G': msv_float(&o, val, f, *p); break;
+        case 'n': break;
         default:
-            pos = msv_emit_char(buf, pos, cap, '%');
-            pos = msv_emit_char(buf, pos, cap, *p);
+            msv_put(&o, '%');
+            msv_put(&o, *p);
             break;
         }
     }
-
+#undef MSV_NEXT_ARG
     if (cap > 0U) {
-        buf[(pos < cap) ? pos : (cap - 1U)] = '\0';
+        buf[(o.pos < cap) ? o.pos : (cap - 1U)] = '\0';
     }
-    return pos;
+    return o.pos;
 }
 
 static int32_t msv_format_win64(win32_runtime_t *rt, uint64_t stream,
@@ -857,13 +1009,13 @@ static uint64_t msv_strncmp(const uint64_t *args)
 static uint64_t msv_lc_codepage_func(const uint64_t *args)
 {
     (void)args;
-    return (uint64_t)(uintptr_t)&g_lc_codepage;
+    return g_lc_codepage;
 }
 
 static uint64_t msv_mb_cur_max_func(const uint64_t *args)
 {
     (void)args;
-    return (uint64_t)(uintptr_t)&g_mb_cur_max;
+    return (uint64_t)g_mb_cur_max;
 }
 
 static uint64_t msv_errno(const uint64_t *args)
@@ -1659,8 +1811,12 @@ static uint64_t msv_clock(const uint64_t *args)
 
 static uint64_t msv_time64(const uint64_t *args)
 {
-    ++g_clock_ms;
-    const int64_t sec = (int64_t)(g_clock_ms / 1000ULL);
+    /* The wall clock when the platform has one. */
+    const win32_runtime_t *rt = win32_runtime_active();
+    uint64_t ms = 0ULL;
+    if (rt != NULL && rt->hooks != NULL && rt->hooks->unix_ms != NULL) ms = rt->hooks->unix_ms(rt->hooks->ctx);
+    if (ms == 0ULL) ms = ++g_clock_ms;
+    const int64_t sec = (int64_t)(ms / 1000ULL);
     int64_t *out = (int64_t *)(uintptr_t)args[0];
     if (out != NULL) {
         *out = sec;

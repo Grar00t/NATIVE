@@ -103,6 +103,7 @@ int desktop_input_init(struct desktop_input *state,
     state->key = DESKTOP_KEY_NONE;
     state->modifiers = state->locks = 0U;
     state->text_len = 0U;
+    state->event_count = 0U;
     /* USB keyboards feed the queue even when there is no PS/2 controller. */
     input_queue_init(&queue, 0U);
 
@@ -229,6 +230,7 @@ void desktop_input_poll(struct desktop_input *state)
     state->pressed = state->released = 0U;
     state->key = DESKTOP_KEY_NONE;
     state->text_len = 0U;
+    state->event_count = 0U;
     /* The lines are edge triggered: a byte that was waiting before they were
      * unmasked raises no interrupt and would block the ones after it. */
     __asm__ volatile ("pushfq; popq %0; cli" : "=r" (flags) : : "memory");
@@ -251,9 +253,12 @@ void desktop_input_poll(struct desktop_input *state)
 
     /* One command per poll: the rest stay queued, in order, for the next. */
     while (state->key == DESKTOP_KEY_NONE && state->text_len < sizeof state->text &&
+           state->event_count < DESKTOP_KEY_EVENTS &&
            input_queue_pop_key(&queue, &event)) {
         state->modifiers = event.modifiers;
         state->locks = event.locks;
+        state->events[state->event_count++] = (struct desktop_key_event){
+            event.usage, event.down, event.repeat, event.modifiers, event.locks};
         const char c = input_key_char(&event);
         if (c) state->text[state->text_len++] = c;
         const unsigned command = input_key_command(&event);

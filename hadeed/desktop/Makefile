@@ -34,7 +34,8 @@ C_SOURCES := kernel/idt.c kernel/pic.c kernel/pit.c kernel/memory.c \
 CXX_SOURCES := ui/formula.cpp ui/sheet_model.cpp ui/view.cpp ui/apps.cpp
 ASM_SOURCES := kernel/entry.asm kernel/isr.asm desktop/ps2_irq.asm kernel/user_entry.asm desktop/user_programs.asm
 COMPAT_C_SOURCES := compat/mem_pool.c compat/pe_loader.c compat/pe_page_permissions.c compat/test_pe_loader.c \
-                    compat/win32_dispatch.c compat/kernel32_stubs.c compat/kernel32_extra.c compat/user32_gdi_bridge.c compat/msvcrt_stubs.c
+                    compat/win32_dispatch.c compat/kernel32_stubs.c compat/kernel32_extra.c compat/user32_gdi_bridge.c \
+                    compat/user32_controls.c compat/user32_text.c compat/gdi32_draw.c compat/msvcrt_stubs.c compat/win32_crt_more.c
 COMPAT_OBJS := $(addprefix $(BUILD)/,$(COMPAT_C_SOURCES:.c=.o)) \
                $(BUILD)/compat/scrub_avx512.o $(BUILD)/compat/win32_trampoline.o
 OBJECTS := $(addprefix $(BUILD)/,$(C_SOURCES:.c=.o) $(CXX_SOURCES:.cpp=.o) $(ASM_SOURCES:.asm=.o)) $(COMPAT_OBJS)
@@ -400,10 +401,10 @@ check-storage: $(IMAGE) $(BUILD)/fat32-d.img
 # then checks the image on the host.
 .PHONY: win32-file-boot
 win32-file-boot: $(IMAGE) $(BUILD)/fat32-d.img
-	$(MAKE) -C ../tests/win32_probes ../../build/win32_probes/del.exe
+	$(MAKE) -C ../tests/win32_probes ../../build/win32_probes/del.exe ../../build/win32_probes/ctl.exe
 	@set -eu; b=$(abspath $(BUILD)); img=$$b/win32-file.img; log=$$b/win32-file-boot.log; \
 	cp $$b/fat32-d.img $$img; : > $$log; \
-	mcopy -i $$img ../build/win32_probes/del.exe ::/DEL.EXE; \
+	mcopy -i $$img ../build/win32_probes/del.exe ::/DEL.EXE; mcopy -i $$img ../build/win32_probes/ctl.exe ::/CTL.EXE; \
 	mcopy -i $$img $$b/hello.txt ::/VICTIM.TXT; mcopy -i $$img $$b/multi.bin ::/GONE.BIN; \
 	timeout -k 2 $(BOOT_TEST_TIMEOUT) $(QEMU) -machine pc,accel=tcg -m 64M -vga std -nic none \
 	    -drive file=$(IMAGE),format=raw,if=ide,index=0,media=disk,snapshot=on \
@@ -411,8 +412,9 @@ win32-file-boot: $(IMAGE) $(BUILD)/fat32-d.img
 	    -fw_cfg name=opt/hadeed/win32-file-test,string=1 -display none -serial none -monitor none \
 	    -debugcon file:$$log -global isa-debugcon.iobase=0xe9 -no-reboot || \
 	    { echo "win32-file-boot: QEMU did not exit by itself" >&2; tail -5 $$log >&2; exit 1; }; \
-	grep -aE '^(DEL |DESKTOP_WIN32_(EXIT|TRAP)|DESKTOP_FAIL)' $$log | tail -40; \
+	grep -aE '^(DEL |CTL_|DESKTOP_WIN32_(EXIT|TRAP)|DESKTOP_FAIL)' $$log | tail -40; \
 	grep -aq '^DEL_PROBE=PASS' $$log || { echo "win32-file-boot: probe failed; log $$log" >&2; exit 1; }; \
+	grep -aq '^CTL_PROBE=PASS' $$log || { echo "win32-file-boot: window probe failed; log $$log" >&2; exit 1; }; \
 	$(FSCK_FAT) -n $$img; \
 	if mdir -b -i $$img ::/ | grep -q GONE.BIN; then echo "GONE.BIN is still there" >&2; exit 1; fi; \
 	mdir -b -i $$img ::/ | grep -q VICTIM.TXT; test "$$(mtype -i $$img ::/VICTIM.TXT | wc -c)" -eq 0; \

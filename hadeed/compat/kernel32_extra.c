@@ -608,6 +608,11 @@ static uint64_t k32x_now_ms(void)
     return ++g_tick_ms;
 }
 
+uint64_t win32_guest_now_ms(void)
+{
+    return k32x_now_ms();
+}
+
 static uint64_t k32x_GetTickCount(const uint64_t *args)
 {
     (void)args;
@@ -660,6 +665,11 @@ static uint64_t k32x_IsDBCSLeadByteEx(const uint64_t *args)
 }
 
 #define K32X_CP_UTF8 65001U
+
+/* The ANSI and OEM code pages are UTF-8, as in a Windows program whose
+ * manifest asks for it: text drawn or printed through an A function keeps
+ * its Arabic. CP_ACP, CP_OEMCP, CP_MACCP and CP_THREAD_ACP are 0 to 3. */
+static int k32x_is_utf8(uint32_t codepage) { return codepage == K32X_CP_UTF8 || codepage <= 3U; }
 
 /* Decodes one UTF-8 sequence from the len bytes at s into *cp and returns its
  * length. A byte that does not begin a valid sequence (a stray continuation, an
@@ -724,7 +734,7 @@ static uint64_t k32x_MultiByteToWideChar(const uint64_t *args)
         uint32_t cp;
         size_t units;
 
-        if (codepage == K32X_CP_UTF8) {
+        if (k32x_is_utf8(codepage)) {
             pos += k32x_utf8_decode(src + pos, (size_t)src_bytes - pos, &cp);
         } else {
             cp = src[pos++];
@@ -790,7 +800,7 @@ static uint64_t k32x_WideCharToMultiByte(const uint64_t *args)
         } else if (cp >= 0xD800U && cp <= 0xDFFFU) {
             cp = 0xFFFDU;
         }
-        if (codepage == K32X_CP_UTF8) {
+        if (k32x_is_utf8(codepage)) {
             if (cp < 0x80U) {
                 bytes[0] = (uint8_t)cp;
                 n = 1U;
@@ -885,25 +895,25 @@ static uint64_t k32x_QueryPerformanceFrequency(const uint64_t *args)
 static uint64_t k32x_GetACP(const uint64_t *args)
 {
     (void)args;
-    return 1252ULL;
+    return K32X_CP_UTF8;
 }
 
 static uint64_t k32x_GetOEMCP(const uint64_t *args)
 {
     (void)args;
-    return 437ULL;
+    return K32X_CP_UTF8;
 }
 
 static uint64_t k32x_GetConsoleCP(const uint64_t *args)
 {
     (void)args;
-    return 437ULL;
+    return K32X_CP_UTF8;
 }
 
 static uint64_t k32x_GetConsoleOutputCP(const uint64_t *args)
 {
     (void)args;
-    return 437ULL;
+    return K32X_CP_UTF8;
 }
 
 static uint64_t k32x_IsDebuggerPresent(const uint64_t *args)

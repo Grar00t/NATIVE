@@ -169,6 +169,17 @@ static size_t g_test_events_n;
 static size_t g_test_events_pos;
 static int g_test_wait_event;
 
+/* A guest window procedure that handles nothing. */
+__attribute__((ms_abi)) static uint64_t test_wndproc(uint64_t hwnd, uint64_t msg, uint64_t wp, uint64_t lp)
+{
+    size_t n = 0U;
+    const win32_export_entry_t *t = win32_user32_exports(&n);
+    const uint64_t args[4] = { hwnd, msg, wp, lp };
+    for (size_t i = 0U; i < n; ++i)
+        if (strcmp(t[i].proc_name, "DefWindowProcA") == 0) return t[i].fn(args);
+    return 0ULL;
+}
+
 static void test_push_event(uint32_t msg, uint64_t wp, int64_t lp)
 {
     if (g_test_events_n < sizeof(g_test_events) / sizeof(g_test_events[0])) {
@@ -492,10 +503,10 @@ int main(void)
     CHECK(find_api(tbl, count, "QueryPerformanceFrequency")(qpc_args) == WIN32_TRUE, 34);
     CHECK(qpf == 10000000ULL, 35);
 
-    CHECK(find_api(tbl, count, "GetACP")(NULL) == 1252ULL, 36);
-    CHECK(find_api(tbl, count, "GetOEMCP")(NULL) == 437ULL, 37);
-    CHECK(find_api(tbl, count, "GetConsoleCP")(NULL) == 437ULL, 38);
-    CHECK(find_api(tbl, count, "GetConsoleOutputCP")(NULL) == 437ULL, 39);
+    CHECK(find_api(tbl, count, "GetACP")(NULL) == 65001ULL, 36);
+    CHECK(find_api(tbl, count, "GetOEMCP")(NULL) == 65001ULL, 37);
+    CHECK(find_api(tbl, count, "GetConsoleCP")(NULL) == 65001ULL, 38);
+    CHECK(find_api(tbl, count, "GetConsoleOutputCP")(NULL) == 65001ULL, 39);
     CHECK(find_api(tbl, count, "IsDebuggerPresent")(NULL) == 0ULL, 40);
 
     const win32_api_fn_t fn_galloc = find_api(tbl, count, "GlobalAlloc");
@@ -855,7 +866,6 @@ int main(void)
     CHECK(encoded_null != 0ULL, 1522);
     ptr_args[0] = encoded_null;
     CHECK(find_api(tbl, count, "DecodePointer")(ptr_args) == 0ULL, 1523);
-
 
     /* ---- Batch #1: environment & Unicode bootstrap ---- */
     const win32_api_fn_t fn_env_strings = find_api(tbl, count, "GetEnvironmentStringsW");
@@ -1468,14 +1478,10 @@ int main(void)
         fp_args[1] = iob;
         CHECK(fn_fputc(fp_args) == (uint64_t)(int64_t)-1 && *errno_ptr == 9, 186);
 
-        uint32_t *cp_ptr = (uint32_t *)(uintptr_t)fn_cp(NULL);
-        int32_t *mb_ptr = (int32_t *)(uintptr_t)fn_mb(NULL);
-        CHECK(cp_ptr != NULL && mb_ptr != NULL, 187);
-        *cp_ptr = 999U;
-        *mb_ptr = 5;
+        CHECK(fn_cp(NULL) == 65001ULL && fn_mb(NULL) == 4ULL, 187);
         lconv[0] = NULL;
         win32_msvcrt_reset(&rt);
-        CHECK(*cp_ptr == 1252U && *mb_ptr == 1 && *errno_ptr == 0, 188);
+        CHECK(*errno_ptr == 0, 188);
         CHECK(lconv[0] != NULL && strcmp(lconv[0], ".") == 0, 189);
     }
 
@@ -1592,7 +1598,6 @@ int main(void)
         fo_args[0] = (uint64_t)(uintptr_t)"t.txt";
         CHECK(fn_fopen(fo_args) == 0ULL && *errno_ptr == 2, 217);
     }
-
 
     {
         size_t mcount = 0U;
@@ -1957,7 +1962,6 @@ int main(void)
         CHECK(fn_remove(rm_args) == 0ULL, 315);
     }
 
-
     {
         const win32_api_fn_t fn_add_a = find_api(tbl, count, "AddAtomA");
         const win32_api_fn_t fn_add_w = find_api(tbl, count, "AddAtomW");
@@ -2077,7 +2081,6 @@ int main(void)
         bad[2] = 0ULL;
         CHECK(fn_name_a(bad) == 0ULL, 1635);
     }
-
 
     {
         const win32_api_fn_t fn_len_a = find_api(tbl, count, "lstrlenA");
@@ -2202,7 +2205,6 @@ int main(void)
         two[1] = (uint64_t)(uintptr_t)wb;
         CHECK(fn_cmpi_w(two) == 0ULL && (int64_t)fn_cmp_w(two) != 0, 1728);
     }
-
 
     {
         const win32_api_fn_t fn_expand_a = find_api(tbl, count, "ExpandEnvironmentStringsA");
@@ -2890,7 +2892,7 @@ int main(void)
         WIN32_WNDCLASSEXA wcx;
         memset(&wcx, 0, sizeof(wcx));
         wcx.cbSize = 48U;
-        wcx.lpfnWndProc = 0x1000ULL;
+        wcx.lpfnWndProc = (uint64_t)(uintptr_t)test_wndproc;
         wcx.lpszClassName = "probeX";
         uint64_t one[1] = { (uint64_t)(uintptr_t)&wcx };
         CHECK(fn_rcx(one) == 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_INVALID_PARAMETER, 2161);
@@ -2898,7 +2900,7 @@ int main(void)
         CHECK(fn_rcx(one) != 0ULL, 2162);
         WIN32_WNDCLASSA wc;
         memset(&wc, 0, sizeof(wc));
-        wc.lpfnWndProc = 0x1000ULL;
+        wc.lpfnWndProc = (uint64_t)(uintptr_t)test_wndproc;
         wc.lpszClassName = "PROBEX";
         one[0] = (uint64_t)(uintptr_t)&wc;
         CHECK(fn_rc(one) == 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_CLASS_EXISTS, 2163);
@@ -2913,7 +2915,7 @@ int main(void)
         uint64_t cw[12];
         memset(cw, 0, sizeof(cw));
         cw[1] = (uint64_t)(uintptr_t)"probeX";
-        cw[3] = WIN32_WS_VISIBLE;
+        cw[3] = 0x80000000ULL | WIN32_WS_VISIBLE;   /* WS_POPUP: no frame, so client area = window */
         cw[4] = 10ULL; cw[5] = 10ULL; cw[6] = 200ULL; cw[7] = 100ULL;
         const uint64_t ha = fn_cw(cw);
         cw[4] = 100ULL; cw[5] = 50ULL; cw[6] = 200ULL; cw[7] = 100ULL;
@@ -3339,13 +3341,16 @@ int main(void)
     }
 
     /* Export table sizes: kernel32, then with user32, gdi32 and msvcrt. */
-    size_t user32_count = 0U, gdi32_count = 0U, msvcrt_count = 0U;
+    size_t user32_count = 0U, gdi32_count = 0U, msvcrt_count = 0U, text_count = 0U, more_count = 0U;
     (void)win32_user32_exports(&user32_count);
+    (void)win32_user32_text_exports(&text_count);
     (void)win32_gdi32_exports(&gdi32_count);
     (void)win32_msvcrt_exports(&msvcrt_count);
-    const size_t total_exports = count + user32_count + gdi32_count + msvcrt_count;
-    CHECK(count == 131U, 2230);
-    CHECK(total_exports == 256U, 2231);
+    (void)win32_more_exports(&more_count);
+    const size_t total_exports = count + user32_count + text_count + gdi32_count + msvcrt_count + more_count;
+
+    CHECK(count == 135U, 2230);
+    CHECK(total_exports == 426U, 2231);
 
     printf("KERNEL32_EXTRA_TEST=PASS apis=%zu exports=%zu\n", count, total_exports);
     return 0;

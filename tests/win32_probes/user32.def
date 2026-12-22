@@ -3,15 +3,26 @@ EXPORTS
     BeginPaint
     CreateWindowExA
     DefWindowProcA
+    DestroyWindow
     DispatchMessageA
     EndPaint
+    FillRect
+    GetClientRect
+    GetDC
     GetMessageA
+    GetWindowTextA
+    IsWindow
+    KillTimer
     LoadCursorA
     LoadIconA
     PeekMessageA
     PostQuitMessage
     RegisterClassA
     RegisterClassExA
+    ReleaseDC
+    SendMessageA
+    SetTimer
+    SetWindowTextA
     ShowWindow
     TranslateMessage
     UpdateWindow

@@ -71,6 +71,11 @@ _Static_assert(sizeof(PAINTSTRUCT) == 72, "PAINTSTRUCT x64 size");
 #define TRUNCATE_EXISTING 5
 #define STD_ERROR_HANDLE ((DWORD)-12)
 #define WM_DESTROY 0x0002
+#define WM_TIMER 0x0113
+#define WM_COMMAND 0x0111
+#define BM_CLICK 0x00F5
+#define WS_CHILD 0x40000000
+#define SRCCOPY 0x00CC0020
 #define WM_PAINT 0x000F
 #define WM_QUIT 0x0012
 #define WS_OVERLAPPEDWINDOW 0x00CF0000
@@ -135,8 +140,27 @@ IMPORT HDC BeginPaint(HWND h, PAINTSTRUCT *ps);
 IMPORT BOOL EndPaint(HWND h, const PAINTSTRUCT *ps);
 IMPORT HCURSOR LoadCursorA(HINSTANCE inst, const char *name);
 IMPORT HICON LoadIconA(HINSTANCE inst, const char *name);
+IMPORT LRESULT SendMessageA(HWND h, UINT m, WPARAM w, LPARAM l);
+IMPORT BOOL SetWindowTextA(HWND h, const char *s);
+IMPORT int GetWindowTextA(HWND h, char *buf, int cap);
+IMPORT BOOL GetClientRect(HWND h, RECT *r);
+IMPORT size_t SetTimer(HWND h, size_t id, UINT ms, void *proc);
+IMPORT BOOL KillTimer(HWND h, size_t id);
+IMPORT BOOL DestroyWindow(HWND h);
+IMPORT BOOL IsWindow(HWND h);
+IMPORT HDC GetDC(HWND h);
+IMPORT int ReleaseDC(HWND h, HDC dc);
+IMPORT int FillRect(HDC dc, const RECT *r, HBRUSH b);
 
 /* gdi32.dll */
 IMPORT BOOL TextOutA(HDC dc, int x, int y, const char *s, int n);
+IMPORT HDC CreateCompatibleDC(HDC dc);
+IMPORT void *CreateCompatibleBitmap(HDC dc, int w, int h);
+IMPORT HBRUSH CreateSolidBrush(DWORD color);
+IMPORT void *SelectObject(HDC dc, void *object);
+IMPORT BOOL DeleteObject(void *object);
+IMPORT BOOL DeleteDC(HDC dc);
+IMPORT BOOL BitBlt(HDC to, int x, int y, int w, int h, HDC from, int fx, int fy, DWORD rop);
+IMPORT DWORD GetPixel(HDC dc, int x, int y);
 
 #endif

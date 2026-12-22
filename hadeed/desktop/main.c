@@ -1769,6 +1769,8 @@ static void term_submit(const char *command)
     debug_text("DESKTOP_TERMINAL_RUN ");
     debug_text(command);
     debug_text("\n");
+    /* Before it runs: a program shows the terminal while the command goes on. */
+    if (command == term_edit.text) shell_line_clear(&term_edit);
     term_pipeline(line);
 }
 
@@ -1779,7 +1781,6 @@ static void term_key(char c)
     else if (c == '\n') {
         shell_line_remember(&term_edit);
         term_submit(term_edit.text);
-        shell_line_clear(&term_edit);
     } else (void)shell_line_insert(&term_edit, c);
 }
 
@@ -2016,21 +2017,39 @@ static void win32_hook_log(void *ctx, const char *s)
     debug_text(s);
 }
 
+#define GUEST_OUTPUT_TICKS 10U /* a tenth of a second between redraws */
+
+/* A guest program's console output. Programs write in pieces of any size, so
+ * the text collects here until its line ends. */
+static char guest_line[TERM_COLS + 1];
+static usize guest_line_len;
+static int guest_output;      /* the terminal has lines the screen does not */
+static u64 guest_output_tick; /* when the terminal was last drawn for them */
+static void guest_output_show(void);
+
+static void guest_line_end(void)
+{
+    guest_line[guest_line_len] = '\0';
+    term_print(guest_line);
+    guest_line_len = 0;
+    guest_output = 1;
+}
+
 static void win32_hook_console(void *ctx, int is_stderr, const char *data, size_t len)
 {
-    char buf[128];
-    size_t pos = 0U;
     (void)ctx;
     (void)is_stderr;
-    while (pos < len) {
-        size_t take = len - pos;
-        if (take >= sizeof buf) take = sizeof buf - 1U;
-        for (size_t i = 0U; i < take; ++i) buf[i] = data[pos + i];
-        buf[take] = '\0';
-        debug_text(buf);
-        term_print(buf);
-        pos += take;
+    for (size_t i = 0U; i < len; ++i) {
+        const char one[2] = {data[i], '\0'};
+        debug_text(one);
+        if (data[i] == '\n') {
+            guest_line_end();
+        } else if (data[i] != '\r') {
+            if (guest_line_len == TERM_COLS) guest_line_end();
+            guest_line[guest_line_len++] = data[i];
+        }
     }
+    if (guest_output && g_ticks - guest_output_tick >= GUEST_OUTPUT_TICKS) guest_output_show();
 }
 
 /* The volume a Win32 path names: its drive letter's, else D:. */
@@ -2119,9 +2138,71 @@ static uint32_t win32_hook_file_write(void *ctx, const char *path, uint64_t offs
     return win32_fat32_error(rc);
 }
 
+/* Line metrics of the UI face for a guest. The face's own reach to the
+ * tallest stacked marks, twice the size of the letters; Windows programs lay
+ * out by a line about as tall as this. */
+#define GUEST_ASCENT  18
+#define GUEST_DESCENT 6
+
+/* A guest draws into the canvas. What it touched goes to the screen when it
+ * next asks for a message or sleeps, so a window is never seen half drawn. */
+static struct { int x0, y0, x1, y1; } guest_touched;
+
+static int guest_window; /* the guest has drawn, so the canvas is its own */
+
+static void guest_touch(int x, int y, int w, int h)
+{
+    guest_window = 1;
+    if (guest_touched.x0 >= guest_touched.x1) {
+        guest_touched.x0 = x;
+        guest_touched.y0 = y;
+        guest_touched.x1 = x + w;
+        guest_touched.y1 = y + h;
+        return;
+    }
+    if (x < guest_touched.x0) guest_touched.x0 = x;
+    if (y < guest_touched.y0) guest_touched.y0 = y;
+    if (x + w > guest_touched.x1) guest_touched.x1 = x + w;
+    if (y + h > guest_touched.y1) guest_touched.y1 = y + h;
+}
+
+static void blit_rect(int x0, int y0, int w, int h);
+static void guest_present(void)
+{
+    if (guest_touched.x0 < guest_touched.x1)
+        blit_rect(guest_touched.x0, guest_touched.y0, guest_touched.x1 - guest_touched.x0, guest_touched.y1 - guest_touched.y0);
+    guest_touched.x0 = guest_touched.x1 = 0;
+}
+
+/* The screen as it was when the guest started, to put back under a window
+ * that moves or closes; NULL when there was no memory for it. */
+static u32 *guest_backdrop;
+
+static void win32_hook_fb_restore(void *ctx, int x, int y, int w, int h)
+{
+    (void)ctx;
+    for (int row = y < 0 ? 0 : y; row < y + h && row < (int)SCREEN_H; ++row)
+        for (int col = x < 0 ? 0 : x; col < x + w && col < (int)SCREEN_W; ++col)
+            OLIVEC_PIXEL(canvas, col, row) = guest_backdrop ? guest_backdrop[row * (int)SCREEN_W + col] : 0xFF000000U;
+    guest_touch(x, y, w, h);
+}
+
+static u32 swap_red_blue(u32 px)
+{
+    return (px & 0xFF00FF00U) | ((px >> 16) & 0xFFU) | ((px & 0xFFU) << 16);
+}
+
+static void win32_hook_fb_read_row(void *ctx, int x, int y, int w, uint32_t *out)
+{
+    (void)ctx;
+    for (int i = 0; i < w; ++i)
+        out[i] = x + i >= 0 && x + i < (int)SCREEN_W && y >= 0 && y < (int)SCREEN_H ? swap_red_blue(OLIVEC_PIXEL(canvas, x + i, y)) : 0U;
+}
+
 static void win32_hook_fill_rect(void *ctx, int x, int y, int w, int h, uint32_t abgr)
 {
     (void)ctx;
+    guest_touch(x, y, w, h);
     fill(canvas, (struct box){x, y, w, h}, abgr);
 }
 
@@ -2130,6 +2211,7 @@ static void win32_hook_blit_pixels(void *ctx, int dst_x, int dst_y, int w, int h
                                    int src_stride_px, int src_is_bgra)
 {
     (void)ctx;
+    guest_touch(dst_x, dst_y, w, h);
     for (int row = 0; row < h; ++row) {
         const int dy = dst_y + row;
         if (dy < 0 || dy >= SCREEN_H) continue;
@@ -2137,10 +2219,8 @@ static void win32_hook_blit_pixels(void *ctx, int dst_x, int dst_y, int w, int h
             const int dx = dst_x + col;
             if (dx < 0 || dx >= SCREEN_W) continue;
             uint32_t px = src[(usize)(src_y + row) * (usize)src_stride_px + (usize)(src_x + col)];
-            if (src_is_bgra) {
-                px = (px & 0xFF00FF00U) | ((px & 0x00FF0000U) >> 16U) | ((px & 0x000000FFU) << 16U);
-            }
-            OLIVEC_PIXEL(canvas, dx, dy) = px;
+            if (src_is_bgra) px = swap_red_blue(px);
+            OLIVEC_PIXEL(canvas, dx, dy) = px | 0xFF000000U;
         }
     }
 }
@@ -2162,22 +2242,63 @@ static int win32_hook_text_out(void *ctx, int x, int y, int cx, int cy, int cw, 
     struct win32_plot_clip clip;
     (void)ctx;
     if (text_layout(&face_ui, utf8, TEXT_AUTO, &line)) return -1;
-    if (opaque && line.width > 0) {
-        fill(canvas, (struct box){x, y, line.width, face_ui.ascent + face_ui.descent}, bg_abgr);
-    }
+    guest_touch(cx, cy, cw, ch);
     clip.x0 = cx < 0 ? 0 : cx;
     clip.y0 = cy < 0 ? 0 : cy;
     clip.x1 = (cx + cw) > SCREEN_W ? SCREEN_W : (cx + cw);
     clip.y1 = (cy + ch) > SCREEN_H ? SCREEN_H : (cy + ch);
+    if (opaque) {
+        const int l = x > clip.x0 ? x : clip.x0, t = y > clip.y0 ? y : clip.y0;
+        const int r = x + line.width < clip.x1 ? x + line.width : clip.x1;
+        const int b = y + GUEST_ASCENT + GUEST_DESCENT < clip.y1 ? y + GUEST_ASCENT + GUEST_DESCENT : clip.y1;
+        if (l < r && t < b) fill(canvas, (struct box){l, t, r - l, b - t}, bg_abgr);
+    }
     clip.color = fg_abgr;
-    text_render(&face_ui, &line, x, y + face_ui.ascent, win32_plot_ink_clip, &clip);
+    text_render(&face_ui, &line, x, y + GUEST_ASCENT, win32_plot_ink_clip, &clip);
+    return 0;
+}
+
+static int win32_hook_text_measure(void *ctx, const char *utf8, int caret, int *w, int *h, int *ascent, int *caret_x)
+{
+    static struct text_line line;
+    (void)ctx;
+    if (text_layout(&face_ui, utf8, TEXT_AUTO, &line)) return -1;
+    *w = line.width;
+    *h = GUEST_ASCENT + GUEST_DESCENT;
+    *ascent = GUEST_ASCENT;
+    *caret_x = text_caret_x(&line, caret);
+    return 0;
+}
+
+struct win32_memory_ink { uint32_t *pixels; int stride, x0, y0, x1, y1; u32 color; };
+
+static void win32_plot_memory(void *context, int x, int y, unsigned alpha)
+{
+    const struct win32_memory_ink *m = (const struct win32_memory_ink *)context;
+    if (x < m->x0 || x >= m->x1 || y < m->y0 || y >= m->y1) return;
+    uint32_t *px = m->pixels + (long)y * m->stride + x;
+    u32 mixed = 0xFF000000U;
+    for (unsigned shift = 0; shift < 24U; shift += 8U) {
+        const unsigned under = (*px >> shift) & 0xFFU, ink = (m->color >> shift) & 0xFFU;
+        mixed |= ((under * (255U - alpha) + ink * alpha + 127U) / 255U) << shift;
+    }
+    *px = mixed;
+}
+
+static int win32_hook_mem_text_out(void *ctx, uint32_t *pixels, int stride, int x, int y, int cx, int cy, int cw, int ch,
+                                   const char *utf8, uint32_t fg_abgr)
+{
+    static struct text_line line;
+    struct win32_memory_ink ink = { pixels, stride, cx, cy, cx + cw, cy + ch, swap_red_blue(fg_abgr) };
+    (void)ctx;
+    if (text_layout(&face_ui, utf8, TEXT_AUTO, &line)) return -1;
+    text_render(&face_ui, &line, x, y + GUEST_ASCENT, win32_plot_memory, &ink);
     return 0;
 }
 
 static int win32_hook_fb_w(void *ctx) { (void)ctx; return SCREEN_W; }
 static int win32_hook_fb_h(void *ctx) { (void)ctx; return SCREEN_H; }
 
-static void blit_rect(int x0, int y0, int w, int h);
 static void draw(const struct desktop_input *input);
 
 static uint64_t win32_hook_tick_ms(void *ctx)
@@ -2206,20 +2327,48 @@ static void win32_hook_sleep_ms(void *ctx, uint32_t ms)
 {
     const u64 deadline = g_ticks + (ms + MS_PER_TICK - 1U) / MS_PER_TICK;
     (void)ctx;
+    if (guest_output) guest_output_show();
+    guest_present();
     while (g_ticks < deadline) __asm__ volatile ("sti; hlt" ::: "memory");
 }
 
 /* Input while a Win32 guest runs: one pointer and keyboard state shared by
  * its console reads and its message queue. */
 static struct desktop_input guest;
+static struct desktop_input *desktop_state; /* the desktop's own, once it is set up */
 static int guest_ready;
 
 static void win32_guest_input_ready(void)
 {
-    if (!guest_ready) {
-        desktop_input_init(&guest, SCREEN_W, SCREEN_H);
-        guest_ready = 1;
-    }
+    if (guest_ready) return;
+    if (desktop_state) guest = *desktop_state;
+    else desktop_input_init(&guest, SCREEN_W, SCREEN_H);
+    guest.pressed = guest.released = 0U;
+    guest.key = DESKTOP_KEY_NONE;
+    guest.text_len = guest.event_count = 0U;
+    guest_ready = 1;
+}
+
+/* The desktop goes on from where the guest left the pointer and the locks. */
+static void win32_guest_input_done(void)
+{
+    if (!guest_ready || !desktop_state) return;
+    desktop_state->x = guest.x;
+    desktop_state->y = guest.y;
+    desktop_state->buttons = guest.buttons;
+    desktop_state->modifiers = guest.modifiers;
+    desktop_state->locks = guest.locks;
+    guest_ready = 0;
+}
+
+/* Shows what a console program has printed so far. */
+static void guest_output_show(void)
+{
+    guest_output = 0;
+    guest_output_tick = g_ticks;
+    if (guest_window) return; /* the terminal shows it when the program ends */
+    win32_guest_input_ready();
+    draw(&guest);
 }
 
 /* The guest's window messages: each desktop poll is translated into a batch
@@ -2242,7 +2391,9 @@ static int win32_hook_poll_input(void *ctx, uint32_t *out_msg, uint64_t *out_wp,
 {
     (void)ctx;
     if (guest_msg_next >= guest_msg_count) {
+        guest_present();
         guest_msgs_refill();
+        if (guest.x != cursor_x || guest.y != cursor_y) cursor_move(guest.x, guest.y);
         if (guest_msg_count == 0U) return 0;
     }
     const struct win32_input_event *e = &guest_msgs[guest_msg_next++];
@@ -2253,17 +2404,28 @@ static int win32_hook_poll_input(void *ctx, uint32_t *out_msg, uint64_t *out_wp,
 }
 
 /* GetMessage with nothing queued: halts until the next interrupt and polls
- * again, moving the pointer as it goes, until a poll yields a message. Like
- * Windows, it waits for as long as that takes. */
-static int win32_hook_wait_input(void *ctx)
+ * again, moving the pointer as it goes, until a poll yields a message or the
+ * deadline passes. */
+static int guest_wait(u64 deadline)
 {
-    (void)ctx;
-    while (guest_msg_next >= guest_msg_count) {
+    guest_present();
+    while (guest_msg_next >= guest_msg_count && g_ticks < deadline) {
         __asm__ volatile ("sti; hlt" ::: "memory");
         guest_msgs_refill();
         if (guest.x != cursor_x || guest.y != cursor_y) cursor_move(guest.x, guest.y);
     }
     return 1;
+}
+
+/* Like Windows, waits for as long as it takes. */
+static int win32_hook_wait_input(void *ctx) { (void)ctx; return guest_wait(~0UL); }
+
+static int win32_hook_zone_minutes(void *ctx) { (void)ctx; return zone_minutes; }
+
+static int win32_hook_wait_input_for(void *ctx, uint32_t ms)
+{
+    (void)ctx;
+    return guest_wait(g_ticks + (ms + MS_PER_TICK - 1U) / MS_PER_TICK);
 }
 
 /* Cooked console input for the guest: edit in the terminal input row
@@ -2276,6 +2438,8 @@ static uint32_t win32_hook_console_read(void *ctx, char *buf, size_t cap, size_t
         return WIN32_ERROR_INVALID_PARAMETER;
     win32_guest_input_ready();
     shell_line_clear(&term_edit);
+    if (guest_line_len) guest_line_end(); /* a prompt */
+    guest_output = 0;
     draw(&guest);
     for (;;) {
         desktop_input_poll(&guest);
@@ -2333,7 +2497,9 @@ static void run_win32_file(const char *name)
         win32_hook_tick_ms, win32_hook_unix_ms, win32_hook_sleep_ms,
         win32_hook_console_read, win32_hook_protect_memory, win32_hook_wait_input,
         win32_hook_file_create, win32_hook_file_sync, win32_hook_file_delete,
-        win32_hook_file_write
+        win32_hook_file_write, win32_hook_text_measure, win32_hook_mem_text_out,
+        win32_hook_fb_restore, win32_hook_fb_read_row, win32_hook_wait_input_for,
+        win32_hook_zone_minutes
     };
     char path[TERM_COLS + 4];
     size_t size = 0U;
@@ -2342,36 +2508,52 @@ static void run_win32_file(const char *name)
     const struct fat32_fs *fs = drive_path(name, path, sizeof path);
     if (!fs) { term_print("that drive has no mounted FAT32 volume"); return; }
 
-    const u64 exe_phys = page_alloc(4U);  /* 64 KiB */
-    const u64 pool_phys = page_alloc(7U); /* 512 KiB */
-    if (!exe_phys || !pool_phys) {
-        if (exe_phys) page_free(exe_phys, 4U);
-        if (pool_phys) page_free(pool_phys, 7U);
-        term_print("win32: out of memory");
-        return;
-    }
-    u8 *const exe_bytes = (u8 *)(usize)exe_phys;
-    u8 *const pool_mem = (u8 *)(usize)pool_phys;
-    if (fat32_read_file(fs, path, exe_bytes, DOC_FILE_BYTES, &size) != FAT32_OK) {
-        page_free(pool_phys, 7U);
-        page_free(exe_phys, 4U);
-        term_print("win32: cannot read PE32+ image");
-        return;
-    }
-    mem_pool_t pool;
-    win32_runtime_t rt;
-    if (mem_pool_init(&pool, pool_mem, 512U * 1024U) != ERR_OK ||
-        win32_runtime_init(&rt, &pool, &hooks, name, name, 0) != ERR_OK ||
-        win32_load_pe_image(&rt, exe_bytes, size) != ERR_OK) {
-        page_free(pool_phys, 7U);
-        page_free(exe_phys, 4U);
-        term_print("win32: PE32+ load failed");
-        return;
-    }
+    /* The program file, and the memory its image, heap, stack and bitmaps
+     * come from: 4 and 16 MiB, or less on a small machine. */
+    unsigned exe_order = 10U, pool_order = 12U;
+    u64 exe_phys = 0UL, pool_phys = 0UL;
+    while (!(pool_phys = page_alloc(pool_order)) && pool_order > 7U) --pool_order;
+    while (!(exe_phys = page_alloc(exe_order)) && exe_order > 4U) --exe_order;
+    unsigned backdrop_order = 0U;
+    while ((4096UL << backdrop_order) < (usize)SCREEN_W * SCREEN_H * sizeof(u32)) ++backdrop_order;
+    const u64 backdrop_phys = page_alloc(backdrop_order);
+    guest_backdrop = (u32 *)(usize)backdrop_phys;
     uint64_t exit_code = 0ULL;
-    const int rc = win32_run_pe_image(&rt, &exit_code);
-    page_free(pool_phys, 7U);
-    page_free(exe_phys, 4U);
+    int rc = ERR_OK, ran = 0;
+    if (!exe_phys || !pool_phys) {
+        term_print("win32: out of memory");
+    } else {
+        u8 *const exe_bytes = (u8 *)(usize)exe_phys;
+        mem_pool_t pool;
+        win32_runtime_t rt;
+        const int read = fat32_read_file(fs, path, exe_bytes, 4096UL << exe_order, &size);
+        if (read != FAT32_OK) {
+            term_print(read == FAT32_ERR_TOO_LARGE ? "win32: the program is too large" : "win32: cannot read PE32+ image");
+        } else if (mem_pool_init(&pool, (u8 *)(usize)pool_phys, 4096UL << pool_order) != ERR_OK ||
+                   win32_runtime_init(&rt, &pool, &hooks, name, name, 0) != ERR_OK ||
+                   win32_load_pe_image(&rt, exe_bytes, size) != ERR_OK) {
+            term_print("win32: PE32+ load failed");
+        } else {
+            /* The desktop as it is now, with the command that started this. */
+            win32_guest_input_ready();
+            guest_line_len = 0;
+            guest_output = guest_window = 0;
+            draw(&guest);
+            for (usize i = 0; guest_backdrop && i < (usize)SCREEN_W * (usize)SCREEN_H; ++i)
+                guest_backdrop[i] = OLIVEC_PIXEL(canvas, i % (usize)SCREEN_W, i / (usize)SCREEN_W);
+            guest_touched.x0 = guest_touched.x1 = 0;
+            rc = win32_run_pe_image(&rt, &exit_code);
+            ran = 1;
+            if (guest_line_len) guest_line_end();
+            win32_guest_input_done();
+            win32_hook_fb_restore(NULL, 0, 0, SCREEN_W, SCREEN_H);
+        }
+    }
+    if (backdrop_phys) page_free(backdrop_phys, backdrop_order);
+    guest_backdrop = NULL;
+    if (pool_phys) page_free(pool_phys, pool_order);
+    if (exe_phys) page_free(exe_phys, exe_order);
+    if (!ran) return;
     if (rc != ERR_OK) ++guest_traps;
     blit_rect(0, 0, SCREEN_W, SCREEN_H);
     char msg[64];
@@ -4231,6 +4413,7 @@ void kmain(void)
     if (desktop_input_init(&input, SCREEN_W, SCREEN_H) && !xhci_hid_count()) {
         boot_ps2_failure_mark();
     }
+    desktop_state = &input;
     boot_substage_mark(4);
     pic_remap_irq0();
     boot_substage_mark(5);
@@ -4282,9 +4465,10 @@ void kmain(void)
             debug_text("DESKTOP_CLOCK unavailable\n");
         }
     }
-    /* QEMU-only: win32-file-boot runs its probe from a scratch D:. */
+    /* QEMU-only: win32-file-boot runs its probes from a scratch D:. */
     if (fw_cfg_has_file("opt/hadeed/win32-file-test")) {
         term_run("win32 D:\\DEL.EXE");
+        term_run("win32 D:\\CTL.EXE");
         fat32_persist_power_off();
     }
 

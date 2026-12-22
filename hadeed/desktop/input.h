@@ -137,6 +137,7 @@ enum input_usage {
 
 /* Button bits follow the PS/2 packet: left=1, right=2, middle=4.
  * pressed/released contain all transitions observed in the current poll. */
+#define DESKTOP_KEY_EVENTS 32U
 struct desktop_input {
     int x, y;
     unsigned buttons;
@@ -150,6 +151,16 @@ struct desktop_input {
      * Backspace and '\n' for Enter. text_len is reset by each poll. */
     char text[32];
     unsigned text_len;
+    /* The physical key events behind this poll, in order: releases too, which
+     * text and key leave out. */
+    struct desktop_key_event {
+        unsigned char usage;     /* enum input_usage */
+        unsigned char down;
+        unsigned char repeat;
+        unsigned char modifiers; /* after the event */
+        unsigned char locks;
+    } events[DESKTOP_KEY_EVENTS];
+    unsigned event_count;
 };
 
 int desktop_input_init(struct desktop_input *state,

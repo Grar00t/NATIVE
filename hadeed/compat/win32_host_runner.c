@@ -206,6 +206,8 @@ static const win32_export_entry_t *lookup_export_local(
         win32_kernel32_exports,
         win32_kernel32_extra_exports,
         win32_user32_exports,
+        win32_user32_text_exports,
+        win32_more_exports,
         win32_gdi32_exports,
         win32_msvcrt_exports
     };
@@ -352,7 +354,7 @@ static int print_thunk_list(
             if (!is_delay) {
                 summary->resolved_data++;
             }
-        } else if (exp != NULL) {
+        } else if (exp != NULL || (!is_ordinal && win32_native_export(dll_name, sym) != NULL)) {
             status = "resolved_func";
             if (!is_delay) {
                 summary->resolved_func++;
@@ -390,7 +392,8 @@ static int print_thunk_list(
         printf(" hint=%u iat_rva=0x%x", (unsigned)hint,
                iat_rva + index * 8U);
         if (exp != NULL) {
-            printf(" provider=%s arg_count=%u", exp->dll_name, (unsigned)exp->arg_count);
+            if (exp != NULL) printf(" provider=%s arg_count=%u", exp->dll_name, (unsigned)exp->arg_count);
+            else printf(" provider=native");
         }
         if (data_ptr != NULL) {
             printf(" data_ptr=%p", data_ptr);

@@ -145,6 +145,9 @@ uint32_t win32_kernel32_handle_file_type(win32_handle_t h);
  * in kernel32_extra.c; used by waits that can only time out. */
 void win32_guest_sleep_ms(uint32_t ms);
 
+/* The clock GetTickCount reads. */
+uint64_t win32_guest_now_ms(void);
+
 /* Module lifecycle (kernel32_extra.c): a registered system DLL is loaded
  * when pinned (kernel32), explicitly LoadLibrary'd, or bound through the
  * PE import table. win32_module_loaded_handle returns 0 for unknown or

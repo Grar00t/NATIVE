@@ -8,7 +8,8 @@ compat=$1
 shift
 exports=$(mktemp)
 trap 'rm -f "$exports"' EXIT
-for src in kernel32_stubs.c kernel32_extra.c user32_gdi_bridge.c msvcrt_stubs.c; do
+for src in kernel32_stubs.c kernel32_extra.c user32_gdi_bridge.c user32_text.c gdi32_draw.c \
+           win32_crt_more.c msvcrt_stubs.c; do
     sed -n 's/.*{ *"\([A-Za-z0-9_-]*\.dll\)", *"\([A-Za-z0-9_@?$.]*\)".*/\1!\2/p' "$compat/$src"
 done | tr 'A-Z' 'a-z' | sort -u > "$exports"
 printf 'shim exports: %s\n' "$(wc -l < "$exports" | tr -d ' ')"
