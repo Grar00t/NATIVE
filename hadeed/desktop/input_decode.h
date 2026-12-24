@@ -95,6 +95,30 @@ void input_queue_hid_mouse(struct input_queue *queue,
 int input_queue_pop_key(struct input_queue *queue, struct input_key_event *event);
 int input_queue_pop_mouse(struct input_queue *queue, struct input_mouse_packet *packet);
 
+/* Applies queued mouse packets to state in order, clamping the pointer to
+ * width by height after each packet, and stops at the first button edge in
+ * bits 0..2 so the motion queued after it stays for the next poll. The
+ * caller resets state->pressed and state->released before calling, as
+ * desktop_input_poll does; the edges of this drain accumulate into them. */
+static inline void input_queue_drain_mouse(struct input_queue *queue,
+                                           struct desktop_input *state,
+                                           unsigned width, unsigned height)
+{
+    struct input_mouse_packet packet;
+    while (input_queue_pop_mouse(queue, &packet)) {
+        state->x += packet.dx;
+        state->y += packet.dy;
+        if (state->x < 0) state->x = 0;
+        if (state->y < 0) state->y = 0;
+        if ((unsigned)state->x >= width) state->x = (int)width - 1;
+        if ((unsigned)state->y >= height) state->y = (int)height - 1;
+        state->pressed |= packet.buttons & ~state->buttons;
+        state->released |= state->buttons & ~packet.buttons;
+        state->buttons = packet.buttons;
+        if ((state->pressed | state->released) & 7U) break;
+    }
+}
+
 /* US layout character for a press, honouring Shift, Caps Lock and Num Lock:
  * printable ASCII, '\b' or '\n'; 0 for releases, keys with no character
  * and presses while Ctrl, Alt or GUI is held. */

@@ -5,6 +5,7 @@
 #define MK_RBUTTON 0x02U
 #define MK_SHIFT   0x04U
 #define MK_CONTROL 0x08U
+#define MK_MBUTTON 0x10U
 
 struct sink {
     struct win32_input_event *out;
@@ -72,6 +73,7 @@ unsigned win32_input_translate(struct win32_input_state *st, const struct deskto
     struct sink s = { out, cap, 0U, 0U };
     const long long at = pack_point(in->x, in->y);
     const unsigned held = ((in->buttons & 1U) ? MK_LBUTTON : 0U) | ((in->buttons & 2U) ? MK_RBUTTON : 0U) |
+                          ((in->buttons & 4U) ? MK_MBUTTON : 0U) |
                           ((in->modifiers & INPUT_MOD_SHIFT) ? MK_SHIFT : 0U) | ((in->modifiers & INPUT_MOD_CTRL) ? MK_CONTROL : 0U);
 
     if (!st->have_position || in->x != st->last_x || in->y != st->last_y) {
@@ -82,8 +84,10 @@ unsigned win32_input_translate(struct win32_input_state *st, const struct deskto
     }
     if (in->pressed & 1U) emit(&s, WIN32_INPUT_WM_LBUTTONDOWN, held | MK_LBUTTON, at);
     if (in->pressed & 2U) emit(&s, WIN32_INPUT_WM_RBUTTONDOWN, held | MK_RBUTTON, at);
+    if (in->pressed & 4U) emit(&s, WIN32_INPUT_WM_MBUTTONDOWN, held | MK_MBUTTON, at);
     if (in->released & 1U) emit(&s, WIN32_INPUT_WM_LBUTTONUP, held & ~MK_LBUTTON, at);
     if (in->released & 2U) emit(&s, WIN32_INPUT_WM_RBUTTONUP, held & ~MK_RBUTTON, at);
+    if (in->released & 4U) emit(&s, WIN32_INPUT_WM_MBUTTONUP, held & ~MK_MBUTTON, at);
 
     for (unsigned i = 0; i < in->event_count && i < DESKTOP_KEY_EVENTS; ++i) {
         const struct desktop_key_event *e = &in->events[i];

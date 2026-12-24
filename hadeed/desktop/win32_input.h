@@ -19,10 +19,12 @@
 #define WIN32_INPUT_WM_LBUTTONUP   0x0202U
 #define WIN32_INPUT_WM_RBUTTONDOWN 0x0204U
 #define WIN32_INPUT_WM_RBUTTONUP   0x0205U
+#define WIN32_INPUT_WM_MBUTTONDOWN 0x0207U
+#define WIN32_INPUT_WM_MBUTTONUP   0x0208U
 
-/* Most messages one poll can produce: a move, two button edges each way and
+/* Most messages one poll can produce: a move, three button edges each way and
  * one per key event. */
-#define WIN32_INPUT_MAX_EVENTS (5U + DESKTOP_KEY_EVENTS)
+#define WIN32_INPUT_MAX_EVENTS (7U + DESKTOP_KEY_EVENTS)
 
 struct win32_input_event {
     unsigned msg;

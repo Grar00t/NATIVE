@@ -361,6 +361,32 @@ static void mouse_test(void)
     CHECK(packets_seen == INPUT_MOUSE_QUEUE && total == (int)INPUT_MOUSE_QUEUE + 4 && p.buttons == 1);
     input_queue_hid_mouse(&q, (const unsigned char[2]){1, 1}, 2);
     CHECK(input_queue_mouse_count(&q) == 0);
+
+    /* Every button edge (left bit 0, right bit 1, middle bit 2) stops the
+     * poll before later motion: the click keeps its coordinates and the
+     * later motion stays queued for the next poll. */
+    for (unsigned bit = 0U; bit < 3U; ++bit) {
+        const unsigned buttons = 1U << bit;
+        static struct input_queue pq;
+        struct desktop_input s = {0};
+        input_queue_init(&pq, 0U);
+        s.x = 100; s.y = 100;
+        input_queue_mouse(&pq, 10, 5, buttons);
+        input_queue_mouse(&pq, 50, 50, buttons);
+        s.pressed = s.released = 0U;
+        input_queue_drain_mouse(&pq, &s, SCREEN_W, SCREEN_H);
+        CHECK(s.x == 110 && s.y == 105 && s.pressed == buttons && s.buttons == buttons);
+        CHECK(input_queue_mouse_count(&pq) == 1U);
+        s.pressed = s.released = 0U;
+        input_queue_drain_mouse(&pq, &s, SCREEN_W, SCREEN_H);
+        CHECK(s.x == 160 && s.y == 155 && s.pressed == 0U && input_queue_mouse_count(&pq) == 0U);
+        input_queue_mouse(&pq, 1, 1, 0U);
+        input_queue_mouse(&pq, 50, 50, 0U);
+        s.pressed = s.released = 0U;
+        input_queue_drain_mouse(&pq, &s, SCREEN_W, SCREEN_H);
+        CHECK(s.x == 161 && s.y == 156 && s.released == buttons && s.buttons == 0U);
+        CHECK(input_queue_mouse_count(&pq) == 1U);
+    }
 }
 
 static int same_box(struct box a, struct box b)

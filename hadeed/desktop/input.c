@@ -193,14 +193,6 @@ void desktop_input_irq_enable(void)
     input_out(PIC_SLAVE_MASK, input_in(PIC_SLAVE_MASK) & (input_u8)~0x10U);
 }
 
-static void clamp_pointer(struct desktop_input *state)
-{
-    if (state->x < 0) state->x = 0;
-    if (state->y < 0) state->y = 0;
-    if ((unsigned)state->x >= input_width) state->x = (int)input_width - 1;
-    if ((unsigned)state->y >= input_height) state->y = (int)input_height - 1;
-}
-
 /* Decodes waiting controller bytes into the queue while it has room. A byte
  * left in the byte ring is decoded by a later poll, in order. */
 static void decode_ps2(void)
@@ -224,7 +216,6 @@ static int gui_alone;
 void desktop_input_poll(struct desktop_input *state)
 {
     unsigned long flags;
-    struct input_mouse_packet packet;
     struct input_key_event event;
     if (!state || !input_width || !input_height) return;
     state->pressed = state->released = 0U;
@@ -239,17 +230,9 @@ void desktop_input_poll(struct desktop_input *state)
     decode_ps2();
     xhci_poll_input(&queue);
 
-    /* Deliver the position of each primary-button edge before applying the
+    /* Deliver the position of each button edge before applying the
      * motion queued after it. */
-    while (input_queue_pop_mouse(&queue, &packet)) {
-        state->x += packet.dx;
-        state->y += packet.dy;
-        clamp_pointer(state);
-        state->pressed |= packet.buttons & ~state->buttons;
-        state->released |= state->buttons & ~packet.buttons;
-        state->buttons = packet.buttons;
-        if ((state->pressed | state->released) & 1U) break;
-    }
+    input_queue_drain_mouse(&queue, state, input_width, input_height);
 
     /* One command per poll: the rest stay queued, in order, for the next. */
     while (state->key == DESKTOP_KEY_NONE && state->text_len < sizeof state->text &&

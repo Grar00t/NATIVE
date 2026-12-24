@@ -78,6 +78,31 @@ int main(void)
         seen[vk] = 1;
     }
 
+    /* Right button: down/up carry MK_RBUTTON (0x02) the same way left does. */
+    in.event_count = 0U; in.buttons = 2U; in.pressed = 2U; in.released = 0U;
+    CHECK(win32_input_translate(&st, &in, ev, WIN32_INPUT_MAX_EVENTS, NULL) == 1U);
+    CHECK(ev[0].msg == WIN32_INPUT_WM_RBUTTONDOWN && ev[0].msg == 0x0204U && ev[0].wparam == 0x02U && ev[0].lparam == pt(110, 205));
+    in.buttons = 0U; in.pressed = 0U; in.released = 2U;
+    CHECK(win32_input_translate(&st, &in, ev, WIN32_INPUT_MAX_EVENTS, NULL) == 1U);
+    CHECK(ev[0].msg == WIN32_INPUT_WM_RBUTTONUP && ev[0].msg == 0x0205U && ev[0].wparam == 0U && ev[0].lparam == pt(110, 205));
+    in.released = 0U;
+
+    /* Middle button: down/up reach Win32 as 0x0207/0x0208 with MK_MBUTTON
+     * (0x10) in wParam, and a move while held carries MK_MBUTTON too. */
+    CHECK(WIN32_INPUT_WM_MBUTTONDOWN == 0x0207U && WIN32_INPUT_WM_MBUTTONUP == 0x0208U);
+    CHECK(WIN32_INPUT_MAX_EVENTS == 7U + DESKTOP_KEY_EVENTS);
+    in.buttons = 4U; in.pressed = 4U; in.released = 0U;
+    CHECK(win32_input_translate(&st, &in, ev, WIN32_INPUT_MAX_EVENTS, NULL) == 1U);
+    CHECK(ev[0].msg == WIN32_INPUT_WM_MBUTTONDOWN && ev[0].wparam == 0x10U && ev[0].lparam == pt(110, 205));
+    in.pressed = 0U; in.x = 115; in.y = 206;
+    CHECK(win32_input_translate(&st, &in, ev, WIN32_INPUT_MAX_EVENTS, NULL) == 1U);
+    CHECK(ev[0].msg == WIN32_INPUT_WM_MOUSEMOVE && ev[0].wparam == 0x10U && ev[0].lparam == pt(115, 206));
+    in.buttons = 0U; in.released = 4U;
+    CHECK(win32_input_translate(&st, &in, ev, WIN32_INPUT_MAX_EVENTS, NULL) == 1U);
+    CHECK(ev[0].msg == WIN32_INPUT_WM_MBUTTONUP && ev[0].wparam == 0U && ev[0].lparam == pt(115, 206));
+    in.released = 0U; in.x = 110; in.y = 205;
+    (void)win32_input_translate(&st, &in, ev, WIN32_INPUT_MAX_EVENTS, NULL);
+
     puts("WIN32_INPUT_TEST=PASS");
     return 0;
 }
