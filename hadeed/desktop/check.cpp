@@ -184,9 +184,9 @@ class Desktop {
      * header, so a generator defect cannot agree with its own output. */
     struct Colors {Pixel background,grid,surface,panel,border,accent,term_bg,cursor_edge,cursor_fill;};
     static const Colors &colors(bool dark_theme) {
-        static const Colors light={{0xF1,0xF3,0xF6},{0xE4,0xE8,0xEE},{0xFF,0xFF,0xFF},{0xF6,0xF8,0xFA},
+        static const Colors light={{0xE9,0xED,0xF3},{0xE0,0xE5,0xED},{0xFF,0xFF,0xFF},{0xF3,0xF5,0xF9},
             {0x77,0x82,0x8F},{0xB5,0x47,0x08},{0xFF,0xFF,0xFF},{0x0F,0x17,0x2A},{0xFF,0xFF,0xFF}};
-        static const Colors night={{0x16,0x18,0x1D},{0x1F,0x23,0x2B},{0x1E,0x21,0x28},{0x25,0x29,0x32},
+        static const Colors night={{0x0F,0x11,0x15},{0x18,0x1B,0x21},{0x1B,0x1F,0x27},{0x26,0x2B,0x36},
             {0x6B,0x74,0x88},{0xE0,0x7A,0x3F},{0x14,0x16,0x1B},{0x16,0x18,0x1D},{0xE6,0xE9,0xEF}};
         return dark_theme?night:light;
     }
@@ -300,8 +300,8 @@ class Desktop {
     void golden(const Frame &f,const std::string &name) {
         struct G {const char *name,*expected;};
         static const G recorded[]={
-            {"ar-light-desktop","e389b29e6bae287c"},{"ar-light-memory","4ff6835a5c6af044"},
-            {"en-light-memory","951cacfcddcb364a"},{"en-dark-launcher","0ff27cbcc68e1a72"},{"ar-light-document","85290e060539a4eb"}};
+            {"ar-light-desktop","93a5bec1364edbce"},{"ar-light-memory","9c233ddf968b32b9"},
+            {"en-light-memory","fecc62eb0849fea2"},{"en-dark-launcher","993d1d44d7e8506c"},{"ar-light-document","29002abfe5dc40f1"}};
         Bytes bytes=f.data;const Box clock=placed(clock_box);
         for(int y=clock.y;y<clock.y+clock.h;++y)
             std::fill_n(bytes.begin()+3*(y*1024+clock.x),3*clock.w,0);
@@ -455,6 +455,10 @@ public:
     }
     void run() {
         start();park();
+        settle("welcome",[&](const Frame &f){return solid(f,{242,192,20,20},now().surface)&&solid(f,{832,248,5,5},now().accent);});
+        pass("WELCOME_SCREEN");
+        change([this]{key("ret");},"DESKTOP_WELCOME_CLOSE");
+        park();
         auto boot=settle("golden",[&](const Frame &f){return is_background(f,{200,200,200,200});});
         need(is_background(boot,{0,0,832,696})&&is_background(boot,{832,132,100,270}),"background and 24 px grid");
         need(solid(boot,{0,730,1024,1},now().border),"taskbar top border");
@@ -770,7 +774,7 @@ public:
         /* Power off from the launcher asks; Enter, a double click and a click
          * beside the question do nothing. On "yes" the emulator has to end by
          * itself. */
-        const Box off=launcher_row(11);
+        const Box off=launcher_row(12);
         auto ask_off=[&]{tap_ltr(start_button,"DESKTOP_LAUNCHER_OPEN");tap_ltr(off,"DESKTOP_UI ASK Power off the machine?\n");};
         ask_off();park();
         settle("question",[&](const Frame &f){return solid(f,{232,198,560,3},now().accent);});

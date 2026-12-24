@@ -80,6 +80,11 @@ extern void pit_init_100hz(void);
 
 static Olivec_Canvas canvas;
 static int launcher_open;
+static int welcome_open = 1;
+static int32_t welcome_ball_x, welcome_ball_y, welcome_ball_vx, welcome_ball_vy;
+static int welcome_dragging, welcome_flying, welcome_ball_ready;
+static int welcome_score, welcome_hits;
+static u64 welcome_last_tick;
 static char launcher_query[24]; /* typed while the launcher is open */
 static int launcher_query_len;
 static int panel_open, panel_month; /* months from the current one */
@@ -4176,8 +4181,160 @@ static void draw_area(const struct desktop_input *input, struct box damage)
     }
 }
 
+static struct box welcome_panel_box(void)
+{
+    return (struct box){SCREEN_W / 2 - 280, 72, 560, SCREEN_H - 180};
+}
+
+static struct box welcome_enter_box(void)
+{
+    return (struct box){SCREEN_W / 2 - 100, SCREEN_H - 170, 200, 44};
+}
+
+static int welcome_floor_y(void) { return SCREEN_H - 110; }
+
+static int32_t welcome_fixed(int value) { return (int32_t)(value * 65536); }
+
+static int welcome_unfixed(int32_t value) { return (int)(value / 65536); }
+
+static void welcome_reset_ball(void)
+{
+    welcome_ball_x = welcome_fixed(190);
+    welcome_ball_y = welcome_fixed(SCREEN_H - 170);
+    welcome_ball_vx = 0;
+    welcome_ball_vy = 0;
+    welcome_dragging = 0;
+    welcome_flying = 0;
+}
+
+static int welcome_isqrt(int value)
+{
+    int low = 0, high = value < 46341 ? value : 46341;
+    while (low < high) {
+        const int mid = low + (high - low + 1) / 2;
+        if (mid * mid <= value) low = mid;
+        else high = mid - 1;
+    }
+    return low;
+}
+
+static void welcome_step_once(void)
+{
+    const int radius = 14;
+    const int floor_y = welcome_floor_y();
+    welcome_ball_vy += 1966;
+    welcome_ball_x += welcome_ball_vx;
+    welcome_ball_y += welcome_ball_vy;
+    int bx = welcome_unfixed(welcome_ball_x);
+    int by = welcome_unfixed(welcome_ball_y);
+    const int tdx = bx - (SCREEN_W - 190), tdy = by - 250;
+    if (tdx * tdx + tdy * tdy <= (42 + radius) * (42 + radius)) {
+        welcome_hits += 1;
+        welcome_score += 100;
+        debug_text("DESKTOP_WELCOME_HIT\n");
+        welcome_reset_ball();
+        return;
+    }
+    if (by + radius > floor_y) {
+        welcome_ball_y = welcome_fixed(floor_y - radius);
+        welcome_ball_vy = -(welcome_ball_vy / 2);
+        welcome_ball_vx = welcome_ball_vx * 3 / 4;
+        by = floor_y - radius;
+        if (welcome_ball_vx > -3000 && welcome_ball_vx < 3000 &&
+            welcome_ball_vy > -3000 && welcome_ball_vy < 3000) {
+            welcome_reset_ball();
+            return;
+        }
+    }
+    if (bx - radius < 0) {
+        welcome_ball_x = welcome_fixed(radius);
+        welcome_ball_vx = -(welcome_ball_vx * 3 / 4);
+        bx = radius;
+    }
+    if (bx + radius > SCREEN_W) {
+        welcome_ball_x = welcome_fixed(SCREEN_W - radius);
+        welcome_ball_vx = -(welcome_ball_vx * 3 / 4);
+        bx = SCREEN_W - radius;
+    }
+    if (by - radius < 0) {
+        welcome_ball_y = welcome_fixed(radius);
+        if (welcome_ball_vy < 0) welcome_ball_vy = 0;
+    }
+    (void)bx;
+}
+
+static void welcome_physics(void)
+{
+    if (!welcome_ball_ready) {
+        welcome_reset_ball();
+        welcome_ball_ready = 1;
+        welcome_last_tick = g_ticks;
+        return;
+    }
+    u64 elapsed = g_ticks >= welcome_last_tick ? g_ticks - welcome_last_tick : 0;
+    welcome_last_tick = g_ticks;
+    if (elapsed > 5U) elapsed = 5U;
+    for (u64 i = 0; i < elapsed && welcome_flying; ++i) welcome_step_once();
+}
+
+static void welcome_fill_circle(int cx, int cy, int r, u32 color)
+{
+    for (int y = cy - r; y <= cy + r; ++y) {
+        if (y < 0 || y >= SCREEN_H) continue;
+        for (int x = cx - r; x <= cx + r; ++x) {
+            if (x < 0 || x >= SCREEN_W) continue;
+            const int dx = x - cx, dy = y - cy;
+            if (dx * dx + dy * dy <= r * r)
+                canvas.pixels[y * canvas.stride + x] = color;
+        }
+    }
+}
+
+static void draw_welcome(const struct desktop_input *input)
+{
+    if (!welcome_ball_ready) {
+        welcome_reset_ball();
+        welcome_ball_ready = 1;
+        welcome_last_tick = g_ticks;
+    }
+    draw_background();
+    const struct box panel = welcome_panel_box();
+    fill(canvas, panel, PAL->bg_surface);
+    frame(canvas, panel, PAL->border_control);
+    text_centered(panel, panel.y + 52, tr("Hadeed", "حديد"), PAL->text_primary);
+    char score_text[64];
+    usize used = append(score_text, 0, sizeof score_text, tr("Score", "نقاط"));
+    used = append(score_text, used, sizeof score_text, ": ");
+    used = append_number(score_text, used, sizeof score_text, (u64)welcome_score);
+    used = append(score_text, used, sizeof score_text, " / ");
+    append_number(score_text, used, sizeof score_text, (u64)welcome_hits);
+    text_leading(panel, TEXT_INSET, panel.y + 88, score_text, PAL->text_muted);
+    fill(canvas, (struct box){0, welcome_floor_y(), SCREEN_W, 2}, PAL->border_control);
+    welcome_fill_circle(SCREEN_W - 190, 250, 42, PAL->accent);
+    welcome_fill_circle(SCREEN_W - 190, 250, 28, PAL->bg_surface);
+    welcome_fill_circle(SCREEN_W - 190, 250, 14, PAL->accent);
+    const int ball_x = welcome_unfixed(welcome_ball_x);
+    const int ball_y = welcome_unfixed(welcome_ball_y);
+    if (welcome_dragging)
+        olivec_line(canvas, 190, SCREEN_H - 170, ball_x, ball_y, PAL->accent);
+    welcome_fill_circle(ball_x, ball_y, 14, PAL->text_primary);
+    draw_button(input, welcome_enter_box(), tr("Enter", "دخول"), 1);
+}
+
 static void draw(const struct desktop_input *input)
 {
+    if (welcome_open) {
+        draw_welcome(input);
+        const int old_x = cursor_x, old_y = cursor_y;
+        cursor_x = input->x;
+        cursor_y = input->y;
+        blit_rect(0, 0, SCREEN_W, SCREEN_H);
+        if (old_x != cursor_x || old_y != cursor_y) {
+            if (old_x >= 0) blit_rect(old_x, old_y, icon_cursor.width, icon_cursor.height);
+            blit_rect(cursor_x, cursor_y, icon_cursor.width, icon_cursor.height);
+        }
+        return;
+    }
     draw_area(input, (struct box){0, 0, SCREEN_W, SCREEN_H});
 }
 
@@ -4701,6 +4858,94 @@ void kmain(void)
         if (!irq_reported && desktop_input_irq_count(0) && desktop_input_irq_count(1)) {
             debug_text("PS2_INTERRUPTS=PASS\n");
             irq_reported = 1;
+        }
+        if (welcome_open) {
+            if (!welcome_ball_ready) {
+                welcome_reset_ball();
+                welcome_ball_ready = 1;
+                welcome_last_tick = g_ticks;
+            }
+            int welcome_changed = 0;
+            int enter_close = input.key == DESKTOP_KEY_ENTER;
+            for (unsigned i = 0; i < input.text_len; ++i)
+                if (input.text[i] == '\n') enter_close = 1;
+            if ((input.pressed & 1U) && box_has(welcome_enter_box(), input.x, input.y))
+                enter_close = 1;
+            if (enter_close) {
+                welcome_open = 0;
+                welcome_dragging = 0;
+                changed = 1;
+                debug_text("DESKTOP_WELCOME_CLOSE\n");
+                draw(&input);
+                last_second = g_ticks / 50UL;
+                net_dev_poll();
+                audio_dev_pump();
+                __asm__ volatile ("sti; hlt" : : : "memory");
+                continue;
+            }
+            if ((input.pressed & 1U) && !welcome_flying && !welcome_dragging) {
+                const int bx = welcome_unfixed(welcome_ball_x);
+                const int by = welcome_unfixed(welcome_ball_y);
+                const int dx = input.x - bx, dy = input.y - by;
+                if (dx * dx + dy * dy <= 56 * 56) {
+                    welcome_dragging = 1;
+                    welcome_changed = 1;
+                }
+            }
+            if (welcome_dragging) {
+                if (input.released & 1U) {
+                    int dx = 190 - input.x;
+                    int dy = (SCREEN_H - 170) - input.y;
+                    const int dist = welcome_isqrt(dx * dx + dy * dy);
+                    if (dist > 180) {
+                        dx = dx * 180 / dist;
+                        dy = dy * 180 / dist;
+                    }
+                    welcome_dragging = 0;
+                    welcome_changed = 1;
+                    if (dx * dx + dy * dy < 8 * 8) {
+                        welcome_reset_ball();
+                    } else {
+                        welcome_ball_vx = (int32_t)(dx * 3277);
+                        welcome_ball_vy = (int32_t)(dy * 3277);
+                        welcome_flying = 1;
+                    }
+                } else {
+                    const int hx = 190, hy = SCREEN_H - 170;
+                    const int dx = input.x - hx, dy = input.y - hy;
+                    int px = input.x, py = input.y;
+                    if (dx * dx + dy * dy > 180 * 180) {
+                        const int dist = welcome_isqrt(dx * dx + dy * dy);
+                        if (dist > 0) {
+                            px = hx + dx * 180 / dist;
+                            py = hy + dy * 180 / dist;
+                        }
+                    }
+                    px = clamp(px, 14, SCREEN_W - 14);
+                    py = clamp(py, 14, SCREEN_H - 14);
+                    welcome_ball_x = welcome_fixed(px);
+                    welcome_ball_y = welcome_fixed(py);
+                    welcome_changed = 1;
+                }
+            }
+            const int was_flying = welcome_flying;
+            welcome_physics();
+            {
+                const int moved = input.x != old_x || input.y != old_y;
+                const int over_enter = box_has(welcome_enter_box(), input.x, input.y);
+                const int was_over_enter = box_has(welcome_enter_box(), old_x, old_y);
+                if (welcome_changed || welcome_dragging || was_flying ||
+                    (moved && (over_enter || was_over_enter))) {
+                    draw(&input);
+                    last_second = g_ticks / 50UL;
+                } else if (moved) {
+                    cursor_move(input.x, input.y);
+                }
+            }
+            net_dev_poll();
+            audio_dev_pump();
+            __asm__ volatile ("sti; hlt" : : : "memory");
+            continue;
         }
         if (ui_asking() && answer_question(&input)) {
             dragging = 0;
