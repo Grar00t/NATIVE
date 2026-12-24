@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" shape-rendering="geometricPrecision">
+  <!-- Hadeed app emblem. Colours: C11 shell dark tokens on light desktop. -->
+  <rect x="0" y="0" width="256" height="256" fill="#E9EDF3"/>
+  <rect x="32" y="32" width="192" height="192" rx="12" fill="#262B36" stroke="#0F172A" stroke-width="4"/>
+  <rect x="48" y="48" width="160" height="160" rx="8" fill="#1B1F27" stroke="#353B49" stroke-width="2"/>
+  <!-- Block H. -->
+  <rect x="76" y="76" width="24" height="104" fill="#E6E9EF"/>
+  <rect x="156" y="76" width="24" height="104" fill="#E6E9EF"/>
+  <rect x="100" y="116" width="56" height="24" fill="#E07A3F"/>
+  <rect x="76" y="196" width="104" height="8" fill="#6B7488"/>
+  <circle cx="208" cy="52" r="10" fill="#B54708" stroke="#FFFFFF" stroke-width="4"/>
+</svg>

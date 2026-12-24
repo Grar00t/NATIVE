@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" shape-rendering="geometricPrecision">
+  <!-- Hadeed welcome badge. Colours: C11 shell light tokens. -->
+  <rect x="0" y="0" width="256" height="256" fill="#E9EDF3"/>
+  <rect x="16" y="16" width="224" height="224" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="2"/>
+  <rect x="16" y="16" width="224" height="40" rx="12" fill="#F3F5F9"/>
+  <rect x="16" y="44" width="224" height="12" fill="#F3F5F9"/>
+  <circle cx="40" cy="36" r="8" fill="#B54708"/>
+  <circle cx="68" cy="36" r="8" fill="#475569"/>
+  <circle cx="96" cy="36" r="8" fill="#77828F"/>
+  <circle cx="128" cy="128" r="52" fill="#B54708"/>
+  <circle cx="128" cy="128" r="40" fill="#FFFFFF"/>
+  <!-- Pointer mark, after the icons.txt cursor: edge K / fill W roles. -->
+  <path d="M108 92 L108 164 L124 148 L134 172 L146 166 L136 142 L156 142 Z" fill="#FFFFFF" stroke="#0F172A" stroke-width="6" stroke-linejoin="round"/>
+  <rect x="48" y="204" width="160" height="8" fill="#CBD5E1"/>
+  <rect x="80" y="220" width="96" height="8" fill="#77828F"/>
+</svg>
