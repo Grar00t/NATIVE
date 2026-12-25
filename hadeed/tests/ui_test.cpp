@@ -329,7 +329,25 @@ int main(int argc, char **argv)
     ui_char(UI_CALCULATOR, '\n'); CHECK(last_log == "90");
     keys(UI_CALCULATOR, "/4\n"); CHECK(last_log == "22.5");
     keys(UI_CALCULATOR, "7+x1\n"); CHECK(last_log == "8");
-    keys(UI_CALCULATOR, "\b5/0\n"); CHECK(last_log == "5/0");
+    keys(UI_CALCULATOR, "\b5/0\n"); CHECK(last_log == "5/0 #DIV/0!");
+    // Two operators in a row: the later one stands; a minus may be a sign.
+    const auto works_out = [&](const char *typed, const char *want) {
+        press(UI_CALCULATOR, 30, 120); // C
+        keys(UI_CALCULATOR, typed); keys(UI_CALCULATOR, "\n");
+        if (last_log != want) std::fprintf(stderr, "typed %s: %s, not %s\n", typed, last_log.c_str(), want);
+        return last_log == want;
+    };
+    CHECK(works_out("77*+3", "80") && works_out("6+*7", "42") && works_out("8*/2", "4") && works_out("9--4", "5"));
+    CHECK(works_out("7*-3", "-21") && works_out("7*-+3", "10") && works_out("-4+1", "-3") && works_out("*/+5", "5"));
+    CHECK(works_out("2*(*3)", "6") && works_out("2*(-3)", "-6") && works_out("50%+1", "1.5") && works_out("5+%2", "7"));
+    CHECK(works_out("77*", "77* #ERROR!") && works_out("9999999999999*9999999", "9999999999999*9999999 #NUM!"));
+    CHECK(works_out("0-9999999999999", "0-9999999999999 #NUM!") && works_out("1/(2-2)", "1/(2-2) #DIV/0!"));
+    // Taking out what stood between two operators leaves them for "=" to refuse.
+    press(UI_CALCULATOR, 30, 120); keys(UI_CALCULATOR, "2+5*3");
+    for (int i = 0; i < 3; ++i) ui_command(UI_CALCULATOR, UI_KEY_LEFT);
+    ui_command(UI_CALCULATOR, UI_KEY_DELETE); keys(UI_CALCULATOR, "\n"); CHECK(last_log == "2+*3 #ERROR!");
+    ui_command(UI_CALCULATOR, UI_KEY_END); keys(UI_CALCULATOR, "\b\b2\n"); CHECK(last_log == "4");
+    press(UI_CALCULATOR, 30, 120);
     shot("calculator-ar", UI_CALCULATOR, -1, -1, 1);
     keys(UI_CALCULATOR, "111111111111111111111111111111"); shot("calculator-long", UI_CALCULATOR);
     // The first button clears; the last row is 0 . % =.

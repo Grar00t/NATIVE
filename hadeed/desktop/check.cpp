@@ -729,7 +729,7 @@ public:
         type("calc","DESKTOP_UI_OPEN Calculator\n");
         enter("12*(3+4.5)","DESKTOP_UI 90\n");
         enter("/4","DESKTOP_UI 22.5\n");
-        enter("*0+7/0","DESKTOP_UI 22.5*0+7/0\n");
+        enter("*0+7/0","DESKTOP_UI 22.5*0+7/0 #DIV/0!\n");
         move(391,278);click();move(401,338);click();
         tap({611,503,20,20},"DESKTOP_UI 7\n");park();
         settle("calculator",[&](const Frame &f){return window_at(f,{360,130,302,409},true);});

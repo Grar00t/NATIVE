@@ -96,6 +96,7 @@ public:
     {
         if (c == '\n' || c == '=') { work_out(); return; }
         if (c == '\b') {
+            fault_ = Fault::none;
             if (done_) clear(); else input_.backspace();
             return;
         }
@@ -107,6 +108,7 @@ public:
         done_ = false;
         fault_ = Fault::none;
         above_[0] = '\0';
+        if (operation(c) && !make_room(c)) return;
         (void)input_.insert(c);
     }
 
@@ -115,7 +117,7 @@ public:
         if (k == UI_KEY_LEFT || k == UI_KEY_RIGHT) { done_ = false; input_.move(k == UI_KEY_LEFT ? -1 : 1); }
         else if (k == UI_KEY_HOME) input_.home();
         else if (k == UI_KEY_END) input_.end();
-        else if (k == UI_KEY_DELETE) input_.erase();
+        else if (k == UI_KEY_DELETE) { fault_ = Fault::none; input_.erase(); }
         else return false;
         return true;
     }
@@ -128,10 +130,46 @@ private:
 
     void clear() { input_.set(""); above_[0] = '\0'; fault_ = Fault::none; done_ = false; }
 
+    static bool operation(char c) { return c == '+' || c == '-' || c == '*' || c == '/' || c == '%'; }
+    // What may stand after an operator or at the start: a number, a bracket
+    // and a minus sign. After + or - a minus takes the operator's place.
+    static bool opens(char before) { return !before || before == '(' || before == '*' || before == '/'; }
+    char before() const { return input_.caret() ? input_.text()[input_.caret() - 1] : '\0'; }
+
+    // The last operator typed is the one meant: takes out those it replaces.
+    // False when it has nothing to work on.
+    bool make_room(char c)
+    {
+        if (c == '-' && opens(before())) return true;
+        if (c == '%') return !opens(before()) && before() != '+' && before() != '-';
+        // A lone sign stays: there is no number in front of it to work on.
+        int n = 0;
+        while (n < input_.caret() && before_is_operator(n)) ++n;
+        const int left = input_.caret() - n;
+        if (!left || input_.text()[left - 1] == '(') return false;
+        while (n--) input_.backspace();
+        return true;
+    }
+    bool before_is_operator(int n) const
+    {
+        const char o = input_.text()[input_.caret() - 1 - n];
+        return operation(o) && o != '%';
+    }
+
+    // Moving the caret or erasing can still leave two operators in a row.
+    bool tangled() const
+    {
+        const char *const s = input_.text();
+        for (int i = 1; *s && s[i]; ++i)
+            if (operation(s[i]) && s[i - 1] != '%' && operation(s[i - 1]) &&
+                !(s[i] == '-' && opens(s[i - 1]))) return true;
+        return false;
+    }
+
     void work_out()
     {
         if (done_ || !*input_.text()) return;
-        const Value v = evaluate(input_.text(), nullptr);
+        const Value v = tangled() ? Value{Value::fault, Fault::syntax, 0} : evaluate(input_.text(), nullptr);
         copy(above_, sizeof above_, input_.text());
         if (v.kind == Value::number) {
             char text[number_chars];
@@ -142,7 +180,13 @@ private:
         } else {
             fault_ = v.kind == Value::fault ? v.why : Fault::syntax;
         }
-        hal_->log(input_.text());
+        char line[TextField::capacity + 12];
+        copy(line, sizeof line, input_.text());
+        if (fault_ != Fault::none) {
+            append(line, sizeof line, " ");
+            append(line, sizeof line, fault_text(fault_));
+        }
+        hal_->log(line);
     }
 
     void pressed(const char *id) override
@@ -160,7 +204,7 @@ private:
                       : fault_ == Fault::divide ? pick("division by zero", "قسمة على صفر")
                       : fault_ == Fault::range  ? pick("too large", "أكبر من المدى")
                                                 : pick("not complete", "العملية ناقصة"),
-                      {{in.x, in.y, in.w, 24}}, HAL_RIGHT, HAL_MUTED);
+                      {{in.x, in.y, in.w, 24}}, HAL_RIGHT, fault_ == Fault::none ? HAL_MUTED : HAL_ACCENT);
         const char *const s = *input_.text() ? input_.text() : "0";
         const Box line{{in.x, in.y + 32, in.w - 4, 30}};
         const int width = g.measure_string(s, HAL_FONT_MONO);
