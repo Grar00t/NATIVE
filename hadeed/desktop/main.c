@@ -4532,9 +4532,11 @@ static void find_storage_fat32(void)
             }
         }
     }
-    if (!disk_ready) debug_text("DISK_UEFI none: no FAT32 volume\n");
 }
 
+/* The fixture of fat32-d.img on the IDE slave, read back byte for byte, and the
+ * same volume on every other disk. Only for a boot that asks for self-tests:
+ * a user's disk has none of these files. */
 static void check_storage_fat32(void)
 {
     debug_value("DISK_READY_INIT ", (u64)(u32)disk_ready);
@@ -4743,7 +4745,9 @@ void kmain(void)
     display_init();
     codec_memory_init();
     boot_stage_mark(6);
-    check_high_paging();
+    /* QEMU-only: a normal boot does none of the self-tests. */
+    const int self_test = fw_cfg_has_file("opt/hadeed/self-test");
+    if (self_test) check_high_paging();
     boot_stage_mark(7);
     pci_probe_debug();
     boot_stage_mark(8);
@@ -4754,8 +4758,8 @@ void kmain(void)
     usb_probe = xhci_probe_debug();
     power_init();
     boot_stage_mark(11);
-    if (compat_self_test(debug_text) != 0) fail("compat_pe_test");
-    if (run_baremetal_exclusive_harness() != 0U) fail("exclusive_harness");
+    if (self_test && compat_self_test(debug_text) != 0) fail("compat_pe_test");
+    if (self_test && run_baremetal_exclusive_harness() != 0U) fail("exclusive_harness");
     boot_stage_mark(12);
     net_dev_set_clock(clock_ms);
     if (net_dev_probe() == 0 && fw_cfg_has_file("opt/hadeed/net-test") &&
@@ -4769,8 +4773,9 @@ void kmain(void)
     }
     boot_stage_mark(13);
     if (*(const volatile u64 *)BOOT_INFO_ADDR == BOOT_INFO_UEFI) find_storage_fat32();
-    else check_storage_fat32();
+    else if (self_test) check_storage_fat32();
     mount_volumes();
+    if (!disk_ready) debug_text("DISK_D none: no FAT32 volume\n");
     scan_wireless();
     boot_stage_mark(14);
     wm_init(&shell_wm, SCREEN_W, SCREEN_H, TASK_Y);
@@ -4816,7 +4821,7 @@ void kmain(void)
         fat32_persist_power_off();
     }
     draw(&input);
-    check_framebuffer();
+    if (self_test) check_framebuffer();
     last_second = g_ticks / 50UL;
     debug_text("HADEED_DESKTOP_READY ");
     debug_number((u64)SCREEN_W);

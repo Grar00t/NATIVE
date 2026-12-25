@@ -319,7 +319,8 @@ class Desktop {
         std::string path;for(char c:image.string()){path+=c;if(c==',')path+=',';}
         const std::vector<std::string> args={"-machine","pc,accel=tcg","-m","64M","-vga","std","-nic","none","-rtc","base=2026-12-15T09:42:00,clock=vm","-snapshot",
             "-drive","file="+path+",format=raw,if=ide,index=0,media=disk","-boot","c","-display","none","-serial","none","-monitor","none","-no-reboot",
-            "-qmp","stdio","-debugcon","file:"+debug_path.string(),"-global","isa-debugcon.iobase=0xe9","-device","isa-debug-exit,iobase=0xf4,iosize=0x04"};
+            "-qmp","stdio","-debugcon","file:"+debug_path.string(),"-global","isa-debugcon.iobase=0xe9","-fw_cfg","name=opt/hadeed/self-test,string=1",
+            "-device","isa-debug-exit,iobase=0xf4,iosize=0x04"};
         if(!slave_image.empty()) {
             cmd.insert(cmd.end(),{"-hdb",slave_image.string()});
         }

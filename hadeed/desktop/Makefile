@@ -396,7 +396,7 @@ fat32-persist-boot: $(IMAGE) $(BUILD)/fat32-d.img $(BUILD)/fat32-persist-host
 	done; echo "fat32-persist-boot: $$dev passed"; done; \
 	test "$$golden" = "$$(sha256sum < $$b/fat32-d.img)"
 
-check: $(IMAGE) text-test ui-test codecs-test llm-test rtc-test shell-test rtl8168-test acpi-power-test power-boot wm-test win32-input-test app-test net-stack-test ring3-boot fat32-test fat32-write-test $(BUILD)/desktop-check $(BUILD)/generate-tokens
+check: $(IMAGE) text-test ui-test codecs-test llm-test rtc-test shell-test rtl8168-test acpi-power-test power-boot quiet-boot wm-test win32-input-test app-test net-stack-test ring3-boot fat32-test fat32-write-test $(BUILD)/desktop-check $(BUILD)/generate-tokens
 	$(BUILD)/generate-icons --test desktop/icons.txt
 	$(BUILD)/generate-tokens --test desktop/identity/tokens/c11.tokens.json
 	$(MAKE) -C compat test
@@ -436,7 +436,7 @@ clean:
 check-storage: $(IMAGE) $(BUILD)/fat32-d.img
 	cp build/desktop/fat32-d.img /tmp/hadeed-ahci-d.img
 	cp build/desktop/fat32-d.img /tmp/hadeed-nvme-d.img
-	timeout -k 2 12 qemu-system-x86_64 -machine pc,accel=tcg -m 64M -vga std -nic none -snapshot -drive file=build/desktop/hadeed-desktop.img,format=raw,if=ide,index=0,media=disk -drive file=/tmp/hadeed-ahci-d.img,format=raw,if=none,id=ahcidisk -device ich9-ahci,id=ahci -device ide-hd,drive=ahcidisk,bus=ahci.0 -drive file=/tmp/hadeed-nvme-d.img,format=raw,if=none,id=nvmedisk -device nvme,drive=nvmedisk,serial=nvme0 -boot c -display none -serial none -monitor none -debugcon stdio -global isa-debugcon.iobase=0xe9 -no-reboot </dev/null > /tmp/hadeed-storage.log 2>&1; \
+	timeout -k 2 12 qemu-system-x86_64 -machine pc,accel=tcg -m 64M -vga std -nic none -snapshot -fw_cfg name=opt/hadeed/self-test,string=1 -drive file=build/desktop/hadeed-desktop.img,format=raw,if=ide,index=0,media=disk -drive file=/tmp/hadeed-ahci-d.img,format=raw,if=none,id=ahcidisk -device ich9-ahci,id=ahci -device ide-hd,drive=ahcidisk,bus=ahci.0 -drive file=/tmp/hadeed-nvme-d.img,format=raw,if=none,id=nvmedisk -device nvme,drive=nvmedisk,serial=nvme0 -boot c -display none -serial none -monitor none -debugcon stdio -global isa-debugcon.iobase=0xe9 -no-reboot </dev/null > /tmp/hadeed-storage.log 2>&1; \
 	grep -E 'AHCI_TEST|NVME_TEST|READY' /tmp/hadeed-storage.log; \
 	grep -q 'AHCI_TEST=PASS' /tmp/hadeed-storage.log && grep -q 'NVME_TEST=PASS' /tmp/hadeed-storage.log && grep -q 'HADEED_DESKTOP_READY' /tmp/hadeed-storage.log && grep -q '^BLKDEV_FAT32 ahci0=PASS' /tmp/hadeed-storage.log && grep -q '^BLKDEV_FAT32 nvme0=PASS' /tmp/hadeed-storage.log && grep -q '^DISK_FALLBACK ahci0$$' /tmp/hadeed-storage.log && echo STORAGE_CHECK=PASS
 
@@ -491,6 +491,7 @@ test-probes:
 harness-boot: $(IMAGE)
 	@set -eu; log=$(BUILD)/harness-boot.log; rm -f $$log; : > $$log; \
 	$(QEMU) -machine pc,accel=tcg -m 64M -vga std -nic none -snapshot \
+	    -fw_cfg name=opt/hadeed/self-test,string=1 \
 	    -drive file=$(IMAGE),format=raw -display none -serial none -monitor none \
 	    -debugcon file:$$log -global isa-debugcon.iobase=0xe9 -no-reboot & qpid=$$!; \
 	n=0; while [ $$n -lt $(HARNESS_TIMEOUT) ] && kill -0 $$qpid 2>/dev/null && \
@@ -503,6 +504,36 @@ harness-boot: $(IMAGE)
 	    ! grep -q '^HADEED EXCLUSIVE HARNESS OK$$' $$log; then \
 	    echo "harness-boot: $$pass/$(HARNESS_EXPECTED) passed, $$fail failed" >&2; exit 1; fi; \
 	echo "harness-boot: $$pass/$(HARNESS_EXPECTED) passed"
+
+# Boots without the self-test flag, as a user does: once with no second disk,
+# once with an ordinary FAT32 disk that has none of the test files and once
+# with a disk that is not FAT32. Each must reach the desktop, and no self-test
+# may have run.
+QUIET_BOOT_DISKS := none plain blank
+.PHONY: quiet-boot
+quiet-boot: $(IMAGE) $(BUILD)/fat32-d.img
+	@set -eu; b=$(abspath $(BUILD)); \
+	dd if=/dev/zero of=$$b/quiet-blank.img bs=512 count=69632 status=none; \
+	dd if=/dev/zero of=$$b/quiet-plain.img bs=512 count=69632 status=none; \
+	$(MKFS_FAT) -F 32 -s 1 $$b/quiet-plain.img >/dev/null; \
+	mcopy -i $$b/quiet-plain.img $$b/note.txt ::/MINE.TXT; \
+	for kind in $(QUIET_BOOT_DISKS); do \
+	log=$$b/quiet-boot-$$kind.log; : > $$log; disk=; \
+	test $$kind = none || disk="-drive file=$$b/quiet-$$kind.img,format=raw,if=ide,index=1,media=disk"; \
+	$(QEMU) -machine pc,accel=tcg -m 64M -vga std -nic none -snapshot \
+	    -drive file=$(IMAGE),format=raw,if=ide,index=0,media=disk $$disk -boot c \
+	    -display none -serial none -monitor none \
+	    -debugcon file:$$log -global isa-debugcon.iobase=0xe9 -no-reboot & qpid=$$!; \
+	n=0; while [ $$n -lt $(BOOT_TEST_TIMEOUT) ] && kill -0 $$qpid 2>/dev/null && \
+	    ! grep -Eq '^DESKTOP_CLOCK|^DESKTOP_FAIL' $$log; do sleep 1; n=$$((n + 1)); done; \
+	kill $$qpid 2>/dev/null || true; wait $$qpid 2>/dev/null || true; \
+	grep -q '^HADEED_DESKTOP_READY' $$log || \
+	    { echo "quiet-boot: $$kind did not reach the desktop" >&2; tail -n 5 $$log >&2; exit 1; }; \
+	if grep -E 'HARNESS|_TEST=|_READBACK=|scrub_path' $$log; then \
+	    echo "quiet-boot: $$kind ran a self-test" >&2; exit 1; fi; \
+	want='^DISK_D none'; test $$kind != plain || want='^DISK_D ide slave$$'; \
+	grep -q "$$want" $$log || { echo "quiet-boot: $$kind reports the wrong D:" >&2; exit 1; }; \
+	echo "quiet-boot: $$kind reached the desktop in $$(sed '/^HADEED_DESKTOP_READY/q' $$log | wc -l) log lines"; done
 
 # Boots with each emulated network card on a QEMU user network that has
 # restrict=on (no route to the host or beyond) and asks the kernel, through
