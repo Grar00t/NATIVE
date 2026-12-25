@@ -245,7 +245,10 @@ static bool process_ack(tcp_stack_t *t, tcp_conn_t *c, uint32_t seq, uint32_t ac
         c->snd_wl2 = ack;
     }
     if (fin_acked(c)) {
-        if (c->state == TCP_FIN_WAIT_1) c->state = TCP_FIN_WAIT_2;
+        if (c->state == TCP_FIN_WAIT_1) {
+            c->state = TCP_FIN_WAIT_2;
+            if (c->released) arm(t, c, TCP_FIN_WAIT_2_MS);
+        }
         else if (c->state == TCP_CLOSING) enter_time_wait(t, c);
         else if (c->state == TCP_LAST_ACK) {
             finish(c, TCP_ERR_NONE);
@@ -570,6 +573,7 @@ void tcp_release(tcp_stack_t *t, int id)
     tcp_conn_t *c = conn_at(t, id);
     if (!c) return;
     c->released = true;
+    if (c->state == TCP_FIN_WAIT_2) arm(t, c, TCP_FIN_WAIT_2_MS);
     if (c->state == TCP_CLOSED || c->state == TCP_LISTEN) c->in_use = false;
 }
 
@@ -582,7 +586,7 @@ void tcp_tick(tcp_stack_t *t, uint32_t now_ms)
         if (!c->in_use || c->state == TCP_CLOSED || c->state == TCP_LISTEN) continue;
         if (c->timer_on && reached(now_ms, c->timer_ms)) {
             c->timer_on = false;
-            if (c->state == TCP_TIME_WAIT) {
+            if (c->state == TCP_TIME_WAIT || (c->state == TCP_FIN_WAIT_2 && c->released)) {
                 finish(c, TCP_ERR_NONE);
                 continue;
             }

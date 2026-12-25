@@ -28,6 +28,7 @@
 #define TCP_RTO_MAX_MS 60000U
 #define TCP_MAX_RETRIES 6U        /* consecutive timeouts before giving up */
 #define TCP_TIME_WAIT_MS 4000U    /* 2*MSL, shortened from RFC 9293's minutes */
+#define TCP_FIN_WAIT_2_MS 10000U  /* for a FIN, once nobody holds the connection */
 #define TCP_EPHEMERAL_FIRST 49152U  /* RFC 6335 dynamic range */
 
 typedef enum {

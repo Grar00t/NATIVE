@@ -50,7 +50,8 @@ bool dhcp_start(dhcp_client_t *c, net_iface_t *iface, uint32_t xid, uint32_t now
 /* Retransmits, renews and expires on time. */
 void dhcp_tick(dhcp_client_t *c, net_iface_t *iface, uint32_t now_ms);
 /* Sends a RELEASE when bound and clears the interface address. */
-void dhcp_stop(dhcp_client_t *c, net_iface_t *iface);
+/* True when the server was told; the address is gone either way. */
+bool dhcp_stop(dhcp_client_t *c, net_iface_t *iface);
 const char *dhcp_state_name(dhcp_state_t state);
 
 /* Message builder and parser, exposed for the host test. */

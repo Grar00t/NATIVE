@@ -1119,8 +1119,10 @@ static void term_dhcp(const char *arg)
     usize used;
     if (!net_ready("dhcp")) return;
     if (str_eq(arg, "release")) {
-        net_dev_release();
-        term_print("dhcp: address released");
+        const dhcp_state_t held = net_dev_dhcp_client()->state;
+        if (held != DHCP_BOUND && held != DHCP_RENEWING) term_print("dhcp: there is no address to release");
+        else term_print(net_dev_release() ? "dhcp: address released"
+                                          : "dhcp: address dropped; the server could not be told");
         return;
     }
     if (*arg) { term_print("usage: dhcp [release]"); return; }
@@ -1128,7 +1130,8 @@ static void term_dhcp(const char *arg)
     if (net_dev_dhcp() != 0) {
         used = append(out, 0, sizeof out, "dhcp: no lease (");
         used = append(out, used, sizeof out, dhcp_state_name(net_dev_dhcp_client()->state));
-        append(out, used, sizeof out, "): no DHCP server answered");
+        append(out, used, sizeof out, !net_dev_iface()->link_up ? "): the cable is unplugged"
+               : net_dev_dhcp_client()->nak_seen ? "): the server refused" : "): no DHCP server answered");
         term_print(out);
         debug_text("DESKTOP_DHCP failed\n");
         return;
@@ -1159,7 +1162,7 @@ static const char *first_word(const char *s, char *word, usize size)
 /* Resolves for a command, printing the failure. */
 static int term_lookup(const char *command, const char *name, u32 *ip)
 {
-    char out[TERM_COLS + 16];
+    char out[DNS_NAME_MAX + 80];
     const dns_failure_t why = net_dev_resolve(name, false, ip);
     if (why == DNS_FAIL_NONE) return 1;
     usize used = append(out, 0, sizeof out, command);
@@ -1174,7 +1177,7 @@ static int term_lookup(const char *command, const char *name, u32 *ip)
 /* resolve NAME: the IPv4 address of a DNS name. */
 static void term_resolve(const char *arg)
 {
-    char name[DNS_NAME_MAX + 1], out[TERM_COLS + 16];
+    char name[DNS_NAME_MAX + 1], out[DNS_NAME_MAX + 80];
     u32 ip;
     const char *rest = first_word(arg, name, sizeof name);
     if (!name[0] || !rest || *rest) { term_print("usage: resolve <name>"); return; }

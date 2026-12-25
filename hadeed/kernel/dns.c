@@ -185,7 +185,8 @@ static void accept_answer(dns_query_t *q, net_iface_t *iface, const uint8_t *msg
     const dns_failure_t why =
         dns_parse_response(msg, len, q->id, q->name, &address, &ttl, &truncated);
     if (why == DNS_FAIL_MALFORMED) return;            /* not ours, or garbage: keep waiting */
-    if (why == DNS_FAIL_NONE && truncated && !q->over_tcp) {
+    if (why == DNS_FAIL_NONE && truncated) {
+        if (q->over_tcp) { fail(q, iface, DNS_FAIL_MALFORMED); return; }
         start_tcp(q, iface, now_ms);
         return;
     }
@@ -204,8 +205,9 @@ static void send_udp(dns_query_t *q, net_iface_t *iface, uint32_t now_ms)
 }
 
 bool dns_start(dns_query_t *q, net_iface_t *iface, tcp_stack_t *tcp, const char *name,
-               uint16_t id, bool over_tcp, uint32_t now_ms)
+               uint32_t seed, bool over_tcp, uint32_t now_ms)
 {
+    const uint16_t id = (uint16_t)seed;
     if (!q || !iface || !name) return false;
     dns_cancel(q, iface);
     *q = (dns_query_t){0};
@@ -222,7 +224,7 @@ bool dns_start(dns_query_t *q, net_iface_t *iface, tcp_stack_t *tcp, const char 
     q->server = iface->dns_server;
     if (!q->server || !iface->ip) { fail(q, iface, DNS_FAIL_NO_SERVER); return false; }
     if (over_tcp) { start_tcp(q, iface, now_ms); return q->status == DNS_PENDING; }
-    q->local_port = (uint16_t)(PORT_BASE | (id & PORT_MASK));
+    q->local_port = (uint16_t)(PORT_BASE | ((seed >> 16) & PORT_MASK));
     if (!net_udp_bind(iface, q->local_port, udp_receive, q)) { fail(q, iface, DNS_FAIL_NAME); return false; }
     send_udp(q, iface, now_ms);
     return true;

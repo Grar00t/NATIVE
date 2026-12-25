@@ -35,16 +35,31 @@ static bool status_line(http_response_t *r)
     return true;
 }
 
+/* Where the value of the header called name starts, or 0 for another header. */
+static size_t header_value(const http_response_t *r, const char *name)
+{
+    size_t i = 0U;
+    for (; name[i]; ++i)
+        if (i >= r->line_len || lower(r->line[i]) != name[i]) return 0U;
+    while (i < r->line_len && (r->line[i] == ' ' || r->line[i] == '\t')) ++i;
+    if (i >= r->line_len || r->line[i++] != ':') return 0U;
+    while (i < r->line_len && (r->line[i] == ' ' || r->line[i] == '\t')) ++i;
+    return i;
+}
+
 static bool header_line(http_response_t *r)
 {
     ++r->header_count;
     if (r->line_overflow) return true;                /* long header: ignored */
-    static const char name[] = "content-length";
-    size_t i = 0U;
-    for (; name[i]; ++i)
-        if (i >= r->line_len || lower(r->line[i]) != name[i]) return true;
-    if (i >= r->line_len || r->line[i++] != ':') return true;
-    while (i < r->line_len && (r->line[i] == ' ' || r->line[i] == '\t')) ++i;
+    size_t i = header_value(r, "transfer-encoding");
+    if (i) {
+        static const char identity[] = "identity";
+        size_t n = 0U;
+        while (n < sizeof identity - 1U && i + n < r->line_len && lower(r->line[i + n]) == identity[n]) ++n;
+        r->coded = n != sizeof identity - 1U || i + n != r->line_len;
+        return !r->coded;
+    }
+    if (!(i = header_value(r, "content-length"))) return true;
     size_t value = 0U, digits = 0U;
     for (; i < r->line_len && r->line[i] >= '0' && r->line[i] <= '9'; ++i, ++digits) {
         const size_t d = (size_t)(r->line[i] - '0');
@@ -86,7 +101,16 @@ bool http_response_feed(http_response_t *r, const uint8_t *data, size_t len)
         }
         bool ok;
         if (r->status == 0) ok = status_line(r);
-        else if (r->line_len == 0U && !r->line_overflow) { r->headers_done = true; ok = true; }
+        else if (r->line_len == 0U && !r->line_overflow) {
+            ok = true;
+            if (r->status / 100 != 1 || r->status == 101) r->headers_done = true;
+            else {                                     /* interim: the answer follows (RFC 9110 15.2) */
+                r->status = 0;
+                r->header_count = 0U;
+                r->have_length = false;
+                r->content_length = 0U;
+            }
+        }
         else ok = header_line(r);
         r->line_len = 0U;
         r->line_overflow = false;
@@ -204,7 +228,7 @@ void http_get_tick(http_get_t *g, uint32_t now_ms)
         size_t n;
         while ((n = tcp_read(g->tcp, g->id, chunk, sizeof chunk)) > 0U)
             if (!http_response_feed(&g->response, chunk, n)) {
-                end(g, HTTP_FAILED, HTTP_FAIL_MALFORMED);
+                end(g, HTTP_FAILED, g->response.coded ? HTTP_FAIL_CODED : HTTP_FAIL_MALFORMED);
                 return;
             }
         const bool eof = tcp_at_eof(g->tcp, g->id);
@@ -237,6 +261,7 @@ const char *http_failure_text(http_failure_t failure)
     case HTTP_FAIL_RESET: return "connection reset";
     case HTTP_FAIL_TIMEOUT: return "timed out";
     case HTTP_FAIL_MALFORMED: return "malformed or incomplete response";
+    case HTTP_FAIL_CODED: return "the server sent a chunked or packed body, which is not supported";
     default: return "unknown error";
     }
 }

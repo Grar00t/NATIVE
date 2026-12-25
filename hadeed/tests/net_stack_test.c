@@ -171,6 +171,20 @@ static void dhcp_test(void)
     pump();
     CHECK(dhcpd.releases == 1U && client.ip == 0U && c.state == DHCP_IDLE);
 
+    /* A lease too long for the millisecond clock is held, not dropped; one
+     * without end (0xffffffff) is never renewed. */
+    static const uint32_t leases[] = {0xffffffffU, 0xfffffffeU, 4294968U, 2147484U};
+    for (unsigned i = 0; i < sizeof leases / sizeof leases[0]; ++i) {
+        setup(0U);
+        memset(&dhcpd, 0, sizeof dhcpd);
+        dhcpd.lease_s = leases[i];
+        CHECK(net_udp_bind(&server, DHCP_SERVER_PORT, dhcpd_receive, NULL));
+        CHECK(dhcp_start(&c, &client, 7U, now));
+        run_dhcp(&c, 60000U);
+        CHECK(c.state == DHCP_BOUND && client.ip == CLIENT_IP && c.lease_s == leases[i] &&
+              dhcpd.discovers == 1U && dhcpd.requests == 1U && dhcpd.renewals == 0U);
+    }
+
     /* A lost DISCOVER is sent again after 1 s; a NAK restarts discovery. */
     setup(0U);
     memset(&dhcpd, 0, sizeof dhcpd);
@@ -207,7 +221,8 @@ static void dhcp_test(void)
 
 /* ------------------------------------------------------------------- DNS */
 
-enum dns_mode { ANSWER_A, ANSWER_CNAME, ANSWER_NXDOMAIN, ANSWER_TRUNCATED, ANSWER_SILENT, ANSWER_WRONG_ID };
+enum dns_mode { ANSWER_A, ANSWER_CNAME, ANSWER_NXDOMAIN, ANSWER_TRUNCATED, ANSWER_SILENT, ANSWER_WRONG_ID,
+                ANSWER_ALWAYS_TRUNCATED };
 static enum dns_mode dns_mode;
 static unsigned dns_udp_queries;
 
@@ -220,7 +235,7 @@ static size_t dns_answer(const uint8_t *q, size_t qlen, uint8_t *out, int over_t
     size_t at = qlen;
     if (dns_mode == ANSWER_WRONG_ID) out[1] ^= 0xffU;
     if (dns_mode == ANSWER_NXDOMAIN) { out[3] = 0x83; return at; }
-    if (dns_mode == ANSWER_TRUNCATED && !over_tcp) { out[2] |= 0x02; return at; }
+    if ((dns_mode == ANSWER_TRUNCATED && !over_tcp) || dns_mode == ANSWER_ALWAYS_TRUNCATED) { out[2] |= 0x02; return at; }
     if (dns_mode == ANSWER_CNAME) {
         static const uint8_t cname[] = {0xc0, 12, 0, 5, 0, 1, 0, 0, 0, 60, 0, 6, 3, 'w', 'w', 'w', 0xc0, 12};
         memcpy(out + at, cname, sizeof cname);
@@ -312,10 +327,11 @@ static void dns_test(void)
         {ANSWER_WRONG_ID, DNS_DONE, DNS_FAIL_NONE, NET_IPV4(10, 0, 2, 80), 0},
         {ANSWER_TRUNCATED, DNS_DONE, DNS_FAIL_NONE, NET_IPV4(10, 0, 2, 80), 1},
         {ANSWER_A, DNS_DONE, DNS_FAIL_NONE, NET_IPV4(10, 0, 2, 80), 1},
+        {ANSWER_ALWAYS_TRUNCATED, DNS_FAILED, DNS_FAIL_MALFORMED, 0, 1},
     };
     for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
         dns_mode = cases[i].mode;
-        CHECK(dns_start(&q, &client, &client_tcp, "Hadeed.LAN", (uint16_t)(100U + i),
+        CHECK(dns_start(&q, &client, &client_tcp, "Hadeed.LAN", 100U + i,
                         cases[i].tcp && cases[i].mode != ANSWER_TRUNCATED, now));
         run_dns(&q, 12000U);
         CHECK(q.status == cases[i].status && q.failure == cases[i].why);
@@ -332,6 +348,16 @@ static void dns_test(void)
             dnsd_have = 0U;
         }
     }
+    /* The id and the source port come from different bits of the seed, so
+     * one does not give away the other. */
+    dns_mode = ANSWER_SILENT;
+    CHECK(dns_start(&q, &client, &client_tcp, "hadeed.lan", 0x12340007U, false, now));
+    const uint16_t port = q.local_port;
+    CHECK(q.id == 7U && port >= 49152U);
+    dns_cancel(&q, &client);
+    CHECK(dns_start(&q, &client, &client_tcp, "hadeed.lan", 0x23450007U, false, now) && q.id == 7U && q.local_port != port);
+    dns_cancel(&q, &client);
+    to_server.count = 0U;
     /* Silence: three tries, two seconds apart. */
     dns_mode = ANSWER_SILENT;
     dns_udp_queries = 0U;
@@ -505,6 +531,22 @@ static void tcp_test(void)
     run_tcp(TCP_TIME_WAIT_MS + 100U);
     for (unsigned i = 0; i < TCP_CONNS; ++i) CHECK(!client_tcp.conn[i].in_use && !server_tcp.conn[i].in_use);
 
+    /* A peer that acknowledges our FIN and never sends its own: a connection
+     * nobody holds any more gives its slot back; one still held stays. */
+    for (int held = 0; held < 2; ++held) {
+        setup(CLIENT_IP);
+        s = tcp_listen_on(&server_tcp, 80);
+        c = tcp_open(&client_tcp, SERVER_IP, 80, now);
+        run_tcp(100U);
+        CHECK(tcp_state(&client_tcp, c) == TCP_ESTABLISHED);
+        tcp_close(&client_tcp, c);
+        if (!held) tcp_release(&client_tcp, c);
+        run_tcp(1000U);
+        CHECK(client_tcp.conn[c].in_use && client_tcp.conn[c].state == TCP_FIN_WAIT_2);
+        run_tcp(TCP_FIN_WAIT_2_MS + 1000U);
+        CHECK(client_tcp.conn[c].in_use == (held != 0));
+    }
+
     /* A segment for no connection draws RST; a SYN to a full table too. */
     setup(CLIENT_IP);
     for (unsigned i = 0; i < TCP_CONNS; ++i) CHECK(tcp_open(&client_tcp, SERVER_IP, (uint16_t)(1000U + i), now) >= 0);
@@ -513,7 +555,7 @@ static void tcp_test(void)
 
 /* ------------------------------------------------------------------ HTTP */
 
-enum http_mode { SERVE_LENGTH, SERVE_CLOSE, SERVE_SHORT, SERVE_GARBAGE };
+enum http_mode { SERVE_LENGTH, SERVE_CLOSE, SERVE_SHORT, SERVE_GARBAGE, SERVE_CHUNKED };
 
 static void http_case(enum http_mode mode, http_state_t want, http_failure_t why)
 {
@@ -541,6 +583,7 @@ static void http_case(enum http_mode mode, http_state_t want, http_failure_t why
             if (mode == SERVE_LENGTH) n = snprintf(reply, sizeof reply, "HTTP/1.0 200 OK\r\nContent-Type: text/html\r\nContent-Length: %zu\r\n\r\n%s", strlen(text), text);
             else if (mode == SERVE_CLOSE) n = snprintf(reply, sizeof reply, "HTTP/1.0 404 Not Found\r\nServer: test\r\n\r\n%s", text);
             else if (mode == SERVE_SHORT) n = snprintf(reply, sizeof reply, "HTTP/1.0 200 OK\r\nContent-Length: 999\r\n\r\n%s", text);
+            else if (mode == SERVE_CHUNKED) n = snprintf(reply, sizeof reply, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n400\r\nhello");
             else n = snprintf(reply, sizeof reply, "SPDY nonsense\r\n\r\n");
             CHECK(tcp_write(&server_tcp, s, (const uint8_t *)reply, (size_t)n) == (size_t)n);
             tcp_close(&server_tcp, s);
@@ -563,6 +606,7 @@ static void http_test(void)
     http_case(SERVE_CLOSE, HTTP_DONE, HTTP_FAIL_NONE);
     http_case(SERVE_SHORT, HTTP_FAILED, HTTP_FAIL_MALFORMED);
     http_case(SERVE_GARBAGE, HTTP_FAILED, HTTP_FAIL_MALFORMED);
+    http_case(SERVE_CHUNKED, HTTP_FAILED, HTTP_FAIL_CODED);
 
     /* Byte-at-a-time parsing equals whole parsing; limits hold. */
     static const char resp[] = "HTTP/1.1 200 OK\r\ncontent-length:  5 \r\nX: y\r\n\r\nhelloEXTRA";
@@ -575,6 +619,23 @@ static void http_test(void)
     uint8_t small[3];
     http_response_init(&r, small, sizeof small);
     CHECK(http_response_feed(&r, (const uint8_t *)resp, sizeof resp - 1U) && r.body_truncated && r.body_len == 3U);
+    /* 100 Continue comes before the answer and is not the answer. */
+    static const char interim[] = "HTTP/1.1 100 Continue\r\nContent-Length: 9\r\n\r\nHTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n";
+    http_response_init(&r, body, sizeof body);
+    CHECK(http_response_feed(&r, (const uint8_t *)interim, sizeof interim - 1U));
+    CHECK(r.status == 204 && r.body_len == 0U && r.content_length == 0U && http_response_complete(&r, false));
+    /* A coded body is not shown as if it were the text. */
+    static const char *const coded[] = {
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: 5\r\ntransfer-encoding : gzip\r\n\r\nhello",
+    };
+    for (unsigned i = 0; i < sizeof coded / sizeof coded[0]; ++i) {
+        http_response_init(&r, body, sizeof body);
+        CHECK(!http_response_feed(&r, (const uint8_t *)coded[i], strlen(coded[i])) && r.coded && r.body_len == 0U);
+    }
+    http_response_init(&r, body, sizeof body);
+    static const char identity[] = "HTTP/1.1 200 OK\r\nTransfer-Encoding: identity\r\n\r\nhi";
+    CHECK(http_response_feed(&r, (const uint8_t *)identity, sizeof identity - 1U) && !r.coded && r.body_len == 2U);
     static const char *const bad[] = {
         "HTTP/1.0 20 OK\r\n\r\n", "HTTP/2.0 200 OK\r\n\r\n", "HTTP/1.0 200 OK\r\nContent-Length: 5x\r\n\r\n",
         "HTTP/1.0 200 OK\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\n",
@@ -595,8 +656,25 @@ static void http_test(void)
     CHECK(!http_get_start(&g, &client_tcp, SERVER_IP, 80, "hadeed.lan", "/a b", body, sizeof body, now));
 }
 
+/* An echo reply counts only from the machine that was asked. */
+static void ping_test(void)
+{
+    static const uint8_t data[] = {1, 2, 3};
+    setup(CLIENT_IP);
+    CHECK(net_icmp_echo_send(&client, SERVER_IP, 1U, 1U, data, sizeof data) == NET_ERR_ARP_PENDING);
+    pump();
+    CHECK(net_icmp_echo_send(&client, SERVER_IP, 1U, 1U, data, sizeof data) == NET_OK);
+    pump();
+    CHECK(client.echo_reply_seen && client.echo_reply_seq == 1U);
+    CHECK(net_icmp_echo_send(&client, SERVER_IP, 1U, 2U, data, sizeof data) == NET_OK);
+    client.echo_target = NET_IPV4(10, 0, 2, 99);
+    pump();
+    CHECK(!client.echo_reply_seen);
+}
+
 int main(void)
 {
+    ping_test();
     dhcp_test();
     dns_test();
     tcp_test();

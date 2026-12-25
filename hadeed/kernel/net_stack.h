@@ -111,6 +111,7 @@ typedef struct net_iface {
     uint32_t arp_pending_ms;
     uint32_t object_id;
     uint16_t ip_ident;
+    uint32_t echo_target;     /* whom the last echo request asked */
     uint16_t echo_reply_ident;
     uint16_t echo_reply_seq;
     uint8_t tx_frame[NET_FRAME_MAX];

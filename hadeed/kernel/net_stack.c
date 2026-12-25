@@ -297,7 +297,7 @@ static net_rx_kind_t icmp_input(net_iface_t *iface, const uint8_t *eth,
                         rd16(p + 6), p + NET_ICMP_HLEN, len - NET_ICMP_HLEN);
         return NET_RX_ICMP_ECHO_REQUEST;
     }
-    if (p[0] == ICMP_ECHO_REPLY && p[1] == 0U && unicast) {
+    if (p[0] == ICMP_ECHO_REPLY && p[1] == 0U && unicast && src == iface->echo_target) {
         iface->echo_reply_ident = rd16(p + 4);
         iface->echo_reply_seq = rd16(p + 6);
         iface->echo_reply_seen = true;
@@ -474,6 +474,7 @@ int net_icmp_echo_send(net_iface_t *iface, uint32_t dst_ip, uint16_t ident,
     if (!next_hop_mac(iface, dst_ip, mac))
         return NET_ERR_ARP_PENDING;
     iface->echo_reply_seen = false;
+    iface->echo_target = dst_ip;
     return icmp_echo(iface, mac, dst_ip, ICMP_ECHO_REQUEST, ident, seq, payload,
                      len);
 }

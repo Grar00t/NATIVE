@@ -13,6 +13,7 @@
 #define SELF_TEST_ECHO_IDENT 0x4844U
 #define PING_IDENT 0x4850U
 #define DHCP_WAIT_MS 20000U        /* longer than the client's 1+2+4+8 s of tries */
+#define RELEASE_ARP_MS 1000U
 #define DNS_WAIT_MS 15000U
 #define HTTP_WAIT_MS (HTTP_TIMEOUT_MS + 1000U)
 /* Test-only forwarders that the net-stack-boot target sets up with QEMU
@@ -29,7 +30,6 @@ static dhcp_client_t g_dhcp;
 static tcp_stack_t g_tcp;
 static dns_query_t g_dns;
 static http_get_t g_http;
-static uint16_t g_dns_id = 1U;
 
 static uint32_t now_ms(void) { return g_clock ? g_clock() : 0U; }
 
@@ -42,6 +42,18 @@ static uint32_t boot_seed(void)
     uint32_t seed = lo ^ (hi * 2654435761U);
     for (unsigned i = 0; i < NET_MAC_LEN; ++i) seed = seed * 31U + g_iface.mac[i];
     return seed;
+}
+
+/* For DNS ids and ports: the time stamp counter at each call, mixed into what
+ * came before (the SplitMix64 finalizer). Not a cryptographic generator. */
+static uint32_t next_random(void)
+{
+    static uint64_t state;
+    state += ((uint64_t)boot_seed() << 32 | boot_seed()) ^ 0x9e3779b97f4a7c15ULL;
+    uint64_t z = state;
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+    return (uint32_t)((z ^ (z >> 31)) >> 16);
 }
 
 static void debug_mac(const uint8_t *mac)
@@ -192,12 +204,16 @@ int net_dev_dhcp(void)
     return g_dhcp.state == DHCP_BOUND ? 0 : -1;
 }
 
-void net_dev_release(void)
+bool net_dev_release(void)
 {
     if (!g_driver)
-        return;
-    dhcp_stop(&g_dhcp, &g_iface);
+        return false;
+    /* The release is one datagram: learn the server's address first. */
+    if (g_dhcp.server_id)
+        (void)net_dev_ping(g_dhcp.server_id, 1U, RELEASE_ARP_MS);
+    const bool told = dhcp_stop(&g_dhcp, &g_iface);
     net_object_sync(&g_iface);
+    return told;
 }
 
 static bool dns_settled(void)
@@ -213,7 +229,7 @@ dns_failure_t net_dev_resolve(const char *name, bool over_tcp, uint32_t *ip)
         return DNS_FAIL_NONE;
     if (!g_driver)
         return DNS_FAIL_NO_SERVER;
-    if (!dns_start(&g_dns, &g_iface, &g_tcp, name, g_dns_id++, over_tcp, now_ms()))
+    if (!dns_start(&g_dns, &g_iface, &g_tcp, name, next_random(), over_tcp, now_ms()))
         return g_dns.failure;
     if (!wait_for(dns_settled, DNS_WAIT_MS))
         dns_cancel(&g_dns, &g_iface);

@@ -62,7 +62,8 @@ tcp_stack_t *net_dev_tcp(void);
 /* Leases an address. 0 when bound. */
 int net_dev_dhcp(void);
 /* Releases the lease and clears the address. */
-void net_dev_release(void);
+/* True when the server was told that the address is free again. */
+bool net_dev_release(void);
 /* An IPv4 literal or a DNS name. DNS_FAIL_NONE with *ip set. */
 dns_failure_t net_dev_resolve(const char *name, bool over_tcp, uint32_t *ip);
 /* Sends one echo request; its round trip in ms, or -1 when unanswered. */
