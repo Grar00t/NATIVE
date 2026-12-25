@@ -437,7 +437,8 @@ public:
         const Box first=placed(files_first_row);
         move(first.x+first.w/2,first.y+first.h/2);silent([this]{click();},"DESKTOP_FILES_LIST");
         tap_ltr(files_first_row,"DESKTOP_FILES_LIST D:\\SUB\\ entries=");
-        tap_ltr(files_up,"DESKTOP_FILES_LIST D:\\ entries=6");
+        /* The six files of the test volume and HADEED.CFG, saved with the theme above. */
+        tap_ltr(files_up,"DESKTOP_FILES_LIST D:\\ entries=7");
         tap_ltr(files_tab,"DESKTOP_FILES_CLOSE");
         /* The C++ applications; each is alone, so its tab is the third. */
         int row=7;

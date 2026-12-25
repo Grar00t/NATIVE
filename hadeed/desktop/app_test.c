@@ -7,6 +7,7 @@
 #include "input_ring.h"
 #include "media.h"
 #include "pe_info.h"
+#include "saved_settings.h"
 #include "layout.h"
 
 #include <stdio.h>
@@ -768,8 +769,37 @@ static void media_test(void)
     }
 }
 
+static void settings_test(void)
+{
+    char text[SETTINGS_CHARS];
+    const struct saved_settings kept = {1, 1, -720, 100, 1}, first = {0, 1, 180, 70, 0};
+    struct saved_settings s = first;
+    size_t n = settings_format(kept, text);
+    CHECK(n < sizeof text && !memcmp(text, "dark=1\narabic=1\nzone=-720\nvolume=100\nmuted=1\n", n));
+    settings_parse(&s, text, n);
+    CHECK(!memcmp(&s, &kept, sizeof s));
+    /* Damaged, foreign and out-of-range lines change nothing. */
+    static const char bad[] = "dark=2\narabic=\nzone=99999\nzone=-721\nvolume=101\nvolume=5x\nmuted=-\n=1\ndark\n\r\n";
+    s = first;
+    settings_parse(&s, bad, sizeof bad - 1U);
+    CHECK(!memcmp(&s, &first, sizeof s));
+    /* CRLF ends, no newline at the end, one good line among bad ones. */
+    settings_parse(&s, "x\r\nzone=330\r\ndark=1", 19U);
+    CHECK(s.zone == 330 && s.dark == 1 && s.arabic == 1 && s.volume == 70);
+    for (int i = 0; i < 20000; ++i) {
+        char *noise = malloc(n);
+        CHECK(noise != NULL);
+        memcpy(noise, text, n);
+        for (int k = 0; k < 4; ++k) noise[draw(n)] = (char)draw(256U);
+        settings_parse(&s, noise, draw(n + 1U));
+        CHECK(s.zone >= SETTINGS_ZONE_MIN && s.zone <= SETTINGS_ZONE_MAX && s.volume >= 0 && s.volume <= 100);
+        free(noise);
+    }
+}
+
 int main(void)
 {
+    settings_test();
     ring_test();
     keyboard_test();
     usb_keyboard_test();

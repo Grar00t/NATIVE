@@ -295,7 +295,7 @@ win32-input-test: $(BUILD)/win32-input-test
 
 APP_TEST_CFLAGS ?=
 $(BUILD)/app-test: desktop/app_test.c desktop/document.c desktop/document.h desktop/media.c \
-                   desktop/media.h desktop/input_ring.h desktop/input.h desktop/input_decode.c \
+                   desktop/media.h desktop/saved_settings.h desktop/input_ring.h desktop/input.h desktop/input_decode.c \
                    desktop/input_decode.h desktop/text/utf8.h desktop/box.h desktop/layout.h \
                    desktop/pe_info.c desktop/pe_info.h compat/pe_loader.c compat/pe_loader.h compat/pe_page_permissions.c compat/pe_page_permissions.h \
                    compat/mem_pool.c compat/mem_pool.h

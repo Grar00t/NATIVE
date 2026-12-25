@@ -52,6 +52,7 @@ static int screen_w = 1024, screen_h = 768;
 #include "audio_dev.h"
 #include "fw_cfg.h"
 #include "virtual_map.h"
+#include "saved_settings.h"
 #include "boot_info.h"
 #include "ui.h"
 
@@ -518,6 +519,8 @@ static void set_ui(int id, int value);
 static void set_files(int value);
 static void files_open_drive(char letter);
 static void repair_system(void);
+static void save_settings(void);
+static void term_settings_note(void);
 static const char *fat32_reason(int rc);
 static const char *tr(const char *en, const char *ar);
 static void mount_volumes(void);
@@ -833,7 +836,7 @@ static void term_cat(const char *arg)
     page_free(phys, 4U);
 }
 
-/* tz [+H[:MM]]: the zone the clock is shown in, until the next start. */
+/* tz [+H[:MM]]: the zone the clock is shown in. */
 static void term_zone(const char *arg)
 {
     char out[RTC_ZONE_CHARS + 16];
@@ -846,6 +849,10 @@ static void term_zone(const char *arg)
     append(out, append(out, 0, sizeof out, "time zone "), sizeof out, zone);
     term_print(out);
     debug_text("DESKTOP_ZONE "); debug_text(zone); debug_text("\n");
+    if (*arg) {
+        save_settings();
+        term_settings_note();
+    }
 }
 
 /* Why a FAT32 call failed, for the user. */
@@ -1544,12 +1551,14 @@ static void term_run(const char *cmd)
         }
         set_theme(!*arg ? (ui.theme == THEME_DARK ? THEME_LIGHT : THEME_DARK)
                         : str_eq(arg, "dark") ? THEME_DARK : THEME_LIGHT);
+        term_settings_note();
     } else if ((arg = after_word(cmd, "lang"))) {
         if (*arg && !str_eq(arg, "en") && !str_eq(arg, "ar")) {
             term_print("usage: lang [en|ar]");
             return;
         }
         set_language(!*arg ? !ui.rtl : str_eq(arg, "ar"));
+        term_settings_note();
     } else if (str_eq(cmd, "memwin")) {
         set_window(!window_visible(WIN_MEMORY));
     } else if (str_eq(cmd, "settings")) {
@@ -1634,7 +1643,9 @@ static void term_run(const char *cmd)
             term_audio_status();
         } else if (str_eq(arg, "mute") || str_eq(arg, "unmute")) {
             audio_dev_set_muted(str_eq(arg, "mute"));
+            save_settings();
             term_audio_status();
+            term_settings_note();
         } else {
             unsigned value = 0;
             int valid = *arg != 0;
@@ -1649,7 +1660,9 @@ static void term_run(const char *cmd)
             else {
                 audio_dev_set_volume(value);
                 audio_dev_set_muted(0);
+                save_settings();
                 term_audio_status();
+                term_settings_note();
             }
         }
     } else if ((arg = after_word(cmd, "tone"))) {
@@ -2985,13 +2998,71 @@ static int clamp(int value, int low, int high)
     return value < low ? low : value > high ? high : value;
 }
 
-/* Theme and language live only in ui. The tray, the icons, the launcher and
- * the terminal all change them through these two functions. */
+static struct saved_settings current_settings(void)
+{
+    const struct saved_settings now = {ui.theme == THEME_DARK, ui.rtl != 0, zone_minutes,
+                                       (int)audio_dev_volume(), audio_dev_muted()};
+    return now;
+}
+
+/* Keeps the settings on D: for the next start. settings_kept says how that
+ * went, for the terminal and the settings window. */
+#define SETTINGS_PATH "D:\\HADEED.CFG"
+static int settings_kept = FAT32_OK;
+
+static void save_settings(void)
+{
+    char text[SETTINGS_CHARS];
+    const usize size = settings_format(current_settings(), text);
+    const struct fat32_fs *fs = volume_of('D');
+    settings_kept = !fs || !fs->write_sector ? FAT32_ERR_READ_ONLY
+                    : fat32_write_file(fs, SETTINGS_PATH, 0U, (const u8 *)text, size,
+                                       FAT32_WRITE_CREATE | FAT32_WRITE_TRUNC);
+    if (settings_kept == FAT32_OK) settings_kept = fat32_sync(fs);
+    if (settings_kept == FAT32_OK) debug_text("DESKTOP_SETTINGS saved\n");
+    else debug_value("DESKTOP_SETTINGS save failed ", (u64)settings_kept);
+}
+
+static void term_settings_note(void)
+{
+    char out[TERM_COLS + 48];
+    if (settings_kept == FAT32_OK) return;
+    append(out, append(out, 0, sizeof out, "not kept after a restart: D: "), sizeof out,
+           settings_kept == FAT32_ERR_READ_ONLY ? "is not mounted for writing" : fat32_reason(settings_kept));
+    term_print(out);
+}
+
+/* Before the first frame: what the last run left. */
+static void load_settings(void)
+{
+    static char text[1024];
+    size_t size = 0;
+    struct saved_settings s = current_settings();
+    const struct fat32_fs *fs = volume_of('D');
+    const int rc = fs ? fat32_read_file(fs, SETTINGS_PATH, (u8 *)text, sizeof text, &size)
+                      : FAT32_ERR_NOT_FOUND;
+    if (rc == FAT32_ERR_NOT_FOUND) return;
+    if (rc != FAT32_OK) {
+        debug_value("DESKTOP_SETTINGS load failed ", (u64)rc);
+        return;
+    }
+    settings_parse(&s, text, size);
+    ui.theme = s.dark ? THEME_DARK : THEME_LIGHT;
+    ui.rtl = s.arabic;
+    zone_minutes = s.zone;
+    audio_dev_set_volume((unsigned)s.volume);
+    audio_dev_set_muted(s.muted != 0);
+    debug_text("DESKTOP_SETTINGS loaded\n");
+}
+
+/* The tray, the icons, the launcher and the terminal all change the theme and
+ * the language through these two functions. */
 static void set_theme(int theme)
 {
     if (ui.theme == theme) return;
     ui.theme = theme;
     debug_text(theme == THEME_DARK ? "DESKTOP_THEME dark\n" : "DESKTOP_THEME light\n");
+    save_settings();
 }
 
 static void set_language(int rtl)
@@ -3008,6 +3079,7 @@ static void set_language(int rtl)
     }
     update_document();
     debug_text(rtl ? "DESKTOP_LANG ar\n" : "DESKTOP_LANG en\n");
+    save_settings();
 }
 
 static void run_action(int action)
@@ -3291,6 +3363,7 @@ static void press_settings(unsigned row)
     else if (row == SET_ROW_SOUND) {
         audio_dev_set_muted(!audio_dev_muted());
         debug_text(audio_dev_muted() ? "DESKTOP_SOUND muted\n" : "DESKTOP_SOUND on\n");
+        save_settings();
     } else if (row == SET_ROW_HEALTH) repair_system();
 }
 
@@ -3770,8 +3843,9 @@ static int settings_row(unsigned row, struct hal_row *out)
     text[0] = '\0';
     switch (row) {
     case SET_ROW_THEME:
-        append(text, 0, size,
-               ui.theme == THEME_DARK ? tr("Dark", "داكن") : tr("Light", "فاتح"));
+        used = append(text, 0, size,
+                      ui.theme == THEME_DARK ? tr("Dark", "داكن") : tr("Light", "فاتح"));
+        if (settings_kept != FAT32_OK) append(text, used, size, tr(" (until restart)", " (حتى إعادة التشغيل)"));
         out->button = tr("Switch", "تبديل");
         break;
     case SET_ROW_LANGUAGE:
@@ -4839,6 +4913,7 @@ void kmain(void)
     else if (self_test) check_storage_fat32();
     mount_volumes();
     if (!disk_ready) debug_text("DISK_D none: no FAT32 volume\n");
+    load_settings();
     scan_wireless();
     boot_stage_mark(14);
     wm_init(&shell_wm, SCREEN_W, SCREEN_H, TASK_Y);
