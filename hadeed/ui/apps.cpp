@@ -417,9 +417,18 @@ private:
             {"Replace", "استبدال"}};
         commit();
         size_t size = 0;
-        const bool other = !same(own_, name_.text()) &&
-                           hal_->read_file(name_.text(), csv, sizeof csv, &size) != HAL_FILE_MISSING;
-        if (other) dialog.ask(q, now_save); else save_now();
+        const hal_file there = same(own_, name_.text()) ? HAL_FILE_MISSING
+                                                        : hal_->read_file(name_.text(), csv, sizeof csv, &size);
+        if (there == HAL_FILE_OK || there == HAL_FILE_TOO_LARGE) dialog.ask(q, now_save);
+        else if (there == HAL_FILE_FAILED) refused(); // it may hold a file: neither replaced nor asked about
+        else save_now();
+    }
+
+    void refused()
+    {
+        say("status", "Not saved: the disk or the name was refused (names are 8.3).",
+            "لم يُحفظ: رفض القرص الكتابة أو الاسم.");
+        hal_->log("SHEET save failed");
     }
 
     void save_now()
@@ -427,9 +436,7 @@ private:
         const int size = model.write_csv(csv, sizeof csv);
         if (size < 0) { say("status", "Not saved: over 64 KiB.", "لم يُحفظ: أكبر من المسموح."); return; }
         if (hal_->write_file(name_.text(), csv, static_cast<size_t>(size)) != HAL_FILE_OK) {
-            say("status", "Not saved: the disk or the name was refused (names are 8.3).",
-                "لم يُحفظ: رفض القرص الكتابة أو الاسم.");
-            hal_->log("SHEET save failed");
+            refused();
             return;
         }
         changed_ = false;

@@ -378,6 +378,17 @@ int main(int argc, char **argv)
     // A new sheet under the name of a file that is there does not replace it unasked.
     ui_command(UI_SHEET, UI_KEY_SAVE); CHECK(ui_asking() && last_log == "ASK Replace the file?");
     ui_question_command(UI_KEY_ESCAPE); CHECK(!ui_asking() && disk["SHEET.CSV"].substr(0, 4) == "Item");
+    // A disk that cannot be read is an error at once, not a question whose
+    // "yes" fails and is asked again.
+    disk_fault = HAL_FILE_FAILED; ui_command(UI_SHEET, UI_KEY_SAVE);
+    CHECK(!ui_asking() && last_log == "SHEET save failed"); disk_fault = HAL_FILE_OK;
+    // "Yes" once: the name is then this sheet's own.
+    ui_command(UI_SHEET, UI_KEY_SAVE); CHECK(ui_asking()); ui_question_command(UI_KEY_ESCAPE);
+    const std::string kept = disk["SHEET.CSV"];
+    ui_command(UI_SHEET, UI_KEY_SAVE); now_ms += 1000; ui_question_command(UI_KEY_TAB); ui_question_char('\n');
+    CHECK(!ui_asking() && last_log == "SHEET saved");
+    keys(UI_SHEET, "3\n"); ui_command(UI_SHEET, UI_KEY_SAVE); CHECK(!ui_asking() && last_log == "SHEET saved");
+    disk["SHEET.CSV"] = kept;
     press(UI_SHEET, 130, 20); CHECK(last_log == "SHEET opened");
     ui_command(UI_SHEET, UI_KEY_DOWN); ui_command(UI_SHEET, UI_KEY_DELETE); CHECK(last_log == "A2 ");
     disk_fault = HAL_FILE_FAILED; ui_command(UI_SHEET, UI_KEY_SAVE); CHECK(last_log == "SHEET save failed"); disk_fault = HAL_FILE_OK;
