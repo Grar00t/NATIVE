@@ -518,6 +518,8 @@ static void set_ui(int id, int value);
 static void set_files(int value);
 static void files_open_drive(char letter);
 static void repair_system(void);
+static const char *fat32_reason(int rc);
+static const char *tr(const char *en, const char *ar);
 static void mount_volumes(void);
 static int window_open(int id);
 static void open_document(void);
@@ -736,7 +738,11 @@ static void native_get_child_item(const char *path)
     );
 
     if (rc != FAT32_OK) {
-        term_print("Get-ChildItem: FAT32 operation failed");
+        char out[TERM_COLS + 16];
+        usize used = append(out, 0, sizeof out, target);
+        used = append(out, used, sizeof out, ": ");
+        append(out, used, sizeof out, fat32_reason(rc));
+        term_print(out);
         return;
     }
 
@@ -786,9 +792,11 @@ static void term_ls(const char *arg)
     struct ls_context ctx = {0};
     const struct fat32_fs *fs = drive_path(arg, path, sizeof path);
     if (!fs) { term_print("ls: that drive has no mounted FAT32 volume"); return; }
-    if (fat32_list_dir(fs, path, ls_entry, &ctx) != FAT32_OK) {
-        usize used = append(out, 0, sizeof out, "ls: cannot list ");
-        append(out, used, sizeof out, path);
+    const int rc = fat32_list_dir(fs, path, ls_entry, &ctx);
+    if (rc != FAT32_OK) {
+        usize used = append(out, 0, sizeof out, path);
+        used = append(out, used, sizeof out, ": ");
+        append(out, used, sizeof out, fat32_reason(rc));
         term_print(out);
         return;
     }
@@ -840,6 +848,25 @@ static void term_zone(const char *arg)
     debug_text("DESKTOP_ZONE "); debug_text(zone); debug_text("\n");
 }
 
+/* Why a FAT32 call failed, for the user. */
+static const char *fat32_reason(int rc)
+{
+    switch (rc) {
+    case FAT32_ERR_IO: return "the disk did not answer";
+    case FAT32_ERR_BAD_FS:
+    case FAT32_ERR_CORRUPT_FAT: return "the volume is damaged";
+    case FAT32_ERR_NOT_FOUND: return "no such file or directory";
+    case FAT32_ERR_NOT_DIR: return "part of the path is not a directory";
+    case FAT32_ERR_IS_DIR: return "that is a directory";
+    case FAT32_ERR_TOO_LARGE: return "too large";
+    case FAT32_ERR_READ_ONLY: return "that drive is not mounted for writing";
+    case FAT32_ERR_EXISTS: return "it is already there";
+    case FAT32_ERR_NO_SPACE: return "the volume is full";
+    case FAT32_ERR_BAD_NAME: return "names are 8.3: up to 8 characters, a dot and 3";
+    default: return "wrong arguments";
+    }
+}
+
 /* The file commands: mkfile (create only), write, append, mkdir and rm. The
  * text commands store the text and a newline. A volume that is not mounted
  * for writing returns READ_ONLY (9). */
@@ -888,6 +915,9 @@ static int run_file_command(enum file_command command, const char *arg,
 static void term_file_command(enum file_command command, const char *arg)
 {
     static const char *const names[] = {"MKFILE", "WRITE", "APPEND", "MKDIR", "RM"};
+    static const char *const usage[] = {"mkfile <path> [text]", "write <path> <text>",
+                                        "append <path> <text>", "mkdir <path>", "rm <file>"};
+    static const char *const done[] = {"created ", "wrote ", "added to ", "created directory ", "deleted "};
     char path[TERM_COLS + 4];
     char out[TERM_COLS + 48];
     usize bytes;
@@ -905,9 +935,23 @@ static void term_file_command(enum file_command command, const char *arg)
         used = append(out, used, sizeof out, "_ERROR ");
         append_number(out, used, sizeof out, (u64)rc);
     }
+    debug_line(out);
+    if (rc == FAT32_OK) {
+        used = append(out, 0, sizeof out, done[command]);
+        used = append(out, used, sizeof out, path);
+        if (command <= FILE_APPEND) {
+            used = append(out, used, sizeof out, ", ");
+            used = append_number(out, used, sizeof out, bytes);
+            append(out, used, sizeof out, " bytes");
+        }
+    } else if (rc == FAT32_ERR_ARG) {
+        append(out, append(out, 0, sizeof out, "usage: "), sizeof out, usage[command]);
+    } else {
+        used = append(out, 0, sizeof out, path[0] ? path : usage[command]);
+        used = append(out, used, sizeof out, ": ");
+        append(out, used, sizeof out, fat32_reason(rc));
+    }
     term_print(out);
-    debug_text(out);
-    debug_text("\n");
 }
 
 /* Flushes the cache of every volume mounted for writing. 1 when all did. */
@@ -968,10 +1012,11 @@ static void term_usb(void)
 /* sync: the terminal command. */
 static void term_sync(void)
 {
-    const char *out = sync_volumes() ? "DESKTOP_SYNC_OK" : "DESKTOP_SYNC_ERROR";
-    term_print(out);
-    debug_text(out);
-    debug_text("\n");
+    const int writable = (disk_ready && disk.write_sector) || (disk_c_ready && disk_c.write_sector);
+    const int good = sync_volumes();
+    term_print(!writable ? "sync: no drive is mounted for writing"
+               : good ? "sync: everything is on the disk" : "sync: a disk did not take the data");
+    debug_line(good ? "DESKTOP_SYNC_OK" : "DESKTOP_SYNC_ERROR");
 }
 
 /* peinfo FILE: the PE32+ headers of a file on disk D. */
@@ -1351,16 +1396,30 @@ static void term_about(void)
 static void term_audio_status(void)
 {
     char out[96];
+    if (audio_dev_backend() == AUDIO_BACKEND_SILENT) {
+        term_print("no audio device found: nothing can play");
+        return;
+    }
     usize used = append(out, 0, sizeof out, "audio ");
     used = append(out, used, sizeof out,
-                  audio_dev_backend() == AUDIO_BACKEND_HDA ? "hda" :
-                  audio_dev_backend() == AUDIO_BACKEND_VIRTIO ? "virtio" : "silent");
+                  audio_dev_backend() == AUDIO_BACKEND_HDA ? "hda" : "virtio");
     used = append(out, used, sizeof out, " volume ");
     used = append_number(out, used, sizeof out, audio_dev_volume());
     if (audio_dev_muted())
         used = append(out, used, sizeof out, " muted");
     term_print(out);
 }
+
+/* The commands Tab completes; the short name where there are several. */
+static const char *const term_commands[] = {
+    "about", "ai", "append", "audio", "calc", "cat", "clear", "cls", "date", "devices", "dhcp", "dir", "echo", "fetch",
+    "files", "free", "Get-ChildItem", "Get-Content", "Get-Date", "Get-Help", "Get-Memory",
+    "Get-Uptime", "Get-Volume", "help", "ifconfig", "ip", "ipconfig", "lang", "ls", "mem", "memwin",
+    "mkdir", "mkfile", "net", "nslookup", "open", "peinfo", "ping", "poweroff", "reboot",
+    "repair", "resolve", "Resolve-DnsName", "Restart-Computer", "ring3", "rm", "settings", "sheet",
+    "shutdown", "Stop-Computer", "sync", "Test-Connection", "theme", "tone", "type", "tz",
+    "uname", "uptime", "usb", "ver", "volume", "win32", "write", "Write-Output",
+};
 
 static void term_run(const char *cmd)
 {
@@ -1389,7 +1448,7 @@ static void term_run(const char *cmd)
                    "mkfile   create file: mkfile <path> [text]\n"
                    "write P T   replace file P with text T; append P T adds\n"
                    "mkdir P  create directory P; rm P deletes a file\n"
-                   "sync     flush the disk caches\n"
+                   "sync     write everything to the disks\n"
                    "peinfo X PE32+ headers of file X\n"
                    "files [C:|D:] open the file browser\n"
                    "calc     calculator\n"
@@ -1398,7 +1457,7 @@ static void term_run(const char *cmd)
                    "settings open settings: theme, language, network, devices\n"
                    "repair   mount missing volumes, renew the network address\n"
                    "ring3    run the ring 3 test programs\n"
-                   "net      network card, address and counters\n"
+                   "net      network card, address and counters (ip, ipconfig)\n"
                    "dhcp     lease an address (dhcp release: give it back)\n"
                    "ping H   ICMP echo to host H (ping H N: N times)\n"
                    "resolve N  IPv4 address of DNS name N\n"
@@ -1479,24 +1538,30 @@ static void term_run(const char *cmd)
                (arg = after_word(cmd, "write-output"))) {
         term_print(arg);
     } else if ((arg = after_word(cmd, "theme"))) {
-        if (!*arg) set_theme(ui.theme == THEME_DARK ? THEME_LIGHT : THEME_DARK);
-        else if (str_eq(arg, "light")) set_theme(THEME_LIGHT);
-        else if (str_eq(arg, "dark")) set_theme(THEME_DARK);
-        else term_print("usage: theme [light|dark]");
+        if (*arg && !str_eq(arg, "light") && !str_eq(arg, "dark")) {
+            term_print("usage: theme [light|dark]");
+            return;
+        }
+        set_theme(!*arg ? (ui.theme == THEME_DARK ? THEME_LIGHT : THEME_DARK)
+                        : str_eq(arg, "dark") ? THEME_DARK : THEME_LIGHT);
     } else if ((arg = after_word(cmd, "lang"))) {
-        if (!*arg) set_language(!ui.rtl);
-        else if (str_eq(arg, "en")) set_language(0);
-        else if (str_eq(arg, "ar")) set_language(1);
-        else term_print("usage: lang [en|ar]");
+        if (*arg && !str_eq(arg, "en") && !str_eq(arg, "ar")) {
+            term_print("usage: lang [en|ar]");
+            return;
+        }
+        set_language(!*arg ? !ui.rtl : str_eq(arg, "ar"));
     } else if (str_eq(cmd, "memwin")) {
         set_window(!window_visible(WIN_MEMORY));
-    } else if ((arg = after_word(cmd, "settings"))) {
+    } else if (str_eq(cmd, "settings")) {
         set_settings(1);
-    } else if ((arg = after_word(cmd, "repair"))) {
+    } else if (str_eq(cmd, "repair")) {
         repair_system();
         term_print("repair: see settings for the result");
     } else if ((arg = after_word(cmd, "files"))) {
-        if (arg[0] && arg[1] == ':') {
+        if (*arg && (arg[1] != ':' || (arg[2] && (arg[2] != '\\' || arg[3])) ||
+                     (arg[0] != 'C' && arg[0] != 'c' && arg[0] != 'D' && arg[0] != 'd'))) {
+            term_print("usage: files [C:|D:]");
+        } else if (*arg) {
             files_open_drive(arg[0] >= 'a' ? (char)(arg[0] - 'a' + 'A') : arg[0]);
             if (!window_open(WIN_FILES)) set_files(1);
         } else set_files(1);
@@ -1518,9 +1583,9 @@ static void term_run(const char *cmd)
         if (*arg) term_print("usage: ring3");
         else if (user_self_test(term_ring3_line) != 0) term_print("ring3: a program did not end as expected");
     } else if ((arg = after_word(cmd, "net")) ||
-               (arg = after_word(cmd, "ipconfig")) ||
+               (arg = after_word(cmd, "ip")) || (arg = after_word(cmd, "ipconfig")) ||
                (arg = after_word(cmd, "ifconfig"))) {
-        if (*arg) term_print("usage: net");
+        if (*arg) term_print("usage: net, ip or ipconfig, with no arguments");
         else term_net();
     } else if ((arg = after_word(cmd, "dhcp"))) {
         term_dhcp(arg);
@@ -1565,13 +1630,10 @@ static void term_run(const char *cmd)
         if (*arg) term_print("usage: audio");
         else term_audio_status();
     } else if ((arg = after_word(cmd, "volume"))) {
-        if (!*arg) {
+        if (!*arg || audio_dev_backend() == AUDIO_BACKEND_SILENT) {
             term_audio_status();
-        } else if (str_eq(arg, "mute")) {
-            audio_dev_set_muted(1);
-            term_audio_status();
-        } else if (str_eq(arg, "unmute")) {
-            audio_dev_set_muted(0);
+        } else if (str_eq(arg, "mute") || str_eq(arg, "unmute")) {
+            audio_dev_set_muted(str_eq(arg, "mute"));
             term_audio_status();
         } else {
             unsigned value = 0;
@@ -1614,6 +1676,14 @@ static void term_run(const char *cmd)
         if (filter && after_word(cmd, filter)) {
             used = append(out, 0, sizeof out, filter);
             append(out, used, sizeof out, " works on the output of a command: cat FILE | ...");
+            term_print(out);
+            return;
+        }
+        for (unsigned i = 0; i < sizeof term_commands / sizeof term_commands[0]; ++i) {
+            if (!(arg = after_word(cmd, term_commands[i])) || !*arg) continue;
+            used = append(out, 0, sizeof out, "usage: ");
+            used = append(out, used, sizeof out, term_commands[i]);
+            append(out, used, sizeof out, " (it takes no arguments)");
             term_print(out);
             return;
         }
@@ -1667,8 +1737,8 @@ static void term_pipeline(const char *line)
             used = append_number(out, used, sizeof out, captured.used);
             append(out, used, sizeof out, " bytes");
         } else {
-            used = append(out, used, sizeof out, ", FAT32 error ");
-            append_number(out, used, sizeof out, (u64)rc);
+            used = append(out, used, sizeof out, ": ");
+            append(out, used, sizeof out, fat32_reason(rc));
         }
         term_print(out);
         debug_line(out);
@@ -1829,17 +1899,6 @@ static void term_key(char c)
         term_submit(term_edit.text);
     } else (void)shell_line_insert(&term_edit, c);
 }
-
-/* The commands Tab completes; the short name where there are several. */
-static const char *const term_commands[] = {
-    "about", "ai", "append", "audio", "calc", "cat", "clear", "cls", "date", "devices", "dhcp", "dir", "echo", "fetch",
-    "files", "free", "Get-ChildItem", "Get-Content", "Get-Date", "Get-Help", "Get-Memory",
-    "Get-Uptime", "Get-Volume", "help", "ifconfig", "ipconfig", "lang", "ls", "mem", "memwin",
-    "mkdir", "mkfile", "net", "nslookup", "open", "peinfo", "ping", "poweroff", "reboot",
-    "repair", "resolve", "Resolve-DnsName", "Restart-Computer", "ring3", "rm", "settings", "sheet",
-    "shutdown", "Stop-Computer", "sync", "Test-Connection", "theme", "tone", "type", "tz",
-    "uname", "uptime", "usb", "ver", "volume", "win32", "write", "Write-Output",
-};
 
 static int match_file(const struct fat32_dirent *entry, void *user)
 {
