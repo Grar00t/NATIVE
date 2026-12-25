@@ -10,6 +10,7 @@ extern "C" {
 #include "text.h"
 #include "atlas.h"
 }
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -271,6 +272,24 @@ int main(int argc, char **argv)
     m.clear();
     for (int r = 0; r < 99; ++r) { char s[16]; std::snprintf(s, sizeof s, "=A%d+1", r + 2); for (int c = 0; c < 1; ++c) m.set(c, r, s); }
     m.set(0, 99, "1"); CHECK(is("A1", "100"));
+    // A cell worked out later is never taken as 0 in the meantime.
+    m.clear();
+    put("A1", "=ROUND(1.26,A2-1)"); put("A2", "=1+1"); CHECK(is("A1", "1.3"));
+    put("A1", "=B1+9000000000000+9000000000000"); put("B1", "=0-9000000000000"); CHECK(is("A1", "9000000000000"));
+    // The most work a sheet can ask for: half a chain, half sums over it all.
+    m.clear();
+    std::string heavy;
+    for (int i = 0; i < 1600; ++i) {
+        const int next = i + 1;
+        heavy += i < 799 ? "=" + std::string(1, static_cast<char>('A' + next % 16)) + std::to_string(next / 16 + 1)
+                 : i == 799 ? "=1" : "\"=SUM(A1:P50,A1:P50,A1:P50,A1:P50,A1:P50,A1:P50,A1:P50)\"";
+        heavy += i % 16 == 15 ? '\n' : ',';
+    }
+    const auto begun = std::chrono::steady_clock::now();
+    CHECK(!m.read_csv(heavy.data(), static_cast<int>(heavy.size())) && is("A1", "1") && is("P100", "5600"));
+    const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - begun).count();
+    std::printf("ui-test: the heaviest sheet took %lld ms\n", static_cast<long long>(took));
+    CHECK(took < 3000);
 
     // CSV: what is written reads back, whatever the cells hold.
     static char bytes[ui::SheetModel::csv_bytes];

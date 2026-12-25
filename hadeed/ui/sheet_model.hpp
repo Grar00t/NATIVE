@@ -14,9 +14,10 @@ public:
     struct Storage {
         char text[rows][columns][cell_bytes];
         Value value[rows][columns];
+        uint16_t stack[rows * columns]; // for recalculate
     };
     // The storage is apart, so that it is not part of the kernel's file.
-    constexpr explicit SheetModel(Storage &s) : text_(s.text), value_(s.value) {}
+    constexpr explicit SheetModel(Storage &s) : text_(s.text), value_(s.value), stack_(s.stack) {}
 
     void clear();
     const char *text(int column, int row) const { return text_[row][column]; }
@@ -34,6 +35,8 @@ public:
 private:
     char (&text_)[rows][columns][cell_bytes];
     Value (&value_)[rows][columns];
+    uint16_t (&stack_)[rows * columns];
+    mutable int asked_ = 0; // the cell at() was last asked for
 };
 
 } // namespace ui

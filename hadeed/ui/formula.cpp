@@ -35,20 +35,21 @@ private:
     struct Tally { Number total = 0, low = 0, high = 0; int64_t count = 0; };
 
     void skip() { while (*at_ == ' ') ++at_; }
-    // The first fault stays, but a real one replaces "not worked out yet".
+    // The first fault stays and ends the work. "Not worked out yet" is one:
+    // going on with 0 in its place could find a fault that is not there.
     Number fail(Fault f)
     {
-        if (fault_ == Fault::none || fault_ == Fault::pending) fault_ = f;
+        if (fault_ == Fault::none) fault_ = f;
         return 0;
     }
-    bool stopped() const { return fault_ != Fault::none && fault_ != Fault::pending; }
+    bool stopped() const { return fault_ != Fault::none; }
     bool take(char c) { skip(); if (*at_ != c) return false; ++at_; return true; }
     Number add(Number a, Number b) { Number r; return __builtin_add_overflow(a, b, &r) ? fail(Fault::range) : r; }
     Number subtract(Number a, Number b) { Number r; return __builtin_sub_overflow(a, b, &r) ? fail(Fault::range) : r; }
     Number scale(Number a, Number b, Number c)
     {
         Number r;
-        if (c == 0) return fail(fault_ == Fault::pending ? Fault::pending : Fault::divide);
+        if (c == 0) return fail(Fault::divide);
         return multiply_divide(a, b, c, r) ? r : fail(Fault::range);
     }
 
