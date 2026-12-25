@@ -103,8 +103,13 @@ static size_t widen_ascii(const char *s, uint16_t *out, size_t cap)
     return i;
 }
 
+static size_t g_console_bytes; /* since the test cleared it */
+static unsigned g_console_bad; /* writes that do not start with a character */
+
 static void test_console_write(void *ctx, int is_stderr, const char *data, size_t len)
 {
+    g_console_bytes += len;
+    g_console_bad += (len > 0U && ((uint8_t)data[0] & 0xC0U) == 0x80U) ? 1U : 0U;
     (void)ctx;
     if (len >= sizeof(g_console_capture)) {
         len = sizeof(g_console_capture) - 1U;
@@ -1111,6 +1116,15 @@ int main(void)
     CHECK(fn_setcm(cm_args) == WIN32_TRUE, 133);
     cm_args[1] = (uint64_t)(uintptr_t)&mode;
     CHECK(fn_getcm(cm_args) == WIN32_TRUE && mode == 0x7U, 134);
+    /* Input is always by the line and echoed: turning that off is refused. */
+    {
+        const uint64_t in[1] = { (uint64_t)WIN32_STD_INPUT_HANDLE };
+        uint64_t set[2] = { find_api(tbl, count, "GetStdHandle")(in), 0x3ULL };
+        CHECK(fn_setcm(set) == WIN32_FALSE && win32_get_last_error(&rt) == WIN32_ERROR_NOT_SUPPORTED, 1341);
+        CHECK(fn_getcm(cm_args) == WIN32_TRUE && mode == 0x7U, 1342);
+        set[1] = 0x7ULL;
+        CHECK(fn_setcm(set) == WIN32_TRUE, 1343);
+    }
     cm_args[0] = 0ULL;
     CHECK(fn_getcm(cm_args) == WIN32_FALSE && win32_get_last_error(&rt) == WIN32_ERROR_INVALID_HANDLE, 135);
     cm_args[0] = h_stdout;
@@ -1165,7 +1179,23 @@ int main(void)
     g_console_capture_len = 0U;
     g_console_capture[0] = '\0';
     CHECK(fn_wcw(wc_args) == WIN32_TRUE, 146);
-    CHECK(written == 3U && g_console_capture_len == 3U && memcmp(g_console_capture, "Hi?", 3U) == 0, 147);
+    CHECK(written == 3U && g_console_capture_len == 5U &&
+          memcmp(g_console_capture, "Hi\xE2\x82\xAC", 5U) == 0, 147);
+    /* A surrogate pair is one character, also across the console's chunks. */
+    static uint16_t wlong[600];
+    for (size_t i = 0U; i < 600U; i += 2U) {
+        wlong[i] = 0xD83DU;
+        wlong[i + 1U] = 0xDE00U;
+    }
+    for (uint32_t odd = 0U; odd < 2U; ++odd) {
+        g_console_bytes = 0U;
+        g_console_bad = 0U;
+        wc_args[1] = (uint64_t)(uintptr_t)(wlong + 0U);
+        wc_args[2] = 600ULL;
+        if (odd != 0U) wlong[0] = wlong[1] = (uint16_t)'a';
+        CHECK(fn_wcw(wc_args) == WIN32_TRUE && written == 600U && g_console_bad == 0U &&
+              g_console_bytes == (odd != 0U ? 299U * 4U + 2U : 1200U), 1471);
+    }
     wc_args[1] = 0ULL;
     wc_args[2] = 1ULL;
     CHECK(fn_wcw(wc_args) == WIN32_FALSE && win32_get_last_error(&rt) == WIN32_ERROR_INVALID_PARAMETER, 148);

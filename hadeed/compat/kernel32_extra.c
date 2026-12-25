@@ -10,6 +10,7 @@
 #define K32X_ENV_BLOCK_CAP 512U
 #define K32X_CONSOLE_SCRATCH 256U
 #define K32X_CONSOLE_MODE_MASK 0x000002FFU
+#define K32X_CONSOLE_LINE_ECHO 0x00000006U /* ENABLE_LINE_INPUT, ENABLE_ECHO_INPUT */
 #define K32X_DEFAULT_CONSOLE_MODE \
     (WIN32_ENABLE_PROCESSED_OUTPUT | WIN32_ENABLE_WRAP_AT_EOL_OUTPUT)
 #define K32X_MODULE_HANDLE_BASE 0x4B3332444C4C0000ULL
@@ -762,6 +763,32 @@ static uint64_t k32x_MultiByteToWideChar(const uint64_t *args)
  * default_char, used_default). UTF-8 is encoded properly (a lone surrogate
  * becomes U+FFFD); other code pages are Latin-1, and a character above U+00FF
  * becomes the default character, '?' unless one is given. */
+/* The code point at src[*pos]; half a surrogate pair is U+FFFD. */
+static uint32_t k32x_next_code_point(const uint16_t *src, size_t units, size_t *pos)
+{
+    const uint32_t cp = src[(*pos)++];
+    if (cp >= 0xD800U && cp <= 0xDBFFU && *pos < units &&
+        src[*pos] >= 0xDC00U && src[*pos] <= 0xDFFFU) {
+        return 0x10000U + ((cp - 0xD800U) << 10) + ((uint32_t)src[(*pos)++] - 0xDC00U);
+    }
+    return (cp >= 0xD800U && cp <= 0xDFFFU) ? 0xFFFDU : cp;
+}
+
+static size_t k32x_utf8(uint32_t cp, uint8_t bytes[4])
+{
+    if (cp < 0x80U) {
+        bytes[0] = (uint8_t)cp;
+        return 1U;
+    }
+    const size_t n = cp < 0x800U ? 2U : cp < 0x10000U ? 3U : 4U;
+    static const uint8_t lead[5] = { 0U, 0U, 0xC0U, 0xE0U, 0xF0U };
+    bytes[0] = (uint8_t)(lead[n] | (cp >> (6U * (n - 1U))));
+    for (size_t i = 1U; i < n; ++i) {
+        bytes[i] = (uint8_t)(0x80U | ((cp >> (6U * (n - 1U - i))) & 0x3FU));
+    }
+    return n;
+}
+
 static uint64_t k32x_WideCharToMultiByte(const uint64_t *args)
 {
     win32_runtime_t *rt = win32_runtime_active();
@@ -791,35 +818,9 @@ static uint64_t k32x_WideCharToMultiByte(const uint64_t *args)
     while (pos < (size_t)src_units) {
         uint8_t bytes[4];
         size_t n;
-        uint32_t cp = src[pos++];
-
-        if (cp >= 0xD800U && cp <= 0xDBFFU && pos < (size_t)src_units &&
-            src[pos] >= 0xDC00U && src[pos] <= 0xDFFFU) {
-            cp = 0x10000U + ((cp - 0xD800U) << 10) + ((uint32_t)src[pos] - 0xDC00U);
-            ++pos;
-        } else if (cp >= 0xD800U && cp <= 0xDFFFU) {
-            cp = 0xFFFDU;
-        }
+        const uint32_t cp = k32x_next_code_point(src, (size_t)src_units, &pos);
         if (k32x_is_utf8(codepage)) {
-            if (cp < 0x80U) {
-                bytes[0] = (uint8_t)cp;
-                n = 1U;
-            } else if (cp < 0x800U) {
-                bytes[0] = (uint8_t)(0xC0U | (cp >> 6));
-                bytes[1] = (uint8_t)(0x80U | (cp & 0x3FU));
-                n = 2U;
-            } else if (cp < 0x10000U) {
-                bytes[0] = (uint8_t)(0xE0U | (cp >> 12));
-                bytes[1] = (uint8_t)(0x80U | ((cp >> 6) & 0x3FU));
-                bytes[2] = (uint8_t)(0x80U | (cp & 0x3FU));
-                n = 3U;
-            } else {
-                bytes[0] = (uint8_t)(0xF0U | (cp >> 18));
-                bytes[1] = (uint8_t)(0x80U | ((cp >> 12) & 0x3FU));
-                bytes[2] = (uint8_t)(0x80U | ((cp >> 6) & 0x3FU));
-                bytes[3] = (uint8_t)(0x80U | (cp & 0x3FU));
-                n = 4U;
-            }
+            n = k32x_utf8(cp, bytes);
         } else if (cp < 0x100U) {
             bytes[0] = (uint8_t)cp;
             n = 1U;
@@ -2349,6 +2350,14 @@ static uint64_t k32x_SetConsoleMode(const uint64_t *args)
         win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
         return WIN32_FALSE;
     }
+    /* Input is always read a line at a time, with what is typed on the screen:
+     * a program that asks for anything else, such as a password prompt, must
+     * hear that it does not get it. */
+    if (k32x_std_handle_equals(handle, WIN32_STD_INPUT_HANDLE) &&
+        (mode & K32X_CONSOLE_LINE_ECHO) != K32X_CONSOLE_LINE_ECHO) {
+        win32_set_last_error(rt, WIN32_ERROR_NOT_SUPPORTED);
+        return WIN32_FALSE;
+    }
     g_console_mode = (uint64_t)mode;
     win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
     return WIN32_TRUE;
@@ -2473,7 +2482,7 @@ static uint64_t k32x_WriteConsoleW(const uint64_t *args)
     const uint32_t chars = (uint32_t)args[2];
     uint32_t *out_written = (uint32_t *)(uintptr_t)args[3];
     char scratch[K32X_CONSOLE_SCRATCH];
-    uint32_t done = 0U;
+    size_t done = 0U;
     int is_stderr = 0;
     (void)args[4];
 
@@ -2492,17 +2501,13 @@ static uint64_t k32x_WriteConsoleW(const uint64_t *args)
         return WIN32_FALSE;
     }
 
+    /* The console takes UTF-8, as GetConsoleOutputCP says. */
     while (done < chars) {
-        size_t chunk = (size_t)(chars - done);
-        if (chunk > sizeof(scratch)) {
-            chunk = sizeof(scratch);
+        size_t used = 0U;
+        while (done < chars && used + 4U <= sizeof(scratch)) {
+            used += k32x_utf8(k32x_next_code_point(buf, chars, &done), (uint8_t *)scratch + used);
         }
-        for (size_t i = 0U; i < chunk; ++i) {
-            const uint16_t wc = buf[done + (uint32_t)i];
-            scratch[i] = (wc <= 0x7FU) ? (char)wc : '?';
-        }
-        k32x_console_emit(rt, is_stderr, scratch, chunk);
-        done += (uint32_t)chunk;
+        k32x_console_emit(rt, is_stderr, scratch, used);
     }
     if (out_written != NULL) {
         *out_written = chars;
