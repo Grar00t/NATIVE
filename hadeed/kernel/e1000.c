@@ -4,8 +4,8 @@
 
 #include "hw_io.h"
 #include "memory.h"
+#include "virtual_map.h"
 
-#define E1000_VA 0xffff800106000000UL
 #define E1000_MMIO_PAGES 32U
 
 #define REG_CTRL 0x0000U

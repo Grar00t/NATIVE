@@ -2,10 +2,10 @@
 #include "pci.h"
 #include "disk.h"
 #include "memory.h"
+#include "virtual_map.h"
 #include <stddef.h>
 #include <stdint.h>
 
-#define NVME_VA 0xffff800104000000UL
 #define QSIZE 64u
 static volatile uint32_t *regs;
 static unsigned stride_bytes;

@@ -6,9 +6,9 @@
 
 #include "hw_io.h"
 #include "memory.h"
+#include "virtual_map.h"
 #include "dma.h"
 
-#define HDA_VA 0xffff800107000000UL
 #define HDA_MMIO_PAGES 4U
 
 #define GCAP 0x00U

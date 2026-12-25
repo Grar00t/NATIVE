@@ -7,8 +7,8 @@
 #include "delay.h"
 #include "hw_io.h"
 #include "memory.h"
+#include "virtual_map.h"
 
-#define RTL_VA 0xffff80010a000000UL
 #define RTL_MMIO_PAGES 1U
 #define RTL_MMIO_BAR 2U
 

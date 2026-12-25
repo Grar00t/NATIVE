@@ -10,10 +10,10 @@
 #include "hw_io.h"
 #include "input_decode.h"
 #include "memory.h"
+#include "virtual_map.h"
 #include "pci.h"
 #include <stddef.h>
 
-#define XHCI_VA 0xffff800105000000UL
 #define XHCI_PAGES 16U
 #define XHCI_BYTES (XHCI_PAGES * 4096U)
 #define PCI_LIST 32

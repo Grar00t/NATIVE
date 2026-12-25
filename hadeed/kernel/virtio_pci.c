@@ -5,9 +5,9 @@
 #include "dma.h"
 #include "hw_io.h"
 #include "memory.h"
+#include "virtual_map.h"
 
-/* Single 512-entry 4 KiB leaf table (2 MiB window), free after HDA_VA (0x07). */
-#define VIRTIO_PCI_VA_BASE   0xffff800108000000UL
+/* Single 512-entry 4 KiB leaf table (2 MiB window). */
 #define VIRTIO_PCI_MAX_PAGES 512UL
 #define VIRTIO_PCI_MAX_MAPS  64U
 

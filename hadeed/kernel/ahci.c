@@ -2,9 +2,9 @@
 #include "pci.h"
 #include "disk.h"
 #include "memory.h"
+#include "virtual_map.h"
 #include <stddef.h>
 
-#define AHCI_VA 0xffff800103000000UL
 static volatile uint32_t *hba;
 static uint64_t cmd_phys, data_phys;
 static int ahci_port = -1;

@@ -51,13 +51,14 @@ static int screen_w = 1024, screen_h = 768;
 #include "net_dev.h"
 #include "audio_dev.h"
 #include "fw_cfg.h"
+#include "virtual_map.h"
 #include "boot_info.h"
 #include "ui.h"
 
 #define BACK_BYTES ((usize)SCREEN_W * SCREEN_H * sizeof(u32))
-#define FB_VIRTUAL 0xffff800100000000UL
-#define BACK_VIRTUAL 0xffff800102000000UL
-#define CODEC_VIRTUAL 0xffff800103000000UL
+_Static_assert(BACK_VIRTUAL + (usize)MAX_SCREEN_W * MAX_SCREEN_H * sizeof(u32) <= AHCI_VA,
+               "back buffer region");
+_Static_assert(CODEC_VIRTUAL + CODEC_ARENA_BYTES <= PAGING_TEST_VA, "codec region");
 #define VIDEO_HANDOFF 0x6600UL
 
 struct video_handoff { u32 physical; u16 pitch, width, height; };
@@ -4721,7 +4722,7 @@ static void check_high_paging(void)
     if (high_phys < 0x00400000UL) fail("high_paging_phys_low");
     *direct = 0xCAFEBABEU;
     for (u64 i = 0UL; i < 20UL; ++i) {
-        va = 0xffff800110000000UL + i * 0x00200000UL;
+        va = PAGING_TEST_VA + i * 0x00200000UL;
         if (map_page_4k(high_phys, va) != 0) fail("high_paging_map");
     }
     volatile u32 *const mapped = (volatile u32 *)(usize)va;
