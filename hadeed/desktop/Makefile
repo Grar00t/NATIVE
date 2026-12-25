@@ -402,15 +402,32 @@ check: $(IMAGE) text-test ui-test codecs-test llm-test rtc-test shell-test rtl81
 	$(MAKE) -C compat test
 	QEMU="$(QEMU)" $(BUILD)/desktop-check $(IMAGE) --slave $(BUILD)/fat32-d.img
 
-run: $(IMAGE)
-	$(QEMU) -machine pc,accel=tcg -m 64M -vga std -nic none -snapshot \
-	    -drive file=$(IMAGE),format=raw,if=ide,index=0,media=disk -boot c \
-	    -display gtk -serial none -monitor none -debugcon stdio \
-	    -global isa-debugcon.iobase=0xe9 -no-reboot
+# The desktop in a window, with a network card on QEMU's user network (the host
+# is 10.0.2.2) and a D: that keeps what is written to it. D: starts as a copy of
+# the test volume, made only when RUN_DISK is not there; delete that file to
+# start afresh. No sound, SATA, NVMe or USB device is attached: name them in
+# RUN_FLAGS, as in RUN_FLAGS="-device qemu-xhci -device usb-kbd".
+RUN_DISK ?= build/run-d.img
+RUN_FLAGS ?=
+RUN_MACHINE := -machine pc,accel=tcg -m 64M -vga std -boot c \
+    -drive file=$(IMAGE),format=raw,if=ide,index=0,media=disk,snapshot=on \
+    -display gtk -serial none -monitor none -debugcon stdio \
+    -global isa-debugcon.iobase=0xe9
+$(RUN_DISK): | $(BUILD)/fat32-d.img
+	cp $(BUILD)/fat32-d.img $@
+
+run: $(IMAGE) $(RUN_DISK)
+	$(QEMU) $(RUN_MACHINE) -nic user,model=e1000 \
+	    -drive file=$(RUN_DISK),format=raw,if=ide,index=1,media=disk \
+	    -fw_cfg name=opt/hadeed/storage-rw,string=1 $(RUN_FLAGS)
+
+# The boot disk alone: no D:, no network, nothing kept.
+run-minimal: $(IMAGE)
+	$(QEMU) $(RUN_MACHINE) -nic none -no-reboot $(RUN_FLAGS)
 
 -include $(OBJECTS:.o=.d)
 
-.PHONY: all check run rtc-test app-test test-probes win32-input-test
+.PHONY: all check run run-minimal rtc-test app-test test-probes win32-input-test
 
 
 $(BUILD)/desktop/third_party_wiring.o: CFLAGS += -Wno-pedantic -Wno-unused-parameter -Wno-unused-variable -Wno-missing-field-initializers -Wno-sign-compare -Wno-unused-function -Wno-implicit-function-declaration -Wno-int-conversion -msse2
