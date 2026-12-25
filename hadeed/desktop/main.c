@@ -4852,7 +4852,9 @@ static int mount_source(struct blkdev *dev, u64 first, u64 sectors, int whole, i
     struct partition_reader *part = slot ? &disk_c_partition : &disk_partition;
     int mounted;
     if (whole) {
-        mounted = mount_whole_disk(fs, dev);
+        /* On a partitioned disk that finds the first partition only: the scan
+         * after this one finds them all. */
+        mounted = mount_whole_disk(fs, dev) && fs->part_lba == 0U;
     } else {
         part->dev = dev;
         part->first = first;

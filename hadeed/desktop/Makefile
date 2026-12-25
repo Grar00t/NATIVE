@@ -396,7 +396,7 @@ fat32-persist-boot: $(IMAGE) $(BUILD)/fat32-d.img $(BUILD)/fat32-persist-host
 	done; echo "fat32-persist-boot: $$dev passed"; done; \
 	test "$$golden" = "$$(sha256sum < $$b/fat32-d.img)"
 
-check: $(IMAGE) text-test ui-test codecs-test llm-test rtc-test shell-test rtl8168-test acpi-power-test power-boot quiet-boot check-storage wm-test win32-input-test app-test net-stack-test ring3-boot fat32-test fat32-write-test $(BUILD)/desktop-check $(BUILD)/generate-tokens
+check: $(IMAGE) text-test ui-test codecs-test llm-test rtc-test shell-test rtl8168-test acpi-power-test power-boot quiet-boot check-storage partition-boot wm-test win32-input-test app-test net-stack-test ring3-boot fat32-test fat32-write-test $(BUILD)/desktop-check $(BUILD)/generate-tokens
 	$(BUILD)/generate-icons --test desktop/icons.txt
 	$(BUILD)/generate-tokens --test desktop/identity/tokens/c11.tokens.json
 	$(MAKE) -C compat test
@@ -456,6 +456,24 @@ check-storage: $(IMAGE) $(BUILD)/fat32-d.img
 	timeout -k 2 12 qemu-system-x86_64 -machine pc,accel=tcg -m 64M -vga std -nic none -snapshot -fw_cfg name=opt/hadeed/self-test,string=1 -drive file=build/desktop/hadeed-desktop.img,format=raw,if=ide,index=0,media=disk -drive file=/tmp/hadeed-ahci-d.img,format=raw,if=none,id=ahcidisk -device ich9-ahci,id=ahci -device ide-hd,drive=ahcidisk,bus=ahci.0 -drive file=/tmp/hadeed-nvme-d.img,format=raw,if=none,id=nvmedisk -device nvme,drive=nvmedisk,serial=nvme0 -boot c -display none -serial none -monitor none -debugcon stdio -global isa-debugcon.iobase=0xe9 -no-reboot </dev/null > /tmp/hadeed-storage.log 2>&1; \
 	grep -E 'AHCI_TEST|NVME_TEST|READY' /tmp/hadeed-storage.log; \
 	grep -q 'AHCI_TEST=PASS' /tmp/hadeed-storage.log && grep -q 'NVME_TEST=PASS' /tmp/hadeed-storage.log && grep -q 'HADEED_DESKTOP_READY' /tmp/hadeed-storage.log && grep -q '^BLKDEV_FAT32 ahci0=PASS' /tmp/hadeed-storage.log && grep -q '^BLKDEV_FAT32 nvme0=PASS' /tmp/hadeed-storage.log && grep -q '^DISK_FALLBACK ahci0$$' /tmp/hadeed-storage.log && echo STORAGE_CHECK=PASS
+
+# A SATA disk with an MBR and two FAT32 partitions: both get a letter.
+.PHONY: partition-boot
+partition-boot: $(IMAGE) $(BUILD)/fat32-d.img
+	python3 tests/two_partitions.py $(BUILD)/fat32-d.img $(BUILD)/partition.img
+	@set -eu; log=$(BUILD)/partition-boot.log; \
+	$(QEMU) -machine pc,accel=tcg -m 64M -vga std -nic none -snapshot \
+	    -drive file=$(IMAGE),format=raw,if=ide,index=0,media=disk \
+	    -drive file=$(BUILD)/partition.img,format=raw,if=none,id=d \
+	    -device ich9-ahci,id=ahci -device ide-hd,drive=d,bus=ahci.0 \
+	    -boot c -display none -serial none -monitor none -debugcon file:$$log \
+	    -global isa-debugcon.iobase=0xe9 -no-reboot & qpid=$$!; \
+	sleep 1; n=0; while [ $$n -lt 60 ] && kill -0 $$qpid 2>/dev/null && ! grep -Eaq 'DESKTOP_READY|DESKTOP_FAIL' $$log; do sleep 1; n=$$((n + 1)); done; \
+	kill $$qpid 2>/dev/null || true; wait $$qpid 2>/dev/null || true; \
+	grep -a '^DISK_' $$log; \
+	grep -aq '^DISK_D ahci0 lba ' $$log && grep -aq '^DISK_C ahci0 lba ' $$log || \
+	    { echo "partition-boot: a partition got no letter; log $$log" >&2; exit 1; }; \
+	echo "partition-boot: passed"
 
 # Runs tests/win32_probes/del.c from a scratch copy of the D: image, so
 # DeleteFileA, FlushFileBuffers and CREATE_NEW reach the real FAT32 volume,
