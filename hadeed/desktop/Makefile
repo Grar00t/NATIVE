@@ -27,7 +27,7 @@ CXXFLAGS := $(filter-out -std=c11 -Wpedantic,$(CFLAGS)) -std=c++20 -fno-exceptio
 
 C_SOURCES := kernel/idt.c kernel/pic.c kernel/pit.c kernel/memory.c \
              kernel/heap.c kernel/ata.c kernel/fat32.c kernel/pci.c kernel/pci_cfg.c kernel/disk.c kernel/ahci.c kernel/nvme.c kernel/delay.c kernel/acpi_power.c kernel/power.c kernel/hid_mouse.c kernel/xhci.c \
-             desktop/document.c desktop/media.c desktop/shell_line.c desktop/shell_text.c desktop/main.c desktop/input.c desktop/input_decode.c desktop/wm.c desktop/window_manager.c desktop/win32_input.c desktop/pe_info.c desktop/codec_arena.c desktop/llm.c desktop/third_party_wiring.c desktop/native_app.c desktop/plutovg_stubs.c \
+             desktop/document.c desktop/media.c desktop/shell_line.c desktop/shell_text.c desktop/main.c desktop/input.c desktop/input_decode.c desktop/wm.c desktop/window_manager.c desktop/win32_input.c desktop/pe_info.c desktop/codec_arena.c desktop/llm.c desktop/third_party_wiring.c desktop/plutovg_stubs.c \
              kernel/native_object.c tests/exclusive_harness.c tests/fat32_persist.c \
              kernel/user_mode.c kernel/net_stack.c kernel/dhcp.c kernel/tcp.c kernel/dns.c kernel/http.c kernel/net_dev.c kernel/e1000.c kernel/rtl8168.c kernel/virtio_net.c kernel/virtio_pci.c kernel/virtio_snd.c kernel/dma.c kernel/fw_cfg.c \
              kernel/audio_ring.c kernel/audio_dev.c kernel/hda.c
@@ -59,13 +59,9 @@ $(BUILD)/%.o: %.asm
 
 include desktop/text/text.mk
 
-PLUTOVG_SRCS := $(wildcard desktop/third_party/plutovg/source/*.c)
-PLUTOVG_OBJS := $(patsubst desktop/%.c,$(BUILD)/desktop/%.o,$(PLUTOVG_SRCS))
 MINIZ_SRCS := vendor/miniz/miniz.c vendor/miniz/miniz_tdef.c vendor/miniz/miniz_tinfl.c vendor/miniz/miniz_zip.c
 MINIZ_OBJS := $(patsubst %.c,$(BUILD)/%.o,$(MINIZ_SRCS))
 $(MINIZ_OBJS): CFLAGS += -Ivendor/miniz -DMINIZ_NO_STDIO -DMINIZ_NO_TIME -DNDEBUG -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -Wno-pedantic -Wno-unused-parameter -Wno-sign-compare -Wno-unused-function
-NUKLEAR_OBJS := $(BUILD)/desktop/nuklear_wiring.o
-$(NUKLEAR_OBJS): CFLAGS := $(filter-out -mgeneral-regs-only -Wpedantic -Werror,$(CFLAGS)) -msse -msse2 -Ivendor/nuklear -Wno-unused-parameter -Wno-sign-compare -Wno-unused-function -Wno-missing-field-initializers
 STB_OBJS := $(BUILD)/desktop/stb_wiring.o
 # The language model is arithmetic: optimise it for speed and let it use SSE.
 $(BUILD)/desktop/llm.o: CFLAGS := $(filter-out -Oz -mgeneral-regs-only,$(CFLAGS)) -O3 -msse -msse2 -fno-math-errno -fno-trapping-math
@@ -111,9 +107,9 @@ $(BUILD)/compat/win32_trampoline.o: compat/win32_trampoline.asm
 
 $(BUILD)/desktop/input.o: desktop/input.h
 
-$(BUILD)/kernel.elf: $(OBJECTS) $(TEXT_OBJS) $(PLUTOVG_OBJS) $(MINIZ_OBJS) $(NUKLEAR_OBJS) $(STB_OBJS) $(LEXBOR_OBJS) $(CODEC_OBJS) desktop/linker.ld
+$(BUILD)/kernel.elf: $(OBJECTS) $(TEXT_OBJS) $(MINIZ_OBJS) $(STB_OBJS) $(LEXBOR_OBJS) $(CODEC_OBJS) desktop/linker.ld
 	$(LD) -m elf_x86_64 -nostdlib --build-id=none -z noexecstack --gc-sections \
-	    -T desktop/linker.ld -o $@ $(OBJECTS) $(TEXT_OBJS) $(PLUTOVG_OBJS) $(MINIZ_OBJS) $(NUKLEAR_OBJS) $(STB_OBJS) $(LEXBOR_OBJS) $(CODEC_OBJS)
+	    -T desktop/linker.ld -o $@ $(OBJECTS) $(TEXT_OBJS) $(MINIZ_OBJS) $(STB_OBJS) $(LEXBOR_OBJS) $(CODEC_OBJS)
 	@undefined=$$(nm -u $@); test -z "$$undefined" || \
 	    { echo "undefined kernel symbols: $$undefined" >&2; exit 1; }
 
@@ -432,16 +428,7 @@ run-minimal: $(IMAGE)
 
 $(BUILD)/desktop/third_party_wiring.o: CFLAGS += -Wno-pedantic -Wno-unused-parameter -Wno-unused-variable -Wno-missing-field-initializers -Wno-sign-compare -Wno-unused-function -Wno-implicit-function-declaration -Wno-int-conversion -msse2
 
-$(BUILD)/desktop/third_party/plutovg/source/%.o: desktop/third_party/plutovg/source/%.c
-	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -DNDEBUG -DPLUTOVG_DISABLE_FONT_FACE_CACHE_LOAD -DPLUTOVG_DISABLE_IMAGE_WRITE -Wno-pedantic -Wno-unused-parameter -Wno-unused-variable -Wno-missing-field-initializers -Wno-sign-compare -Wno-unused-function -Wno-unused-but-set-variable -msse2 -Idesktop/third_party/plutovg/include -Idesktop/third_party/plutovg/source -c $< -o $@
-
 $(BUILD)/desktop/plutovg_stubs.o: CFLAGS += -msse2 -Wno-unused-parameter
-
-# HADEED_PLUTOVG_FLAGS
-$(BUILD)/desktop/third_party/plutovg/source/plutovg-font.o: CFLAGS += -Wno-unused-function
-
-$(BUILD)/desktop/native_app.o: CFLAGS += -msse2 -Idesktop/third_party/plutovg/include -Idesktop/third_party/sheenbidi/Headers
 
 # Remove only generated desktop build artifacts.
 clean:

@@ -30,8 +30,6 @@ KERNEL_OBJS := \
 	$(BUILD)/kernel_memory.o \
 	$(BUILD)/kernel_heap.o \
 	$(BUILD)/kernel_apic.o \
-	$(BUILD)/kernel_xhci_hid.o \
-	$(BUILD)/kernel_nvme_ahci.o \
 	$(BUILD)/gemm_i8.o $(BUILD)/tensor_check.o
 
 ifeq ($(BUILD),build/framebuffer)
@@ -72,12 +70,6 @@ $(BUILD)/kernel_heap.o: kernel/heap.c kernel/heap.h kernel/memory.h | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/kernel_apic.o: kernel/apic.c kernel/apic.h | $(BUILD)
-	$(CC) $(CFLAGS) -c $< -o $@
-
-$(BUILD)/kernel_xhci_hid.o: kernel/xhci_hid.c kernel/xhci_hid.h | $(BUILD)
-	$(CC) $(CFLAGS) -c $< -o $@
-
-$(BUILD)/kernel_nvme_ahci.o: kernel/nvme_ahci.c kernel/nvme_ahci.h | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/kernel.elf: $(KERNEL_OBJS) kernel/linker.ld
