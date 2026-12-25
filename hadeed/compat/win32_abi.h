@@ -126,6 +126,7 @@ typedef win32_lresult_t (*win32_wndproc_addr_t)(void);
 #define WIN32_ERROR_NOT_SUPPORTED     50U
 #define WIN32_ERROR_FILE_EXISTS       80U
 #define WIN32_ERROR_INVALID_PARAMETER 87U
+#define WIN32_ERROR_DISK_FULL         112U
 #define WIN32_ERROR_INVALID_NAME      123U
 #define WIN32_ERROR_MOD_NOT_FOUND     126U
 #define WIN32_ERROR_PROC_NOT_FOUND    127U

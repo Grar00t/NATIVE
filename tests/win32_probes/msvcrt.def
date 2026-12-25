@@ -4,7 +4,9 @@ EXPORTS
     __iob_func
     atoi
     exit
+    fclose
     fgets
+    fopen
     fprintf
     fputc
     fputs
@@ -13,6 +15,7 @@ EXPORTS
     malloc
     printf
     puts
+    remove
     scanf
     snprintf
     sscanf

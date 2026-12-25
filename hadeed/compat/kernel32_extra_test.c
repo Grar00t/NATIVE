@@ -380,6 +380,146 @@ static int __attribute__((ms_abi)) test_cmp_int(const void *a, const void *b)
     return (x > y) - (x < y);
 }
 
+#define PTR(x) ((uint64_t)(uintptr_t)(x))
+#define CRT(name, ...) crt_call(name, (const uint64_t[12]){ __VA_ARGS__ })
+
+static uint64_t crt_call(const char *name, const uint64_t *args)
+{
+    return win32_call_export("msvcrt.dll", name, args);
+}
+
+static int crt_errno(void)
+{
+    return *(const int *)(uintptr_t)CRT("_errno", 0);
+}
+
+/* C streams over a disk: what a program writes is on the disk, and what could
+ * not be written is reported. */
+static int crt_files_test(win32_runtime_t *rt)
+{
+    const char *const f = "D:\\C.TXT";
+    for (int i = 0; i < MEM_FILES; ++i) g_mem_files[i].exists = 0;
+    g_mem_write_max = SIZE_MAX;
+    g_mem_write_error = WIN32_ERROR_SUCCESS;
+    win32_msvcrt_reset(rt);
+
+    /* fopen("w") makes the file, fflush and fclose write it. */
+    uint64_t fp = CRT("fopen", PTR(f), PTR("w"));
+    CHECK(fp != 0ULL && mem_holds(f, "", 0U), 3001);
+    CHECK((int64_t)CRT("fputs", PTR("one\n"), fp) >= 0 && CRT("fflush", fp) == 0ULL && mem_holds(f, "one\n", 4U), 3002);
+    CHECK((int32_t)CRT("fprintf", fp, PTR("%d-%s\n"), 42ULL, PTR("two")) == 7, 3003);
+    CHECK(CRT("fclose", fp) == 0ULL && mem_holds(f, "one\n42-two\n", 11U), 3004);
+
+    /* fopen("a") keeps what is there, and the disk's later text is read. */
+    fp = CRT("fopen", PTR(f), PTR("a"));
+    CHECK(fp != 0ULL && CRT("fwrite", PTR("end"), 1ULL, 3ULL, fp) == 3ULL && CRT("fclose", fp) == 0ULL &&
+          mem_holds(f, "one\n42-two\nend", 14U), 3005);
+    memcpy(g_mem_files[mem_find(f)].data, "ONE", 3U);
+    char got[16] = { 0 };
+    fp = CRT("fopen", PTR(f), PTR("r"));
+    CHECK(fp != 0ULL && CRT("fread", PTR(got), 1ULL, 3ULL, fp) == 3ULL && memcmp(got, "ONE", 3U) == 0 &&
+          CRT("fclose", fp) == 0ULL, 3006);
+
+    /* Longer than the formatter's buffer: all of it, and the true length. */
+    static char big[5000];
+    memset(big, 'x', sizeof(big) - 1U);
+    fp = CRT("fopen", PTR(f), PTR("w"));
+    CHECK((int32_t)CRT("fprintf", fp, PTR("<%s>"), PTR(big)) == 5001 && CRT("fclose", fp) == 0ULL &&
+          g_mem_files[mem_find(f)].size == 5001U && g_mem_files[mem_find(f)].data[0] == '<' &&
+          g_mem_files[mem_find(f)].data[2500] == 'x' && g_mem_files[mem_find(f)].data[5000] == '>', 3007);
+    g_console_bytes = 0U;
+    CHECK((int32_t)CRT("printf", PTR("<%s>"), PTR(big)) == 5001 && g_console_bytes == 5001U, 3008);
+    static char out[6000];
+    CHECK((int32_t)CRT("sprintf", PTR(out), PTR("<%s>"), PTR(big)) == 5001 && strlen(out) == 5001U && out[5000] == '>', 3009);
+
+    /* A seek past the end leaves zeros. */
+    fp = CRT("fopen", PTR(f), PTR("w"));
+    CHECK(CRT("fseek", fp, 3ULL, 0ULL) == 0ULL && CRT("fwrite", PTR("z"), 1ULL, 1ULL, fp) == 1ULL &&
+          CRT("fclose", fp) == 0ULL && mem_holds(f, "\0\0\0z", 4U), 3010);
+
+    /* A disk that takes less, or nothing: fflush and fclose say so. */
+    fp = CRT("fopen", PTR(f), PTR("w"));
+    g_mem_write_max = 2U;
+    CHECK(CRT("fwrite", PTR("12345"), 1ULL, 5ULL, fp) == 5ULL && (int32_t)CRT("fflush", fp) == -1 &&
+          crt_errno() == 28 && CRT("ferror", fp) != 0ULL, 3011);
+    CHECK((int32_t)CRT("fclose", fp) == -1, 3012);
+    g_mem_write_max = SIZE_MAX;
+    g_mem_write_error = WIN32_ERROR_ACCESS_DENIED;
+    CHECK(CRT("fopen", PTR(f), PTR("w")) != 0ULL || crt_errno() == 13, 3013);
+    g_mem_write_error = WIN32_ERROR_SUCCESS;
+    win32_msvcrt_reset(rt);
+
+    /* remove() acts on the disk. */
+    CHECK(CRT("remove", PTR(f)) == 0ULL && mem_find(f) < 0, 3014);
+    CHECK((int32_t)CRT("remove", PTR(f)) == -1 && crt_errno() == 2, 3015);
+    CHECK(CRT("fopen", PTR(f), PTR("r")) == 0ULL && crt_errno() == 2, 3016);
+
+    /* What is still open at exit is written: _cexit runs the same flush. */
+    fp = CRT("fopen", PTR(f), PTR("w"));
+    CHECK(CRT("fwrite", PTR("left"), 1ULL, 4ULL, fp) == 4ULL && mem_holds(f, "", 0U), 3017);
+    (void)CRT("_cexit", 0);
+    CHECK(mem_holds(f, "left", 4U), 3018);
+    win32_msvcrt_reset(rt);
+    return 0;
+}
+
+/* Memory that is given back can be had again, and page records follow the
+ * newest change. */
+static int memory_test(win32_runtime_t *rt)
+{
+    const uint64_t heap = win32_call_export("kernel32.dll", "GetProcessHeap", (const uint64_t[12]){ 0 });
+    const size_t rounds = 4U * rt->pool->capacity / 65536U;
+    CHECK(rounds > 4U, 3100);
+    for (size_t i = 0U; i < rounds; ++i) {
+        uint64_t a[12] = { heap, 8ULL, 65536ULL };
+        a[2] = win32_call_export("kernel32.dll", "HeapAlloc", a);
+        CHECK(a[2] != 0ULL && *(const uint64_t *)(uintptr_t)a[2] == 0ULL, 3101);
+        memset((void *)(uintptr_t)a[2], 0xAA, 65536U);
+        a[1] = 0ULL;
+        CHECK(win32_call_export("kernel32.dll", "HeapFree", a) == WIN32_TRUE, 3102);
+        const uint64_t p = CRT("malloc", 65536ULL);
+        CHECK(p != 0ULL && (p & 15ULL) == 0ULL, 3103);
+        memset((void *)(uintptr_t)p, 0xBB, 65536U);
+        const uint64_t q = CRT("realloc", p, 65000ULL);
+        CHECK(q == p, 3104);
+        (void)CRT("free", q);
+    }
+    /* Two blocks in use are two blocks, and a block freed twice is one. */
+    const uint64_t x = CRT("malloc", 100ULL);
+    (void)CRT("free", x);
+    (void)CRT("free", x);
+    const uint64_t y = CRT("malloc", 100ULL), z = CRT("malloc", 100ULL);
+    CHECK(y != 0ULL && z != 0ULL && y != z, 3105);
+
+    win32_protect_range_t r = { 0x10000ULL, 0x1000ULL, 0x10000ULL, 2U, 4U, 0x1000U, 0x20000U }, hit;
+    win32_protect_track_reset();
+    r.base = 0x11000ULL;
+    win32_protect_track_record(&r);          /* one page read-only */
+    r.base = 0x10000ULL;
+    r.size = 0x4000ULL;
+    r.protect = 4U;
+    win32_protect_track_record(&r);          /* then the whole region writable */
+    CHECK(win32_protect_track_find(0x11800ULL, &hit) != 0 && hit.protect == 4U && hit.size == 0x4000ULL, 3106);
+    r.base = 0x12000ULL;
+    r.size = 0x1000ULL;
+    r.protect = 1U;
+    win32_protect_track_record(&r);          /* and a page out of its middle */
+    CHECK(win32_protect_track_find(0x12000ULL, &hit) != 0 && hit.protect == 1U && hit.size == 0x1000ULL, 3107);
+    CHECK(win32_protect_track_find(0x11FFFULL, &hit) != 0 && hit.protect == 4U && hit.base == 0x10000ULL &&
+          hit.size == 0x2000ULL, 3108);
+    CHECK(win32_protect_track_find(0x13000ULL, &hit) != 0 && hit.protect == 4U && hit.base == 0x13000ULL &&
+          hit.size == 0x1000ULL, 3109);
+    win32_protect_track_reset();
+
+    /* clock() is the time that passed, not the number of calls. */
+    win32_msvcrt_reset(rt);
+    const uint64_t c = CRT("clock", 0);
+    (void)win32_call_export("kernel32.dll", "Sleep", (const uint64_t[12]){ 500ULL });
+    const uint64_t passed = CRT("clock", 0) - c;
+    CHECK(passed >= 500ULL && passed < 520ULL, 3110);
+    return 0;
+}
+
 int main(void)
 {
     static const char *const required[] = {
@@ -3344,14 +3484,14 @@ int main(void)
         CHECK(T_READ(c) == WIN32_TRUE && n == 8U && memcmp(got, "abcWXQR!", 8U) == 0, 2319);
         CHECK(T_CLOSE(b) == WIN32_TRUE && T_CLOSE(c) == WIN32_TRUE, 2320);
 
-        /* The 64 KiB cap: clamped, then refused; zero bytes always succeed. */
+        /* The 64 KiB cap: what fits is written and the call fails; zero bytes always succeed. */
         CHECK(T_WRITE(a, big, MEM_FILE_BYTES - 2U) == WIN32_TRUE && n == MEM_FILE_BYTES - 2U, 2311);
-        CHECK(T_WRITE(a, "1234", 4U) == WIN32_TRUE && n == 2U && g_mem_write_size == 2U &&
+        CHECK(T_WRITE(a, "1234", 4U) == WIN32_FALSE && n == 2U && g_mem_write_size == 2U &&
               g_mem_files[mem_find(nf)].size == MEM_FILE_BYTES &&
-              win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 2312);
+              win32_get_last_error(&rt) == WIN32_ERROR_DISK_FULL, 2312);
         g_mem_writes = 0U;
         CHECK(T_WRITE(a, "5", 1U) == WIN32_FALSE && n == 0U &&
-              win32_get_last_error(&rt) == WIN32_ERROR_NOT_ENOUGH_MEMORY, 2313);
+              win32_get_last_error(&rt) == WIN32_ERROR_DISK_FULL, 2313);
         CHECK(T_WRITE(a, "", 0U) == WIN32_TRUE && n == 0U && g_mem_writes == 0U, 2314);
         CHECK(memcmp(g_mem_files[mem_find(nf)].data, big, MEM_FILE_BYTES - 2U) == 0 &&
               memcmp(g_mem_files[mem_find(nf)].data + MEM_FILE_BYTES - 2U, "12", 2U) == 0, 2315);
@@ -3367,7 +3507,12 @@ int main(void)
         g_test_hooks.file_delete = NULL;
         CHECK(fn_delete(del) == WIN32_FALSE && mem_find(path) >= 0 &&
               win32_get_last_error(&rt) == WIN32_ERROR_NOT_SUPPORTED, 2221);
+        g_test_hooks.file_delete = mem_file_delete;
+        const int crt = crt_files_test(&rt);
+        CHECK(crt == 0, crt);
         g_test_hooks = saved;
+        const int memory = memory_test(&rt);
+        CHECK(memory == 0, memory);
     }
 
     /* Export table sizes: kernel32, then with user32, gdi32 and msvcrt. */

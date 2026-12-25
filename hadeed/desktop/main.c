@@ -2196,6 +2196,7 @@ static uint32_t win32_fat32_error(int rc)
     if (rc == FAT32_ERR_NOT_DIR) return WIN32_ERROR_PATH_NOT_FOUND;
     if (rc == FAT32_ERR_TOO_LARGE) return WIN32_ERROR_NOT_ENOUGH_MEMORY;
     if (rc == FAT32_ERR_EXISTS) return WIN32_ERROR_FILE_EXISTS;
+    if (rc == FAT32_ERR_NO_SPACE) return WIN32_ERROR_DISK_FULL;
     /* IS_DIR, READ_ONLY, and IO/BAD_FS/CORRUPT_FAT with no closer Win32 code wired. */
     return WIN32_ERROR_ACCESS_DENIED;
 }

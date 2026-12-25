@@ -2,7 +2,8 @@
  * File probe: DeleteFileA, FlushFileBuffers and CREATE_NEW on VICTIM.TXT and
  * GONE.BIN of a FAT32 D:, and writes. Leaves VICTIM.TXT new and empty,
  * GONE.BIN deleted, "one two" and a newline in WROTE.TXT, and 5000 bytes of
- * 'w' in SUB/DEEP.TXT. */
+ * 'w' in SUB/DEEP.TXT. C streams leave 3000 of 'c' and a newline in CRT.TXT, and
+ * "at exit" in LEFT.TXT, which is never closed. */
 #include "probe_win32.h"
 
 static int failures;
@@ -64,6 +65,28 @@ static void check_writes(void)
           INVALID_HANDLE_VALUE && GetLastError() == 3);
 }
 
+static void check_streams(void)
+{
+    static char text[3001];
+    char got[8] = { 0 };
+    for (int i = 0; i < 3000; ++i) text[i] = 'c';
+    FILE *f = fopen("D:\\CRT.TXT", "w");
+    check("fopen for writing", f != NULL);
+    if (f == NULL) return;
+    check("fprintf past 1 KiB", fprintf(f, "%s\n", text) == 3001);
+    check("fclose", fclose(f) == 0);
+    HANDLE h = open_file("D:\\CRT.TXT", OPEN_EXISTING);
+    DWORD n = 0;
+    check("CreateFileA sees the stream's file", ReadFile(h, got, 4, &n, NULL) && n == 4 && got[3] == 'c' &&
+          GetFileSize(h, NULL) == 3001 && CloseHandle(h));
+    f = fopen("D:\\TEMP.TXT", "w");
+    check("remove", f != NULL && fclose(f) == 0 && remove("D:\\TEMP.TXT") == 0 &&
+          open_file("D:\\TEMP.TXT", OPEN_EXISTING) == INVALID_HANDLE_VALUE);
+    check("fopen in missing directory", fopen("D:\\NODIR\\A.TXT", "w") == NULL);
+    f = fopen("LEFT.TXT", "w");
+    check("a file left open", f != NULL && fputs("at exit\n", f) >= 0);
+}
+
 int main(void)
 {
     HANDLE h = open_file("D:\\VICTIM.TXT", OPEN_EXISTING);
@@ -88,6 +111,7 @@ int main(void)
     check("delete on unmounted drive", !DeleteFileA("C:\\VICTIM.TXT") && GetLastError() == 21);
     check("delete by bare name is on D:", DeleteFileA("GONE.BIN"));
     check_writes();
+    check_streams();
     if (failures == 0) puts("DEL_PROBE=PASS");
     return failures;
 }

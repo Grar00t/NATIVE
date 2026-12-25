@@ -98,13 +98,14 @@ static char g_strerror_buf[64];
 #define MSV_VFS_NAME_CAP 128U
 #define MSV_VFS_DATA_CAP 65536U
 #define MSV_MAX_OPEN    8U
-#define MSV_ALLOC_MAGIC 0x4E495941485F4D41ULL
+#define MSV_ALLOC_MAGIC 0x4E49594100000000ULL
 
 typedef struct {
     char     name[MSV_VFS_NAME_CAP];
     uint8_t  data[MSV_VFS_DATA_CAP];
     size_t   size;
     int      used;
+    int      dirty;   /* changed since it was last on the disk */
 } msv_vfile_t;
 
 typedef struct {
@@ -120,23 +121,31 @@ typedef struct {
     int        open;
 } msv_open_t;
 
-/* In-memory VFS: guest writes never touch the host filesystem. Reads fall
- * through to the platform file_read hook on a VFS miss. Cleared on reset. */
+/* The files that streams have open, whole, in memory. On a platform with a
+ * file_write hook a file is read from the disk when it is opened, written back
+ * by fflush, fclose and exit, and dropped with its last stream. Without the
+ * hook (the host tests) files live here only, until the reset. */
 static msv_vfile_t g_vfiles[MSV_VFS_FILES];
 static msv_open_t  g_open_files[MSV_MAX_OPEN];
 static uint64_t    g_clock_ms;
+static uint64_t    g_clock_start;
+static uint8_t    *g_free_blocks; /* malloc's freed blocks, linked through their first bytes */
 static char       *g_strtok_next;
 static uint32_t    g_rand_seed = 1U;
 static char        g_env_path_value[64];
 static char        g_env_root_value[64];
 
 static int msv_file_write_byte(uint64_t stream, unsigned char ch);
+static msv_open_t *msv_open_from_ptr(uint64_t stream);
+static int msv_flush_files(void);
 
 static void msv_reset_files_env(void)
 {
     memset(g_vfiles, 0, sizeof(g_vfiles));
     memset(g_open_files, 0, sizeof(g_open_files));
     g_clock_ms = 0ULL;
+    g_clock_start = win32_guest_now_ms();
+    g_free_blocks = NULL;
     g_strtok_next = NULL;
     g_rand_seed = 1U;
     w32_strlcpy(g_env_path_value, "C:\\Windows\\System32", sizeof(g_env_path_value));
@@ -403,8 +412,13 @@ static size_t msv_round_digits(char *d, size_t n, int keep, int *point)
     return (size_t)keep + 1U;
 }
 
-typedef struct { char *buf; size_t pos, cap; } msv_out_t;
-static void msv_put(msv_out_t *o, char c) { o->pos = msv_emit_char(o->buf, o->pos, o->cap, c); }
+/* pos counts everything; buf gets the cap - 1 characters that start at from. */
+typedef struct { char *buf; size_t pos, cap, from; } msv_out_t;
+static void msv_put(msv_out_t *o, char c)
+{
+    if (o->pos >= o->from) (void)msv_emit_char(o->buf, o->pos - o->from, o->cap, c);
+    ++o->pos;
+}
 
 typedef struct { int left, plus, space, alt, zero, width, prec; } msv_spec_t;
 
@@ -534,10 +548,10 @@ static void msv_string(msv_out_t *o, uint64_t s, int wide, msv_spec_t f)
 /* Formats into buf (cap bytes, always terminated when cap > 0) and returns
  * the full length the output needs, as C99 snprintf does. %n is not carried
  * out, as in msvcrt; its argument is passed over. */
-static size_t msv_format_core(char *buf, size_t cap, const char *fmt, const uint8_t *ap,
+static size_t msv_format_core(char *buf, size_t cap, size_t from, const char *fmt, const uint8_t *ap,
                               const uint64_t *arr, size_t arr_count)
 {
-    msv_out_t o = { buf, 0U, cap };
+    msv_out_t o = { buf, 0U, cap, from };
     size_t idx = 0U;
 #define MSV_NEXT_ARG() (ap != NULL ? (ap += 8U, msv_rd_u64(ap - 8U)) : arr != NULL && idx < arr_count ? arr[idx++] : 0ULL)
     for (const char *p = fmt; *p != '\0'; ++p) {
@@ -625,7 +639,8 @@ static size_t msv_format_core(char *buf, size_t cap, const char *fmt, const uint
     }
 #undef MSV_NEXT_ARG
     if (cap > 0U) {
-        buf[(o.pos < cap) ? o.pos : (cap - 1U)] = '\0';
+        const size_t end = o.pos > from ? o.pos - from : 0U;
+        buf[(end < cap) ? end : (cap - 1U)] = '\0';
     }
     return o.pos;
 }
@@ -634,15 +649,30 @@ static int32_t msv_format_win64(win32_runtime_t *rt, uint64_t stream,
                                 const char *fmt, const uint8_t *ap,
                                 const uint64_t *arr, size_t arr_count)
 {
-    const int32_t fd = msv_stream_fd(stream);
-    if (fmt == NULL || (fd != 1 && fd != 2)) {
+    const int is_file = msv_open_from_ptr(stream) != NULL;
+    const int32_t fd = is_file ? -1 : msv_stream_fd(stream);
+    if (fmt == NULL || (!is_file && fd != 1 && fd != 2)) {
+        g_errno_value = (fmt == NULL) ? 22 : 9;
         return -1;
     }
+    /* Text longer than buf is formatted again for each part of it. */
     char buf[MSV_FMT_BUF_CAP];
-    const size_t pos = msv_format_core(buf, sizeof(buf), fmt, ap, arr, arr_count);
-    const size_t nterm = (pos < sizeof(buf)) ? pos : (sizeof(buf) - 1U);
-    msv_console_write(rt, fd == 2, buf, nterm);
-    return (int32_t)pos;
+    size_t from = 0U, total;
+    do {
+        total = msv_format_core(buf, sizeof(buf), from, fmt, ap, arr, arr_count);
+        const size_t n = (total - from < sizeof(buf)) ? total - from : sizeof(buf) - 1U;
+        if (is_file) {
+            for (size_t i = 0U; i < n; ++i) {
+                if (msv_file_write_byte(stream, (unsigned char)buf[i]) <= 0) {
+                    return -1;
+                }
+            }
+        } else {
+            msv_console_write(rt, fd == 2, buf, n);
+        }
+        from += n;
+    } while (from < total);
+    return (total > 0x7FFFFFFFU) ? -1 : (int32_t)total;
 }
 
 /* Into a caller's buffer. msvcrt's own _snprintf returns -1 on truncation;
@@ -654,7 +684,7 @@ static int32_t msv_format_to_buffer(char *dst, size_t cap, const char *fmt,
         g_errno_value = 22;
         return -1;
     }
-    const size_t n = msv_format_core(dst, cap, fmt, ap, arr, arr_count);
+    const size_t n = msv_format_core(dst, cap, 0U, fmt, ap, arr, arr_count);
     return (n > 0x7FFFFFFFU) ? -1 : (int32_t)n;
 }
 
@@ -759,6 +789,7 @@ static uint64_t msv_cexit(const uint64_t *args)
 {
     (void)args;
     msv_run_atexit();
+    (void)msv_flush_files();
     return 0ULL;
 }
 
@@ -806,6 +837,20 @@ static void msv_wr_u64(uint8_t *p, uint64_t v)
 
 /* 16-byte header (magic, requested size) before every malloc block so
  * realloc knows the old size. Bump pool: free only invalidates the magic. */
+/* Before each block: 8 bytes of tag, the magic with the block's room in units
+ * of 16 bytes, and 8 bytes with the size asked for. */
+#define MSV_ALLOC_UNITS 0xFFFFFFFFULL
+
+static int msv_is_block(const uint8_t *p)
+{
+    return p != NULL && (msv_rd_u64(p - 16) & ~MSV_ALLOC_UNITS) == MSV_ALLOC_MAGIC;
+}
+
+static size_t msv_block_room(const uint8_t *p)
+{
+    return (size_t)(msv_rd_u64(p - 16) & MSV_ALLOC_UNITS) * 16U;
+}
+
 static uint64_t msv_malloc(const uint64_t *args)
 {
     win32_runtime_t *rt = win32_runtime_active();
@@ -814,12 +859,34 @@ static uint64_t msv_malloc(const uint64_t *args)
         return 0ULL;
     }
     const size_t sz = (args[0] != 0ULL) ? (size_t)args[0] : 16U;
-    if (sz > ((size_t)-1) - 16U ||
-        mem_pool_alloc_zero(rt->pool, sz + 16U, 16U, &ptr) != ERR_OK) {
+    if (sz > MSV_ALLOC_UNITS) {
         g_errno_value = 12;
         return 0ULL;
     }
-    msv_wr_u64((uint8_t *)ptr, MSV_ALLOC_MAGIC);
+    const size_t room = (sz + 15U) & ~(size_t)15U;
+    /* The smallest freed block that is large enough, if any. */
+    uint8_t *best = NULL, *before_best = NULL, *before = NULL;
+    for (uint8_t *b = g_free_blocks; b != NULL; b = (uint8_t *)(uintptr_t)msv_rd_u64(b)) {
+        if (msv_block_room(b) >= room && (best == NULL || msv_block_room(b) < msv_block_room(best))) {
+            best = b;
+            before_best = before;
+        }
+        before = b;
+    }
+    if (best != NULL) {
+        const uint64_t next = msv_rd_u64(best);
+        if (before_best != NULL) msv_wr_u64(before_best, next);
+        else g_free_blocks = (uint8_t *)(uintptr_t)next;
+        memset(best, 0, sz);
+        msv_wr_u64(best - 16, MSV_ALLOC_MAGIC | (uint64_t)(msv_block_room(best) / 16U));
+        msv_wr_u64(best - 8, (uint64_t)sz);
+        return (uint64_t)(uintptr_t)best;
+    }
+    if (mem_pool_alloc_zero(rt->pool, room + 16U, 16U, &ptr) != ERR_OK) {
+        g_errno_value = 12;
+        return 0ULL;
+    }
+    msv_wr_u64((uint8_t *)ptr, MSV_ALLOC_MAGIC | (uint64_t)(room / 16U));
     msv_wr_u64((uint8_t *)ptr + 8, (uint64_t)sz);
     return (uint64_t)(uintptr_t)((uint8_t *)ptr + 16);
 }
@@ -838,8 +905,10 @@ static uint64_t msv_calloc(const uint64_t *args)
 static uint64_t msv_free(const uint64_t *args)
 {
     uint8_t *p = (uint8_t *)(uintptr_t)args[0];
-    if (p != NULL && msv_rd_u64(p - 16) == MSV_ALLOC_MAGIC) {
-        msv_wr_u64(p - 16, 0ULL);
+    if (msv_is_block(p)) {
+        msv_wr_u64(p - 16, msv_rd_u64(p - 16) & MSV_ALLOC_UNITS);
+        msv_wr_u64(p, (uint64_t)(uintptr_t)g_free_blocks);
+        g_free_blocks = p;
     }
     return 0ULL;
 }
@@ -857,6 +926,9 @@ static uint64_t msv_exit(const uint64_t *args)
     win32_runtime_t *rt = win32_runtime_active();
     const uint32_t code = (uint32_t)args[0];
     msv_run_atexit();
+    if (!msv_flush_files()) {
+        w32_log(rt, "MSVCRT_EXIT a file could not be written\n");
+    }
     if (rt != NULL) {
         rt->exited = 1;
         rt->exit_code = code;
@@ -896,12 +968,18 @@ static uint64_t msv_vprintf(const uint64_t *args)
         (const uint8_t *)(uintptr_t)args[1], NULL, 0U);
 }
 
-/* sprintf has no bound: the formatter's own cap stands in for one. */
+/* sprintf is given no bound. Past this one it stops and says so. */
+#define MSV_SPRINTF_CAP 65536U
 static uint64_t msv_sprintf(const uint64_t *args)
 {
-    return (uint64_t)(int64_t)msv_format_to_buffer(
-        (char *)(uintptr_t)args[0], MSV_FMT_BUF_CAP, (const char *)(uintptr_t)args[1], NULL,
+    const int32_t n = msv_format_to_buffer(
+        (char *)(uintptr_t)args[0], MSV_SPRINTF_CAP, (const char *)(uintptr_t)args[1], NULL,
         &args[2], WIN32_MAX_TRAMP_ARGS - 2U);
+    if (n >= (int32_t)MSV_SPRINTF_CAP) {
+        g_errno_value = 34;
+        return (uint64_t)(int64_t)-1;
+    }
+    return (uint64_t)(int64_t)n;
 }
 
 static uint64_t msv_snprintf(const uint64_t *args)
@@ -1327,13 +1405,16 @@ static uint64_t msv_realloc(const uint64_t *args)
         const uint64_t a[1] = { args[1] };
         return msv_malloc(a);
     }
-    if (msv_rd_u64(p - 16) != MSV_ALLOC_MAGIC) {
+    if (!msv_is_block(p)) {
         g_errno_value = 22;
         return 0ULL;
     }
     if (size == 0U) {
-        msv_wr_u64(p - 16, 0ULL);
-        return 0ULL;
+        return msv_free(args);
+    }
+    if (size <= msv_block_room(p)) {
+        msv_wr_u64(p - 8, (uint64_t)size);
+        return args[0];
     }
     const size_t old_size = (size_t)msv_rd_u64(p - 8);
     const uint64_t a[1] = { args[1] };
@@ -1345,7 +1426,7 @@ static uint64_t msv_realloc(const uint64_t *args)
     for (size_t i = 0U; i < copy; ++i) {
         np[i] = p[i];
     }
-    msv_wr_u64(p - 16, 0ULL);
+    (void)msv_free(args);
     return (uint64_t)(uintptr_t)np;
 }
 
@@ -1805,8 +1886,8 @@ static uint64_t msv_getenv(const uint64_t *args)
 static uint64_t msv_clock(const uint64_t *args)
 {
     (void)args;
-    /* Virtual tick, CLOCKS_PER_SEC is 1000 in MSVCRT. */
-    return (uint64_t)(int64_t)(int32_t)(++g_clock_ms);
+    /* Time since the program started; CLOCKS_PER_SEC is 1000 in MSVCRT. */
+    return (uint64_t)(int64_t)(int32_t)(win32_guest_now_ms() - g_clock_start);
 }
 
 static uint64_t msv_time64(const uint64_t *args)
@@ -1925,6 +2006,71 @@ static msv_vfile_t *msv_vfile_create(const char *name)
     return NULL;
 }
 
+/* The disk, or NULL where files live in memory only. */
+static const win32_platform_hooks_t *msv_disk(void)
+{
+    const win32_runtime_t *rt = win32_runtime_active();
+    return (rt != NULL && rt->hooks != NULL && rt->hooks->file_write != NULL) ? rt->hooks : NULL;
+}
+
+/* The errno of a Win32 error from the file hooks. */
+static int32_t msv_errno_of(uint32_t error)
+{
+    switch (error) {
+    case WIN32_ERROR_FILE_NOT_FOUND:
+    case WIN32_ERROR_PATH_NOT_FOUND: return 2;      /* ENOENT */
+    case WIN32_ERROR_NOT_ENOUGH_MEMORY: return 27;  /* EFBIG: over the 64 KiB a file may have */
+    case WIN32_ERROR_FILE_EXISTS:
+    case WIN32_ERROR_ALREADY_EXISTS: return 17;     /* EEXIST */
+    case WIN32_ERROR_DISK_FULL: return 28;          /* ENOSPC */
+    case WIN32_ERROR_INVALID_NAME:
+    case WIN32_ERROR_INVALID_PARAMETER: return 22;  /* EINVAL */
+    case WIN32_ERROR_ACCESS_DENIED:
+    case WIN32_ERROR_SHARING_VIOLATION:
+    case WIN32_ERROR_NOT_SUPPORTED: return 13;      /* EACCES */
+    default: return 5;                              /* EIO */
+    }
+}
+
+/* Writes a changed file to the disk. 0, with errno set, when that failed. */
+static int msv_vfile_store(msv_vfile_t *vf)
+{
+    const win32_platform_hooks_t *disk = msv_disk();
+    size_t done = 0U;
+    if (!vf->dirty || disk == NULL) {
+        return 1;
+    }
+    const uint32_t err = disk->file_write(disk->ctx, vf->name, 0ULL, vf->data, vf->size,
+                                          WIN32_HOOK_WRITE_CREATE | WIN32_HOOK_WRITE_TRUNC, &done);
+    if (err != WIN32_ERROR_SUCCESS || done != vf->size) {
+        g_errno_value = (err != WIN32_ERROR_SUCCESS) ? msv_errno_of(err) : 28;
+        return 0;
+    }
+    vf->dirty = 0;
+    return 1;
+}
+
+static int msv_flush_files(void)
+{
+    int good = 1;
+    for (uint32_t i = 0U; i < MSV_VFS_FILES; ++i) {
+        if (g_vfiles[i].used && !msv_vfile_store(&g_vfiles[i])) {
+            good = 0;
+        }
+    }
+    return good;
+}
+
+static int msv_vfile_open(const msv_vfile_t *vf)
+{
+    for (uint32_t i = 0U; i < MSV_MAX_OPEN; ++i) {
+        if (g_open_files[i].open && &g_vfiles[g_open_files[i].vfile] == vf) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static msv_open_t *msv_open_from_ptr(uint64_t stream)
 {
     const uintptr_t p = (uintptr_t)stream;
@@ -1952,13 +2098,18 @@ static int msv_file_write_byte(uint64_t stream, unsigned char ch)
         o->pos = vf->size;
     }
     if (o->pos >= MSV_VFS_DATA_CAP) {
+        o->err = 1;
         g_errno_value = 28;
         return -1;
+    }
+    if (o->pos > vf->size) {
+        memset(vf->data + vf->size, 0, o->pos - vf->size);
     }
     vf->data[o->pos++] = ch;
     if (o->pos > vf->size) {
         vf->size = o->pos;
     }
+    vf->dirty = 1;
     return 1;
 }
 
@@ -1988,41 +2139,48 @@ static uint64_t msv_fopen(const uint64_t *args)
         g_errno_value = 22;
         return 0ULL;
     }
+    const win32_runtime_t *rt = win32_runtime_active();
+    const win32_platform_hooks_t *disk = msv_disk();
     msv_vfile_t *vf = msv_vfile_find(path);
-    if (kind == 'r' && vf == NULL) {
-        win32_runtime_t *rt = win32_runtime_active();
-        msv_vfile_t *slot = msv_vfile_create(path);
-        if (slot == NULL) {
-            g_errno_value = 24;
-            return 0ULL;
-        }
-        size_t got = 0U;
-        const uint32_t rc = (rt != NULL && rt->hooks != NULL &&
-                             rt->hooks->file_read != NULL)
-            ? rt->hooks->file_read(rt->hooks->ctx, path, slot->data,
-                                   MSV_VFS_DATA_CAP, &got)
-            : 2U;
-        if (rc != 0U) {
-            slot->used = 0;
-            g_errno_value = 2;
-            return 0ULL;
-        }
-        slot->size = (got <= MSV_VFS_DATA_CAP) ? got : MSV_VFS_DATA_CAP;
-        vf = slot;
+    const int found = vf != NULL;
+    uint32_t free_stream = 0U;
+    while (free_stream < MSV_MAX_OPEN && g_open_files[free_stream].open) {
+        ++free_stream;
     }
-    if (kind == 'w' && excl && vf != NULL) {
-        g_errno_value = 17;
+    if (free_stream == MSV_MAX_OPEN || (vf == NULL && (vf = msv_vfile_create(path)) == NULL)) {
+        g_errno_value = 24;
         return 0ULL;
     }
-    if (vf == NULL) {
-        vf = msv_vfile_create(path);
-        if (vf == NULL) {
-            g_errno_value = 24;
-            return 0ULL;
+    uint32_t err = WIN32_ERROR_SUCCESS;
+    if (!found && (kind == 'r' || (kind == 'a' && disk != NULL))) {
+        size_t got = 0U;
+        err = (rt != NULL && rt->hooks != NULL && rt->hooks->file_read != NULL)
+            ? rt->hooks->file_read(rt->hooks->ctx, path, vf->data, MSV_VFS_DATA_CAP, &got)
+            : WIN32_ERROR_FILE_NOT_FOUND;
+        if (err == WIN32_ERROR_SUCCESS && got > MSV_VFS_DATA_CAP) {
+            err = WIN32_ERROR_NOT_ENOUGH_MEMORY;
         }
+        vf->size = (err == WIN32_ERROR_SUCCESS) ? got : 0U;
+    }
+    if (kind == 'w' && excl && found) {
+        err = WIN32_ERROR_FILE_EXISTS;
+    } else if (disk != NULL && (kind == 'w' || (kind == 'a' && err == WIN32_ERROR_FILE_NOT_FOUND))) {
+        /* The file is there, and empty, as soon as it is opened. */
+        size_t done = 0U;
+        err = disk->file_write(disk->ctx, path, 0ULL, vf->data, 0U,
+                               WIN32_HOOK_WRITE_CREATE | (kind == 'w' ? WIN32_HOOK_WRITE_TRUNC : 0U) |
+                                   (excl ? WIN32_HOOK_WRITE_EXCL : 0U), &done);
+    }
+    if (err != WIN32_ERROR_SUCCESS) {
+        if (!found) {
+            vf->used = 0;
+        }
+        g_errno_value = msv_errno_of(err);
+        return 0ULL;
     }
     if (kind == 'w') {
         vf->size = 0U;
+        vf->dirty = 0;
     }
     for (uint32_t i = 0U; i < MSV_MAX_OPEN; ++i) {
         if (!g_open_files[i].open) {
@@ -2050,8 +2208,14 @@ static uint64_t msv_fclose(const uint64_t *args)
         g_errno_value = (args[0] == 0ULL) ? 22 : 9;
         return (uint64_t)(int64_t)-1;
     }
+    msv_vfile_t *vf = &g_vfiles[o->vfile];
+    const int good = !o->writable || msv_vfile_store(vf);
     o->open = 0;
-    return 0ULL;
+    if (msv_disk() != NULL && !msv_vfile_open(vf)) {
+        vf->used = 0;
+        vf->dirty = 0;
+    }
+    return good ? 0ULL : (uint64_t)(int64_t)-1;
 }
 
 /* One byte from an open readable stream, pushback first. Sets eof and
@@ -2155,11 +2319,19 @@ static uint64_t msv_fwrite(const uint64_t *args)
         ? MSV_VFS_DATA_CAP - o->pos : 0U;
     if (want > room) {
         want = room;
+        o->err = 1;
         g_errno_value = 28;
+    }
+    if (want == 0U) {
+        return 0ULL;
+    }
+    if (o->pos > vf->size) {
+        memset(vf->data + vf->size, 0, o->pos - vf->size);
     }
     for (size_t i = 0U; i < want; ++i) {
         vf->data[o->pos + i] = src[i];
     }
+    vf->dirty = 1;
     o->pos += want;
     if (o->pos > vf->size) {
         vf->size = o->pos;
@@ -2305,8 +2477,7 @@ static uint64_t msv_feof(const uint64_t *args)
     return o->eof ? 1ULL : 0ULL;
 }
 
-/* Removes the VFS entry only. A hook-backed name can be reloaded by a
- * later fopen("r"); no tombstone is kept. */
+/* A file that a stream has open is not removed (EACCES). */
 static uint64_t msv_remove(const uint64_t *args)
 {
     const char *path = (const char *)(uintptr_t)args[0];
@@ -2314,17 +2485,24 @@ static uint64_t msv_remove(const uint64_t *args)
         g_errno_value = 22;
         return (uint64_t)(int64_t)-1;
     }
+    const win32_platform_hooks_t *disk = msv_disk();
     msv_vfile_t *vf = msv_vfile_find(path);
+    if (vf != NULL && msv_vfile_open(vf)) {
+        g_errno_value = 13;
+        return (uint64_t)(int64_t)-1;
+    }
+    if (disk != NULL) {
+        const uint32_t err = disk->file_delete != NULL ? disk->file_delete(disk->ctx, path)
+                                                       : WIN32_ERROR_NOT_SUPPORTED;
+        if (err != WIN32_ERROR_SUCCESS) {
+            g_errno_value = msv_errno_of(err);
+            return (uint64_t)(int64_t)-1;
+        }
+        return 0ULL;
+    }
     if (vf == NULL) {
         g_errno_value = 2;
         return (uint64_t)(int64_t)-1;
-    }
-    for (uint32_t i = 0U; i < MSV_MAX_OPEN; ++i) {
-        if (g_open_files[i].open &&
-            g_open_files[i].vfile == (int)(vf - g_vfiles)) {
-            g_errno_value = 13;
-            return (uint64_t)(int64_t)-1;
-        }
     }
     vf->used = 0;
     vf->size = 0U;
@@ -2422,11 +2600,18 @@ static uint64_t msv_clearerr(const uint64_t *args)
     return 0ULL;
 }
 
-/* VFS writes are unbuffered, so flush is a no-op for open files. */
 static uint64_t msv_fflush(const uint64_t *args)
 {
-    if (args[0] == 0ULL || msv_open_from_ptr(args[0]) != NULL) {
-        return 0ULL;
+    if (args[0] == 0ULL) {
+        return msv_flush_files() ? 0ULL : (uint64_t)(int64_t)-1;
+    }
+    msv_open_t *o = msv_open_from_ptr(args[0]);
+    if (o != NULL) {
+        if (msv_vfile_store(&g_vfiles[o->vfile])) {
+            return 0ULL;
+        }
+        o->err = 1;
+        return (uint64_t)(int64_t)-1;
     }
     const int32_t fd = msv_stream_fd(args[0]);
     if (fd == 1 || fd == 2) {

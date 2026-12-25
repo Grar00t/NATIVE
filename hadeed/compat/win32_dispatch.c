@@ -43,48 +43,72 @@ static int protect_range_same_meta(const win32_protect_range_t *a,
            a->allocation_protect == b->allocation_protect;
 }
 
-int win32_protect_track_mergeable(const win32_protect_range_t *range)
+static int protect_ranges_touch(const win32_protect_range_t *a, const win32_protect_range_t *b)
 {
-    size_t i;
-    if (range == NULL || range->base == 0ULL || range->size == 0ULL)
-        return 0;
-    for (i = 0U; i < g_protect_range_count; ++i) {
-        if (g_protect_ranges[i].base == range->base &&
-            g_protect_ranges[i].size == range->size)
-            return 1;
-        if (protect_range_same_meta(&g_protect_ranges[i], range) &&
-            (g_protect_ranges[i].base + g_protect_ranges[i].size == range->base ||
-             range->base + range->size == g_protect_ranges[i].base))
-            return 1;
-    }
-    return g_protect_range_count < WIN32_MAX_PROTECT_RANGES;
+    return protect_range_same_meta(a, b) &&
+           (a->base + a->size == b->base || b->base + b->size == a->base);
 }
 
+/* Whether record can store range: how many records are left once what it
+ * covers is cut out of the others, and whether it then joins a neighbour. */
+int win32_protect_track_mergeable(const win32_protect_range_t *range)
+{
+    size_t left = 0U;
+    int joins = 0;
+    if (range == NULL || range->base == 0ULL || range->size == 0ULL)
+        return 0;
+    const uint64_t end = range->base + range->size;
+    for (size_t i = 0U; i < g_protect_range_count; ++i) {
+        const win32_protect_range_t *r = &g_protect_ranges[i];
+        const uint64_t r_end = r->base + r->size;
+        if (r_end <= range->base || r->base >= end) {
+            ++left;
+            joins |= protect_ranges_touch(r, range);
+        } else {
+            left += (size_t)(r->base < range->base) + (size_t)(r_end > end);
+        }
+    }
+    return left + (joins ? 0U : 1U) <= WIN32_MAX_PROTECT_RANGES;
+}
+
+/* One record at most covers a page: the new one replaces what it overlaps, so
+ * a change to a whole region also changes the pages recorded one by one. */
 void win32_protect_track_record(const win32_protect_range_t *range)
 {
-    size_t i;
-    for (i = 0U; i < g_protect_range_count; ++i) {
-        if (g_protect_ranges[i].base == range->base &&
-            g_protect_ranges[i].size == range->size) {
-            g_protect_ranges[i] = *range;
-            return;
+    const uint64_t end = range->base + range->size;
+    if (!win32_protect_track_mergeable(range))
+        return;
+    size_t kept = 0U, tails = 0U;
+    win32_protect_range_t tail = { 0 };
+    for (size_t i = 0U; i < g_protect_range_count; ++i) {
+        win32_protect_range_t r = g_protect_ranges[i];
+        const uint64_t r_end = r.base + r.size;
+        if (r_end > range->base && r.base < end) {
+            if (r_end > end) {              /* at most one record reaches past the end */
+                tail = r;
+                tail.base = end;
+                tail.size = r_end - end;
+                tails = 1U;
+            }
+            if (r.base >= range->base)
+                continue;
+            r.size = range->base - r.base;
         }
+        g_protect_ranges[kept++] = r;
     }
-    for (i = 0U; i < g_protect_range_count; ++i) {
-        if (!protect_range_same_meta(&g_protect_ranges[i], range))
+    if (tails != 0U)
+        g_protect_ranges[kept++] = tail;
+    g_protect_range_count = kept;
+    for (size_t i = 0U; i < kept; ++i) {
+        win32_protect_range_t *r = &g_protect_ranges[i];
+        if (!protect_ranges_touch(r, range))
             continue;
-        if (g_protect_ranges[i].base + g_protect_ranges[i].size == range->base) {
-            g_protect_ranges[i].size += range->size;
-            return;
-        }
-        if (range->base + range->size == g_protect_ranges[i].base) {
-            g_protect_ranges[i].base = range->base;
-            g_protect_ranges[i].size += range->size;
-            return;
-        }
+        if (range->base < r->base)
+            r->base = range->base;
+        r->size += range->size;
+        return;
     }
-    if (g_protect_range_count < WIN32_MAX_PROTECT_RANGES)
-        g_protect_ranges[g_protect_range_count++] = *range;
+    g_protect_ranges[g_protect_range_count++] = *range;
 }
 
 int win32_protect_track_find(uint64_t addr, win32_protect_range_t *out_range)

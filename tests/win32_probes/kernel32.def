@@ -5,6 +5,7 @@ EXPORTS
     DeleteFileA
     FlushFileBuffers
     GetCommandLineA
+    GetFileSize
     GetLastError
     GetModuleHandleA
     GetStdHandle

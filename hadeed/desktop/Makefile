@@ -483,6 +483,8 @@ win32-file-boot: $(IMAGE) $(BUILD)/fat32-d.img
 	mcopy -n -o -i $$img ::/WROTE.TXT $$b/win32-wrote.out; printf 'one two\n' | cmp - $$b/win32-wrote.out; \
 	mcopy -n -o -i $$img ::/SUB/DEEP.TXT $$b/win32-deep.out; \
 	head -c 5000 /dev/zero | tr '\0' w | cmp - $$b/win32-deep.out; \
+	mcopy -n -o -i $$img ::/CRT.TXT $$b/win32-crt.out; { head -c 3000 /dev/zero | tr '\0' c; echo; } | cmp - $$b/win32-crt.out; \
+	mcopy -n -o -i $$img ::/LEFT.TXT $$b/win32-left.out; echo 'at exit' | cmp - $$b/win32-left.out; \
 	echo "win32-file-boot: passed, host sees GONE.BIN deleted, VICTIM.TXT new and empty, writes intact"
 
 # Boots with PS/2 off and a USB keyboard and mouse on xHCI, sends input over

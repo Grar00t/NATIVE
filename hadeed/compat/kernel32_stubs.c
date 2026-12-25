@@ -483,27 +483,37 @@ static uint64_t k32_HeapAlloc(const uint64_t *args) {
         return 0ULL;
     }
 
-    uint32_t slot = K32_MAX_HEAP_BLOCKS;
-    for (uint32_t i = 0U; i < K32_MAX_HEAP_BLOCKS; ++i) {
-        if (!g_heap_blocks[i].active) {
-            slot = i;
-            break;
-        }
-    }
-    if (slot == K32_MAX_HEAP_BLOCKS) {
-        win32_set_last_error(rt, WIN32_ERROR_NOT_ENOUGH_MEMORY);
-        return 0ULL;
-    }
-
     size_t alloc_bytes = 0U;
     if (!align_heap_bytes(bytes, &alloc_bytes)) {
         win32_set_last_error(rt, WIN32_ERROR_NOT_ENOUGH_MEMORY);
         return 0ULL;
     }
+    /* A freed block keeps its memory in its slot: the smallest that is large
+     * enough is used again. Else a slot without memory, or the slot of the
+     * smallest freed block, takes fresh memory. */
+    uint32_t slot = K32_MAX_HEAP_BLOCKS, spare = K32_MAX_HEAP_BLOCKS;
+    for (uint32_t i = 0U; i < K32_MAX_HEAP_BLOCKS; ++i) {
+        if (g_heap_blocks[i].active) {
+            continue;
+        }
+        if (g_heap_blocks[i].size >= alloc_bytes &&
+            (slot == K32_MAX_HEAP_BLOCKS || g_heap_blocks[i].size < g_heap_blocks[slot].size)) {
+            slot = i;
+        }
+        if (spare == K32_MAX_HEAP_BLOCKS || g_heap_blocks[i].size < g_heap_blocks[spare].size) {
+            spare = i;
+        }
+    }
     void *ptr = NULL;
-    if (mem_pool_alloc(rt->pool, alloc_bytes, 16U, &ptr) != ERR_OK) {
+    if (slot != K32_MAX_HEAP_BLOCKS) {
+        ptr = g_heap_blocks[slot].ptr;
+        alloc_bytes = g_heap_blocks[slot].size;
+    } else if (spare == K32_MAX_HEAP_BLOCKS ||
+               mem_pool_alloc(rt->pool, alloc_bytes, 16U, &ptr) != ERR_OK) {
         win32_set_last_error(rt, WIN32_ERROR_NOT_ENOUGH_MEMORY);
         return 0ULL;
+    } else {
+        slot = spare;
     }
     if ((flags & WIN32_HEAP_ZERO_MEMORY) != 0U) {
         scrub_avx512(ptr, alloc_bytes, 0U);
@@ -576,6 +586,14 @@ static uint64_t k32_HeapReAlloc(const uint64_t *args) {
             }
             if ((flags & WIN32_HEAP_ZERO_MEMORY) != 0U) {
                 scrub_avx512((uint8_t *)new_ptr + old_req, new_cap - old_req, 0U);
+            }
+            /* The old block is free again, when a slot is left to hold it. */
+            for (uint32_t k = 0U; k < K32_MAX_HEAP_BLOCKS; ++k) {
+                if (!g_heap_blocks[k].active && g_heap_blocks[k].size == 0U) {
+                    g_heap_blocks[k].ptr = old_ptr;
+                    g_heap_blocks[k].size = cap;
+                    break;
+                }
             }
             g_heap_blocks[i].ptr = (uint8_t *)new_ptr;
             g_heap_blocks[i].size = new_cap;
@@ -1202,9 +1220,11 @@ static uint32_t k32_file_write(win32_runtime_t *rt, k32_handle_entry_t *ent,
         return WIN32_ERROR_NOT_SUPPORTED;
     }
     if (at >= K32_MAX_FILE_BYTES) {
-        return WIN32_ERROR_NOT_ENOUGH_MEMORY;
+        return WIN32_ERROR_DISK_FULL;
     }
-    if (size > K32_MAX_FILE_BYTES - at) {
+    /* What fits is written, and the caller is told that the rest was not. */
+    const int cut = size > K32_MAX_FILE_BYTES - at;
+    if (cut) {
         size = K32_MAX_FILE_BYTES - at;
     }
     if (!k32_file_reserve(rt, file, at + size)) {
@@ -1229,7 +1249,7 @@ static uint32_t k32_file_write(win32_runtime_t *rt, k32_handle_entry_t *ent,
         ent->pos = at + done;
     }
     *out_written = done;
-    return err;
+    return (err == WIN32_ERROR_SUCCESS && cut) ? WIN32_ERROR_DISK_FULL : err;
 }
 
 static uint64_t k32_WriteFile(const uint64_t *args) {

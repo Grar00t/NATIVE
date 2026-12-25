@@ -99,6 +99,9 @@ IMPORT int fputs(const char *s, FILE *f);
 IMPORT int fputc(int c, FILE *f);
 IMPORT size_t fwrite(const void *p, size_t size, size_t n, FILE *f);
 IMPORT char *fgets(char *buf, int n, FILE *f);
+IMPORT FILE *fopen(const char *name, const char *mode);
+IMPORT int fclose(FILE *f);
+IMPORT int remove(const char *name);
 IMPORT int scanf(const char *fmt, ...);
 IMPORT int sscanf(const char *s, const char *fmt, ...);
 IMPORT void *malloc(size_t n);
@@ -114,6 +117,7 @@ IMPORT DWORD GetTickCount(void);
 IMPORT HANDLE GetStdHandle(DWORD id);
 IMPORT BOOL WriteFile(HANDLE h, const void *buf, DWORD n, DWORD *written, void *overlapped);
 IMPORT BOOL ReadFile(HANDLE h, void *buf, DWORD n, DWORD *read, void *overlapped);
+IMPORT DWORD GetFileSize(HANDLE h, DWORD *high);
 IMPORT HINSTANCE GetModuleHandleA(const char *name);
 IMPORT char *GetCommandLineA(void);
 IMPORT HANDLE CreateFileA(const char *name, DWORD access, DWORD share, void *security, DWORD creation,
