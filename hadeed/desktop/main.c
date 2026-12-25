@@ -519,6 +519,7 @@ static void set_ui(int id, int value);
 static void set_files(int value);
 static void files_open_drive(char letter);
 static void repair_system(void);
+static void term_repair(void);
 static void save_settings(void);
 static void term_settings_note(void);
 static const char *fat32_reason(int rc);
@@ -1462,7 +1463,7 @@ static void term_run(const char *cmd)
                    "sheet    spreadsheet, saved as CSV\n"
                    "devices  what the drivers found\n"
                    "settings open settings: theme, language, network, devices\n"
-                   "repair   mount missing volumes, renew the network address\n"
+                   "repair   check the volumes and the network, mend what it can\n"
                    "ring3    run the ring 3 test programs\n"
                    "net      network card, address and counters (ip, ipconfig)\n"
                    "dhcp     lease an address (dhcp release: give it back)\n"
@@ -1564,8 +1565,7 @@ static void term_run(const char *cmd)
     } else if (str_eq(cmd, "settings")) {
         set_settings(1);
     } else if (str_eq(cmd, "repair")) {
-        repair_system();
-        term_print("repair: see settings for the result");
+        term_repair();
     } else if ((arg = after_word(cmd, "files"))) {
         if (*arg && (arg[1] != ':' || (arg[2] && (arg[2] != '\\' || arg[3])) ||
                      (arg[0] != 'C' && arg[0] != 'c' && arg[0] != 'D' && arg[0] != 'd'))) {
@@ -3334,20 +3334,89 @@ static void set_files(int value)
     debug_text(value ? "DESKTOP_FILES_OPEN\n" : "DESKTOP_FILES_CLOSE\n");
 }
 
-/* Repair: mounts any volume that is missing, and asks for a network address
- * when the card has none. What is already working is left alone. */
+/* What the last repair found and did, for the settings window and repair. */
+enum repair_network { REPAIR_NO_CARD, REPAIR_NO_LINK, REPAIR_ANSWERS, REPAIR_LEASED, REPAIR_NO_LEASE };
+static struct { int done, volumes, added, dropped, unwritten; enum repair_network network; } repaired;
+
+static int count_entry(const struct fat32_dirent *entry, void *user)
+{
+    (void)entry;
+    ++*(u32 *)user;
+    return 0;
+}
+
+/* A volume whose root cannot be read is let go, so that it is mounted anew. */
+static int volume_lost(const struct fat32_fs *fs, const char *root, int *ready)
+{
+    u32 entries = 0;
+    if (!*ready || fat32_list_dir(fs, root, count_entry, &entries) == FAT32_OK) return 0;
+    *ready = 0;
+    return 1;
+}
+
+/* Repair: reads every mounted volume and mounts anew one that fails, mounts
+ * any that is missing, writes out what the disks still hold in their caches,
+ * and leases an address when the card has none or its gateway is silent. */
 static void repair_system(void)
 {
-    const int volumes_before = disk_ready + disk_c_ready;
+    const net_iface_t *nif = net_dev_iface();
+    repaired.dropped = volume_lost(&disk, "D:\\", &disk_ready) + volume_lost(&disk_c, "C:\\", &disk_c_ready);
+    const int before = disk_ready + disk_c_ready;
     mount_volumes();
-    const int volumes = disk_ready + disk_c_ready;
-    int network = 0;
-    if (net_dev_iface() && !net_dev_iface()->ip) network = net_dev_dhcp() == 0 ? 1 : -1;
-    if (window_open(WIN_FILES) && volumes != volumes_before) files_load();
-    debug_value("DESKTOP_REPAIR volumes_added=", (u64)(volumes - volumes_before));
-    debug_text(network > 0 ? "DESKTOP_REPAIR network=leased\n"
-               : network < 0 ? "DESKTOP_REPAIR network=no_lease\n"
-                             : "DESKTOP_REPAIR network=unchanged\n");
+    repaired.volumes = disk_ready + disk_c_ready;
+    repaired.added = repaired.volumes - before;
+    repaired.unwritten = !sync_volumes();
+    if (!nif) repaired.network = REPAIR_NO_CARD;
+    else if (!nif->link_up) repaired.network = REPAIR_NO_LINK;
+    else if (nif->ip && nif->gateway && net_dev_ping(nif->gateway, 1U, 1000U) >= 0)
+        repaired.network = REPAIR_ANSWERS;
+    else repaired.network = net_dev_dhcp() == 0 ? REPAIR_LEASED : REPAIR_NO_LEASE;
+    repaired.done = 1;
+    if (window_open(WIN_FILES) && (repaired.added || repaired.dropped)) files_load();
+    static const char *const network[] = {"no_card", "no_link", "answers", "leased", "no_lease"};
+    debug_text("DESKTOP_REPAIR volumes="); debug_number((u64)repaired.volumes);
+    debug_text(" added="); debug_number((u64)repaired.added);
+    debug_text(" dropped="); debug_number((u64)repaired.dropped);
+    debug_text(repaired.unwritten ? " sync=failed network=" : " sync=ok network=");
+    debug_line(network[repaired.network]);
+}
+
+static const char *repair_network_text(void)
+{
+    static const char *const text[][2] = {
+        {"no network card", "لا بطاقة شبكة"}, {"cable unplugged", "الكابل غير موصول"},
+        {"network answers", "الشبكة تجيب"},          {"address leased", "تم الحصول على عنوان"},
+        {"no DHCP server", "لا يوجد خادم DHCP"},
+    };
+    return tr(text[repaired.network][0], text[repaired.network][1]);
+}
+
+static usize repair_text(char *out, usize size)
+{
+    usize used = 0;
+    if (repaired.unwritten || repaired.dropped > repaired.added)
+        used = append(out, 0, size, tr("Disk failed", "تعطل قرص"));
+    else if (!repaired.volumes)
+        used = append(out, 0, size, tr("No disk", "لا قرص"));
+    else {
+        used = append(out, 0, size, repaired.added ? tr("Mounted: ", "تم وصل: ") : tr("Disks read: ", "أقراص مقروءة: "));
+        used = append_number(out, used, size, (u64)(repaired.added ? repaired.added : repaired.volumes));
+    }
+    used = append(out, used, size, tr(", ", "، "));
+    return append(out, used, size, repair_network_text());
+}
+
+/* repair: the same work, with its result in the terminal, in English. */
+static void term_repair(void)
+{
+    char out[TERM_COLS + 48];
+    const int rtl = ui.rtl;
+    term_print("repair: reading the volumes, asking the network...");
+    repair_system();
+    ui.rtl = 0;
+    (void)repair_text(out, sizeof out);
+    ui.rtl = rtl;
+    term_print(out);
 }
 
 enum settings_row {
@@ -3892,10 +3961,13 @@ static int settings_row(unsigned row, struct hal_row *out)
         out->button = audio_dev_muted() ? tr("Unmute", "إلغاء الكتم") : tr("Mute", "كتم");
         break;
     case SET_ROW_HEALTH:
-        used = append(text, 0, size, tr("Win32 traps handled: ", "أعطال Win32 المعالجة: "));
-        used = append(text, used, size, UTF8_LRI);
-        used = append_number(text, used, size, guest_traps);
-        append(text, used, size, UTF8_PDI);
+        if (repaired.done) (void)repair_text(text, size);
+        else {
+            used = append(text, 0, size, tr("Win32 traps handled: ", "أعطال Win32 المعالجة: "));
+            used = append(text, used, size, UTF8_LRI);
+            used = append_number(text, used, size, guest_traps);
+            append(text, used, size, UTF8_PDI);
+        }
         out->button = tr("Repair", "إصلاح");
         break;
     default:
