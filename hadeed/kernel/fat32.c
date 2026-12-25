@@ -71,21 +71,42 @@ static void format_short_name(const uint8_t *short11, char *out)
     out[pos] = '\0';
 }
 
-static void lfn_extract_part(const uint8_t *ent, char *slot13)
+static void lfn_extract_part(const uint8_t *ent, uint16_t *slot13)
 {
     static const uint8_t offsets[13] = {
         1U, 3U, 5U, 7U, 9U, 14U, 16U, 18U, 20U, 22U, 24U, 28U, 30U
     };
     for (unsigned i = 0U; i < 13U; ++i) {
         const uint16_t u = rd16_le(ent + offsets[i]);
-        if (u == 0x0000U || u == 0xFFFFU) {
-            slot13[i] = '\0';
-        } else if (u < 0x0080U) {
-            slot13[i] = (char)u;
-        } else {
-            slot13[i] = '?';
-        }
+        slot13[i] = u == 0xFFFFU ? 0U : u;
     }
+}
+
+/* A long name from UTF-16 to UTF-8. 0 when it does not fit, or when half a
+ * surrogate pair stands alone: the entry then goes by its 8.3 name, so that no
+ * two entries are shown under one name. */
+static int lfn_to_utf8(const uint16_t *units, char out[FAT32_MAX_NAME])
+{
+    size_t n = 0U;
+    for (size_t i = 0U; units[i] != 0U; ++i) {
+        uint32_t c = units[i];
+        if (c >= 0xD800U && c < 0xE000U) {
+            const uint32_t low = units[i + 1U];
+            if (c >= 0xDC00U || low < 0xDC00U || low >= 0xE000U) return 0;
+            c = 0x10000U + ((c - 0xD800U) << 10U) + (low - 0xDC00U);
+            ++i;
+        }
+        const size_t bytes = c < 0x80U ? 1U : c < 0x800U ? 2U : c < 0x10000U ? 3U : 4U;
+        if (n + bytes >= FAT32_MAX_NAME) return 0;
+        static const uint8_t lead[5] = { 0U, 0x00U, 0xC0U, 0xE0U, 0xF0U };
+        out[n] = (char)(lead[bytes] | (c >> (6U * (bytes - 1U))));
+        for (size_t k = 1U; k < bytes; ++k) {
+            out[n + k] = (char)(0x80U | ((c >> (6U * (bytes - 1U - k))) & 0x3FU));
+        }
+        n += bytes;
+    }
+    out[n] = '\0';
+    return n > 0U;
 }
 
 static int validate_bpb(
@@ -229,6 +250,11 @@ int fat32_mount(
     return fat32_mount_impl(fs, read_sector, NULL, ctx, device_sectors);
 }
 
+static int cluster_valid(const struct fat32_fs *fs, uint32_t cluster)
+{
+    return cluster >= 2U && (uint64_t)cluster < 2ULL + fs->total_clusters;
+}
+
 static int fat32_next_cluster(const struct fat32_fs *fs, uint32_t cluster, uint32_t *next_out)
 {
     uint8_t sec[FAT32_SECTOR_SIZE];
@@ -312,16 +338,17 @@ static int scan_dir_cluster_chain(
         scan->free_was_end = 0;
     }
     uint8_t sec[FAT32_SECTOR_SIZE];
-    char lfn_buf[FAT32_MAX_NAME];
+    uint16_t lfn_buf[FAT32_LFN_MAX * 13U + 1U];
     uint8_t lfn_cksum = 0U;
     uint8_t lfn_expect_seq = 0U;
     int lfn_active = 0;
 
+    if (!cluster_valid(fs, start_cluster)) return FAT32_ERR_CORRUPT_FAT;
     uint32_t cluster = start_cluster;
     uint32_t tortoise = start_cluster;
     uint32_t steps = 0U;
     while (cluster < FAT32_EOC_MIN) {
-        if (++steps > fs->total_clusters) return FAT32_ERR_CORRUPT_FAT;
+        if (++steps > fs->total_clusters || !cluster_valid(fs, cluster)) return FAT32_ERR_CORRUPT_FAT;
         const uint64_t base_lba = cluster_to_lba(fs, cluster);
 
         for (uint32_t s = 0U; s < fs->sectors_per_cluster; ++s) {
@@ -343,8 +370,8 @@ static int scan_dir_cluster_chain(
                     const uint8_t seq = first & 0x1FU;
                     const uint8_t cksum = ent[13U];
                     if ((first & 0x40U) != 0U) {
-                        for (size_t k = 0U; k < sizeof(lfn_buf); ++k) lfn_buf[k] = '\0';
-                        if (seq == 0U || seq > 20U) {
+                        for (size_t k = 0U; k < FAT32_LFN_MAX * 13U + 1U; ++k) lfn_buf[k] = 0U;
+                        if (seq == 0U || seq > FAT32_LFN_MAX) {
                             lfn_active = 0;
                             continue;
                         }
@@ -356,12 +383,10 @@ static int scan_dir_cluster_chain(
                         lfn_active = 0;
                         continue;
                     }
-                    char part[13];
+                    uint16_t part[13];
                     lfn_extract_part(ent, part);
                     const size_t base = (size_t)(seq - 1U) * 13U;
-                    for (size_t k = 0U; k < 13U && base + k < FAT32_MAX_NAME - 1U; ++k) {
-                        lfn_buf[base + k] = part[k];
-                    }
+                    for (size_t k = 0U; k < 13U; ++k) lfn_buf[base + k] = part[k];
                     --lfn_expect_seq;
                     scan_note_lfn(scan, base_lba + s, off, first);
                     continue;
@@ -380,18 +405,10 @@ static int scan_dir_cluster_chain(
                 }
 
                 struct fat32_dirent item;
-                if (lfn_active && lfn_expect_seq == 0U &&
-                    lfn_cksum == short_name_checksum(ent) && lfn_buf[0] != '\0') {
-                    size_t k = 0U;
-                    while (k < FAT32_MAX_NAME - 1U && lfn_buf[k] != '\0') {
-                        item.name[k] = lfn_buf[k];
-                        ++k;
-                    }
-                    item.name[k] = '\0';
-                } else {
-                    format_short_name(ent, item.name);
-                    if (scan) scan->lfn_count = 0U;
-                }
+                const int has_long = lfn_active && lfn_expect_seq == 0U &&
+                                     lfn_cksum == short_name_checksum(ent) && lfn_buf[0] != 0U;
+                if (!has_long && scan) scan->lfn_count = 0U;
+                if (!has_long || !lfn_to_utf8(lfn_buf, item.name)) format_short_name(ent, item.name);
                 lfn_active = 0;
                 if (scan) {
                     scan->cur_lba = base_lba + s;
@@ -419,21 +436,31 @@ static int scan_dir_cluster_chain(
     return FAT32_OK;
 }
 
-struct find_ctx {
-    const char          *target;
-    struct fat32_dirent *out;
+/* One component of a path, and the entry it names by its long or 8.3 name. */
+struct target {
+    const char          *name;
+    int                  name_rc;      /* FAT32_OK when name is a valid 8.3 name */
+    uint8_t              short11[11];
+    uint32_t             parent;
     int                  found;
+    struct fat32_dirent  entry;
+    struct dir_scan      scan;
 };
 
-static int find_entry_cb(const struct fat32_dirent *entry, void *user)
+static int target_cb(const struct fat32_dirent *entry, void *user)
 {
-    struct find_ctx *ctx = (struct find_ctx *)user;
-    if (str_ieq(entry->name, ctx->target)) {
-        *ctx->out = *entry;
-        ctx->found = 1;
-        return 1;
+    struct target *t = (struct target *)user;
+    int same = str_ieq(entry->name, t->name);
+    if (!same && t->name_rc == FAT32_OK) {
+        same = 1;
+        for (size_t i = 0U; i < 11U; ++i) {
+            if (t->scan.raw[i] != t->short11[i]) same = 0;
+        }
     }
-    return 0;
+    if (!same) return 0;
+    t->entry = *entry;
+    t->found = 1;
+    return 1;
 }
 
 static const char *skip_drive_and_seps(const char *p)
@@ -472,20 +499,23 @@ static int resolve_path(const struct fat32_fs *fs, const char *path, struct fat3
 
         if (len == 0U) return FAT32_ERR_NOT_FOUND;
 
-        struct fat32_dirent found_ent;
-        struct find_ctx fctx = { comp, &found_ent, 0 };
-        const int rc = scan_dir_cluster_chain(fs, cur_cluster, find_entry_cb, &fctx, NULL);
+        struct target t;
+        t.name = comp;
+        t.name_rc = fat32_make_short_name(comp, t.short11);
+        t.found = 0;
+        t.scan.want_label = NULL;
+        const int rc = scan_dir_cluster_chain(fs, cur_cluster, target_cb, &t, &t.scan);
         if (rc != FAT32_OK) return rc;
-        if (!fctx.found) return FAT32_ERR_NOT_FOUND;
+        if (!t.found) return FAT32_ERR_NOT_FOUND;
 
         if (*p == '\0') {
-            *out = found_ent;
+            *out = t.entry;
             return FAT32_OK;
         }
-        if ((found_ent.attr & FAT32_ATTR_DIRECTORY) == 0U) {
+        if ((t.entry.attr & FAT32_ATTR_DIRECTORY) == 0U) {
             return FAT32_ERR_NOT_DIR;
         }
-        cur_cluster = (found_ent.first_cluster == 0U) ? fs->root_cluster : found_ent.first_cluster;
+        cur_cluster = (t.entry.first_cluster == 0U) ? fs->root_cluster : t.entry.first_cluster;
     }
 }
 
@@ -535,7 +565,7 @@ int fat32_read_file(
 
     while (copied < total) {
         if (cluster >= FAT32_EOC_MIN) return FAT32_ERR_CORRUPT_FAT;
-        if (++steps > fs->total_clusters) return FAT32_ERR_CORRUPT_FAT;
+        if (++steps > fs->total_clusters || !cluster_valid(fs, cluster)) return FAT32_ERR_CORRUPT_FAT;
 
         const uint64_t base_lba = cluster_to_lba(fs, cluster);
         for (uint32_t s = 0U; s < fs->sectors_per_cluster && copied < total; ++s) {
@@ -601,11 +631,6 @@ static void bytes_zero(uint8_t *p, size_t n)
 static void bytes_copy(uint8_t *dst, const uint8_t *src, size_t n)
 {
     for (size_t i = 0U; i < n; ++i) dst[i] = src[i];
-}
-
-static int cluster_valid(const struct fat32_fs *fs, uint32_t cluster)
-{
-    return cluster >= 2U && (uint64_t)cluster < 2ULL + fs->total_clusters;
 }
 
 int fat32_range_ok(uint64_t part_start, uint64_t part_sectors, uint64_t lba, uint64_t count)
@@ -1002,32 +1027,6 @@ int fat32_make_short_name(const char *name, uint8_t short11[11])
 }
 
 /* The last component of a path and its place in the parent directory. */
-struct target {
-    const char          *name;
-    int                  name_rc;      /* FAT32_OK when name is a valid 8.3 name */
-    uint8_t              short11[11];
-    uint32_t             parent;
-    int                  found;
-    struct fat32_dirent  entry;
-    struct dir_scan      scan;
-};
-
-static int target_cb(const struct fat32_dirent *entry, void *user)
-{
-    struct target *t = (struct target *)user;
-    int same = str_ieq(entry->name, t->name);
-    if (!same && t->name_rc == FAT32_OK) {
-        same = 1;
-        for (size_t i = 0U; i < 11U; ++i) {
-            if (t->scan.raw[i] != t->short11[i]) same = 0;
-        }
-    }
-    if (!same) return 0;
-    t->entry = *entry;
-    t->found = 1;
-    return 1;
-}
-
 static int find_target(const struct fat32_fs *fs, const char *path, struct target *t)
 {
     if (!fs || !fs->read_sector || !path) return FAT32_ERR_ARG;
@@ -1039,8 +1038,7 @@ static int find_target(const struct fat32_fs *fs, const char *path, struct targe
         if (*q == '/' || *q == '\\') name = q + 1;
     }
     if (*name == '\0') return FAT32_ERR_BAD_NAME;
-    /* The reader shows characters it cannot decode as '?', so a '?' could
-     * name more than one entry. */
+    /* Wildcards name no file. */
     for (const char *q = name; *q != '\0'; ++q) {
         if (*q == '?' || *q == '*') return FAT32_ERR_BAD_NAME;
     }

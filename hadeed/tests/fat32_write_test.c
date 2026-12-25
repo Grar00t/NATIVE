@@ -491,9 +491,9 @@ static uint32_t root_entry(struct vol *v, uint32_t index, const char *name11, ui
 }
 
 /* Long name entries in root slots [index, index+n), then the short one. */
-static void put_lfn(struct vol *v, uint32_t index, const char *lname, const char *name11, uint32_t cluster, uint32_t size)
+static void put_lfn16(struct vol *v, uint32_t index, const uint16_t *lname, uint32_t len, const char *name11, uint32_t cluster, uint32_t size)
 {
-    const uint32_t len = (uint32_t)strlen(lname), n = (len + 12U) / 13U;
+    const uint32_t n = (len + 12U) / 13U;
     static const uint8_t at[13] = { 1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30 };
     for (uint32_t i = 0U; i < n; ++i) {
         const uint32_t seq = n - i;
@@ -503,7 +503,7 @@ static void put_lfn(struct vol *v, uint32_t index, const char *lname, const char
         e[13] = sum11((const uint8_t *)name11);
         for (uint32_t k = 0U; k < 13U; ++k) {
             const uint32_t p = (seq - 1U) * 13U + k;
-            wr(e + at[k], p < len ? (uint8_t)lname[p] : p == len ? 0U : 0xFFFFU, 2U);
+            wr(e + at[k], p < len ? lname[p] : p == len ? 0U : 0xFFFFU, 2U);
         }
     }
     root_entry(v, index + n, name11, 0x20U);
@@ -511,6 +511,86 @@ static void put_lfn(struct vol *v, uint32_t index, const char *lname, const char
     wr(e + 20, cluster >> 16U, 2U);
     wr(e + 26, cluster & 0xFFFFU, 2U);
     wr(e + 28, size, 4U);
+}
+
+static void put_lfn(struct vol *v, uint32_t index, const char *lname, const char *name11, uint32_t cluster, uint32_t size)
+{
+    uint16_t wide[256];
+    const uint32_t len = (uint32_t)strlen(lname);
+    CHECK(len < 256U);
+    for (uint32_t i = 0U; i < len; ++i) wide[i] = (uint8_t)lname[i];
+    put_lfn16(v, index, wide, len, name11, cluster, size);
+}
+
+struct seen { char name[8][FAT32_MAX_NAME]; unsigned count; };
+static int see(const struct fat32_dirent *entry, void *user)
+{
+    struct seen *s = user;
+    CHECK(s->count < 8U);
+    strcpy(s->name[s->count++], entry->name);
+    return 0;
+}
+
+/* What the reader makes of names and clusters other systems wrote. */
+static void test_reading(void)
+{
+    static const uint16_t one[] = { 0x0633, 0x0644, 0x0627, 0x0645, '.', 't', 'x', 't' };
+    static const uint16_t two[] = { 0x0643, 0x062A, 0x0627, 0x0628, '.', 't', 'x', 't' };
+    static const uint16_t face[] = { 0xD83D, 0xDE00, 0x20AC, 'a' }, half[] = { 'a', 0xD83D, 'b' };
+    static const char one8[] = "\xD8\xB3\xD9\x84\xD8\xA7\xD9\x85.txt", two8[] = "\xD9\x83\xD8\xAA\xD8\xA7\xD8\xA8.txt";
+    uint16_t wide[255];
+    uint8_t buf[SEC];
+    size_t n = 0U;
+    struct vol v;
+    struct seen s = { .count = 0U };
+    for (unsigned i = 0U; i < 255U; ++i) wide[i] = 0x0633U;
+    format(&v, 1U, 2U, 2048U, 0U);
+    for (uint32_t c = 3U; c < 9U; ++c) {
+        fat_put(&v, c, 0x0FFFFFFFU);
+        clus(&v, c)[0] = (uint8_t)('0' + c);
+    }
+    put_lfn16(&v, 0U, one, 8U, "ONE~1   TXT", 3U, 1U);
+    put_lfn16(&v, 2U, two, 8U, "TWO~1   TXT", 4U, 1U);
+    put_lfn16(&v, 4U, face, 4U, "FACE~1     ", 5U, 1U);
+    put_lfn16(&v, 6U, half, 3U, "HALF~1     ", 6U, 1U);
+    fat_put(&v, 2U, 9U);
+    fat_put(&v, 9U, 10U);
+    fat_put(&v, 10U, 0x0FFFFFFFU);
+    wr(fsinfo(&v) + 488, 0xFFFFFFFFU, 4U);
+    mount(&v);
+    CHECK(fat32_list_dir(&v.fs, "D:\\", see, &s) == FAT32_OK);
+    CHECK(s.count == 4U && !strcmp(s.name[0], one8) && !strcmp(s.name[1], two8));
+    CHECK(!strcmp(s.name[2], "\xF0\x9F\x98\x80\xE2\x82\xAC" "a") && !strcmp(s.name[3], "HALF~1"));
+    /* Each opens by its own name and by its 8.3 name. */
+    CHECK(fat32_read_file(&v.fs, one8, buf, sizeof buf, &n) == FAT32_OK && n == 1U && buf[0] == '3');
+    CHECK(fat32_read_file(&v.fs, two8, buf, sizeof buf, &n) == FAT32_OK && n == 1U && buf[0] == '4');
+    CHECK(fat32_read_file(&v.fs, "two~1.txt", buf, sizeof buf, &n) == FAT32_OK && buf[0] == '4');
+    CHECK(fat32_read_file(&v.fs, "????.txt", buf, sizeof buf, &n) == FAT32_ERR_NOT_FOUND);
+    CHECK(fat32_read_file(&v.fs, "half~1", buf, sizeof buf, &n) == FAT32_OK && buf[0] == '6');
+    vfree(&v);
+
+    /* 255 characters of two bytes each do not fit: the 8.3 name stands in. */
+    format(&v, 8U, 2U, 0U, 0U);
+    put_lfn16(&v, 0U, wide, 255U, "LONG~1  TXT", 0U, 0U);
+    mount(&v);
+    s.count = 0U;
+    CHECK(fat32_list_dir(&v.fs, "", see, &s) == FAT32_OK && s.count == 1U && !strcmp(s.name[0], "LONG~1.TXT"));
+    vfree(&v);
+
+    /* First clusters past the end of the volume are refused before any read:
+     * the disk goes on after the partition, and that data is not the file's. */
+    static const uint32_t outside[] = { CLUSTERS + 2U, CLUSTERS + 3U, 0x0FFFFFF0U, 1U, 0xFFFFFFFFU };
+    for (unsigned i = 0U; i < sizeof outside / sizeof outside[0]; ++i) {
+        format(&v, 1U, 2U, 2048U, 0U);
+        put_lfn(&v, 0U, "stray", "STRAY      ", outside[i], 28U);
+        put_lfn(&v, 2U, "straydir", "STRAYDIR   ", outside[i], 0U);
+        clus(&v, 2U)[3U * 32U + 11U] = FAT32_ATTR_DIRECTORY;
+        mount(&v);
+        s.count = 0U;
+        CHECK(fat32_read_file(&v.fs, "stray", buf, sizeof buf, &n) == FAT32_ERR_CORRUPT_FAT && n == 0U);
+        CHECK(fat32_list_dir(&v.fs, "straydir", see, &s) == FAT32_ERR_CORRUPT_FAT && s.count == 0U);
+        vfree(&v);
+    }
 }
 
 static void test_special(void)
@@ -757,6 +837,7 @@ int main(int argc, char **argv)
     test_files(2U, 2U, 2048U, 0U, NULL);
     test_files(8U, 1U, 63U, 0U, NULL);
     test_files(1U, 2U, 0U, 0x81U, NULL);
+    test_reading();
     test_special();
     test_faults(1U);
     test_faults(4U);

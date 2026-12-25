@@ -49,6 +49,7 @@ struct fat32_fs {
     uint64_t             data_start_lba;
 };
 
+/* name is UTF-8: the long name, or the 8.3 name when there is none that fits. */
 struct fat32_dirent {
     char     name[FAT32_MAX_NAME];
     uint8_t  attr;
