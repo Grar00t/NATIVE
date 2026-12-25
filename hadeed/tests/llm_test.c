@@ -5,6 +5,7 @@
  * sanitizers. */
 #include "../desktop/llm.h"
 
+#include <time.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,7 +19,7 @@ static void check(int ok, const char *what)
     printf("FAIL %s\n", what);
 }
 
-struct out { unsigned char bytes[1U << 16]; size_t size; };
+struct out { size_t size; unsigned char bytes[24U << 20]; };
 
 static void raw(struct out *o, const void *p, size_t n) { memcpy(o->bytes + o->size, p, n); o->size += n; }
 static void u32(struct out *o, uint32_t v) { raw(o, &v, 4); }
@@ -39,6 +40,8 @@ static void vocabulary(struct out *o, uint32_t count)
     u64(o, count);
     for (uint32_t i = 0; i < count; ++i) str(o, i < VOCAB ? words[i] : "x");
 }
+
+static uint32_t vocab = VOCAB; /* words of the next model; those past the list are all "x" */
 
 /* twice > 0 repeats the vocabulary with that many words after the scores. */
 static void model(struct out *o, uint32_t twice)
@@ -62,20 +65,20 @@ static void model(struct out *o, uint32_t twice)
     number(o, "llama.attention.head_count", HEADS);
     number(o, "llama.context_length", 32);
     text(o, "tokenizer.ggml.model", "llama");
-    vocabulary(o, VOCAB);
+    vocabulary(o, vocab);
     str(o, "tokenizer.ggml.scores");
     u32(o, 9);
     u32(o, 6);
-    u64(o, VOCAB);
-    for (int i = 0; i < VOCAB; ++i) {
-        const float score = (float)-i;
+    u64(o, vocab);
+    for (uint32_t i = 0; i < vocab; ++i) {
+        const float score = -(float)i;
         raw(o, &score, 4);
     }
     str(o, "tokenizer.ggml.token_type");
     u32(o, 9);
     u32(o, 5);
-    u64(o, VOCAB);
-    for (int i = 0; i < VOCAB; ++i) u32(o, i < 3 ? 3U : 1U);
+    u64(o, vocab);
+    for (uint32_t i = 0; i < vocab; ++i) u32(o, i < 3 ? 3U : 1U);
     if (twice) vocabulary(o, twice);
     number(o, "general.alignment", 32);
     uint64_t offset = 0;
@@ -83,7 +86,7 @@ static void model(struct out *o, uint32_t twice)
         str(o, tensor[i].name);
         u32(o, 2);
         u64(o, tensor[i].cols);
-        const uint32_t rows = twice && (i == 0 || i == 2) ? twice : tensor[i].rows;
+        const uint32_t rows = i == 0 || i == 2 ? (twice ? twice : vocab) : tensor[i].rows;
         u64(o, rows);
         u32(o, 0);
         u64(o, offset);
@@ -140,6 +143,20 @@ int main(void)
     int a = -1, b = -2;
     check(run(good.bytes, good.size, work, &a), "the tiny model opens");
     check(run(good.bytes, good.size, work, &b) && a == b, "the same prompt gives the same token");
+
+    /* 200000 equal words: their table is built in time that grows with the
+     * count, not with its square. */
+    static struct out many;
+    static _Alignas(16) unsigned char room[32U << 20];
+    vocab = 200000U;
+    model(&many, 0);
+    vocab = VOCAB;
+    struct llm *same = NULL;
+    const clock_t begun = clock();
+    const char *const why = llm_open(&same, many.bytes, many.size, room, sizeof room);
+    printf("llm-test: 200000 equal words: %s, %ld ms\n", why ? why : "opened",
+           (long)((clock() - begun) * 1000 / CLOCKS_PER_SEC));
+    check(!why && clock() - begun < 3 * CLOCKS_PER_SEC, "equal words open quickly");
 
     struct llm *m = NULL;
     check(llm_open(&m, good.bytes, good.size, work, WORK) == NULL, "opens in place");

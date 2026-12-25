@@ -278,10 +278,14 @@ static int joins(struct text t, const char *a, uint32_t an, const char *b, uint3
     return 1;
 }
 
-static void enter(struct slot *slot, uint32_t mask, struct text t, uint32_t id)
+/* The first of equal strings is the one find() returns: the rest are left out,
+ * or a file of nothing but equal strings would take the square of its size. */
+static void enter(const struct text *all, struct slot *slot, uint32_t mask, uint32_t id)
 {
+    const struct text t = all[id];
     uint32_t h = hash(t.s, t.n, 0, 0) & mask;
-    while (slot[h].id) h = (h + 1U) & mask;
+    for (; slot[h].id; h = (h + 1U) & mask)
+        if (joins(all[slot[h].id - 1U], t.s, t.n, 0, 0)) return;
     slot[h].id = id + 1U;
 }
 
@@ -490,7 +494,7 @@ const char *llm_open(struct llm **out, const void *file, size_t size, void *work
     struct reader t = {file, size, tokens_at, 0};
     for (uint32_t i = 0; i < tokens; ++i) {
         m->token[i] = string(&t);
-        enter(m->token_slot, m->token_mask, m->token[i], i);
+        enter(m->token, m->token_slot, m->token_mask, i);
     }
     if (merges) {
         m->merges = (uint32_t)merges;
@@ -501,7 +505,7 @@ const char *llm_open(struct llm **out, const void *file, size_t size, void *work
         struct reader g = {file, size, merges_at, 0};
         for (uint32_t i = 0; i < m->merges; ++i) {
             m->merge[i] = string(&g);
-            enter(m->merge_slot, m->merge_mask, m->merge[i], i);
+            enter(m->merge, m->merge_slot, m->merge_mask, i);
         }
     }
     m->end_of_turn = token_of(m, "<|im_end|>", 10);
