@@ -59,10 +59,13 @@ static int width(hal_font f, const char *s)
     return line.width;
 }
 static void plot(void *c, int x, int y, unsigned a) { pixel(x, y, *static_cast<unsigned *>(c), a); }
+static std::string drawn; // every string drawn since a test cleared it
 static void text(hal_font f, int x, int baseline, hal_align align, const char *s, hal_ink ink)
 {
     static text_line line;
     CHECK(!text_layout(face(f), s, TEXT_AUTO, &line));
+    drawn += s;
+    drawn += '\n';
     if (line.missing) { ++missing; std::fprintf(stderr, "no glyph: %s\n", s); }
     unsigned c = color(ink);
     text_render(face(f), &line, align == HAL_LEFT ? x : align == HAL_RIGHT ? x - line.width : x - line.width / 2, baseline, plot, &c);
@@ -128,6 +131,7 @@ static int decode_image(const void *bytes, size_t size, unsigned *out, size_t ma
     const std::string s(static_cast<const char *>(bytes), size);
     *w = *h = 0;
     if (s.find("HUGE") != std::string::npos) return -2;
+    if (s.find("FULL") != std::string::npos) return -3;
     if (s.find("BAD") != std::string::npos) return -1;
     *w = 640; *h = 100;
     CHECK(static_cast<size_t>(*w) * *h <= max);
@@ -491,6 +495,14 @@ int main(int argc, char **argv)
     ui_command(UI_VIEWER, UI_KEY_END); shot("viewer-html-end", UI_VIEWER);
     disk["D:\\Q.HTM"] = "<p>BAD"; ui_view("D:\\Q.HTM"); CHECK(last_log == "viewer refused");
     disk["D:\\T.TXT"] = "plain\r\ntext\n"; ui_view("D:\\T.TXT"); shot("viewer-text", UI_VIEWER);
+    drawn.clear(); shot("viewer-text", UI_VIEWER); CHECK(drawn.find("does not fit") == std::string::npos);
+    std::string many; for (int i = 0; i < 5000; ++i) many += "x\n";
+    disk["D:\\L.TXT"] = many; ui_view("D:\\L.TXT"); drawn.clear(); shot("viewer-cut-lines", UI_VIEWER);
+    CHECK(drawn.find("the rest does not fit") != std::string::npos);
+    disk["D:\\M.TXT"] = std::string(70000, 'y'); ui_view("D:\\M.TXT"); drawn.clear(); shot("viewer-cut-text", UI_VIEWER);
+    CHECK(drawn.find("the rest does not fit") != std::string::npos);
+    disk["D:\\F.PNG"] = "\x89PNG FULL..."; ui_view("D:\\F.PNG"); drawn.clear(); shot("viewer-full", UI_VIEWER);
+    CHECK(drawn.find("not enough memory") != std::string::npos);
     disk["D:\\N.DAT"] = std::string("a\0b", 3); ui_view("D:\\N.DAT"); CHECK(last_log == "viewer refused");
     disk["D:\\Z.DOCX"] = "PK\x03\x04....";
     ui_view("D:\\Z.DOCX"); CHECK(last_log == "viewer archive");

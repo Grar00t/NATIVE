@@ -44,6 +44,38 @@ static void damage(const void *good, size_t size, int rounds)
     }
 }
 
+static unsigned char *chunk(unsigned char *at, const char *type, const void *data, size_t size)
+{
+    for (int i = 0; i < 4; ++i) at[i] = (unsigned char)(size >> (24 - 8 * i));
+    memcpy(at + 4, type, 4);
+    if (size) memcpy(at + 8, data, size);
+    const unsigned long crc = mz_crc32(MZ_CRC32_INIT, at + 4, size + 4);
+    for (int i = 0; i < 4; ++i) at[8 + size + (size_t)i] = (unsigned char)(crc >> (24 - 8 * i));
+    return at + 12 + size;
+}
+
+/* 512 x 384 with 16 bits a channel: what takes the most memory to decode. */
+static void deep_picture(void)
+{
+    enum { ROW = 1 + 512 * 8 };
+    unsigned char *const rows = calloc(384, ROW);
+    static const unsigned char header[13] = {0, 0, 2, 0, 0, 0, 1, 128, 16, 6, 0, 0, 0};
+    size_t packed_size = 0;
+    void *const packed = rows ? tdefl_compress_mem_to_heap(rows, 384 * ROW, &packed_size,
+                                                           TDEFL_WRITE_ZLIB_HEADER | 128) : NULL;
+    unsigned char *const png = packed ? malloc(packed_size + 64) : NULL;
+    if (!png) exit(2);
+    memcpy(png, "\x89PNG\r\n\x1a\n", 8);
+    unsigned char *at = chunk(png + 8, "IHDR", header, sizeof header);
+    at = chunk(at, "IDAT", packed, packed_size);
+    at = chunk(at, "IEND", NULL, 0);
+    int w = 0, h = 0;
+    CHECK(hadeed_image_decode(png, (size_t)(at - png), pixels, MAX_PIXELS, &w, &h) == 0 && w == 512 && h == 384);
+    free(png);
+    mz_free(packed);
+    free(rows);
+}
+
 static void pictures(void)
 {
     static unsigned char rgb[64 * 48 * 3];
@@ -67,6 +99,7 @@ static void pictures(void)
     CHECK(noise && hadeed_image_decode(noise, big_size, pixels, MAX_PIXELS, &w, &h) == 0 && w == 512 && h == 384);
     mz_free(noise);
     free(big);
+    deep_picture();
     mz_free(png);
 }
 

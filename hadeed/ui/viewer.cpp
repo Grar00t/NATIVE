@@ -25,6 +25,7 @@ unsigned char entry_bytes[text_capacity];
 char document[text_capacity]; // lines: a style byte, the text, '\n'
 unsigned pixels[picture_capacity];
 Line lines[line_capacity];
+bool document_cut; // the document holds the first part of the text only
 
 enum class Kind : uint8_t { nothing, message, picture, document, archive, entry };
 
@@ -68,7 +69,7 @@ size_t printable(char *out, size_t used, size_t capacity, const unsigned char *s
         }
         if (c == '\t') { if (used + 1 < capacity) out[used++] = ' '; }
         else if (c >= 0x20 && c != 0x7f && !steers(s + i, n)) {
-            if (used + static_cast<size_t>(n) >= capacity) break;
+            if (used + static_cast<size_t>(n) >= capacity) { document_cut = true; break; }
             for (int k = 0; k < n; ++k) out[used++] = static_cast<char>(s[i + static_cast<size_t>(k)]);
         }
         i += static_cast<size_t>(n);
@@ -196,6 +197,7 @@ private:
     size_t size_ = 0, used_ = 0;
     int top_ = 0, shown_ = 1, selected_ = 0, entries_ = 0, over_ = -1;
     int count_ = 0, wrapped_ = -1, width_ = 0, height_ = 0;
+    bool lines_cut_ = false;
     const char *message_ = nullptr, *message_ar_ = nullptr;
     char name_[HAL_TEXT_CHARS] = {}, entry_name_[HAL_TEXT_CHARS] = {}, info_[HAL_TEXT_CHARS] = {};
 
@@ -221,6 +223,7 @@ private:
     {
         const int result = hal_->decode_image(file, size_, pixels, picture_capacity, &width_, &height_);
         if (result == -2) fail("The picture is larger than 512 x 384.", "الصورة أكبر من 512 × 384.");
+        else if (result == -3) fail("There is not enough memory for this picture.", "لا توجد ذاكرة كافية لهذه الصورة.");
         else if (result || width_ <= 0 || height_ <= 0) fail("The picture is damaged.", "الصورة تالفة.");
         else { kind_ = Kind::picture; hal_->log("viewer picture"); }
     }
@@ -244,8 +247,9 @@ private:
     // may hold direction marks and bytes that are no character.
     void take_lines(size_t size)
     {
-        size_t out = 0;
-        for (size_t at = 0; at < size && out + 3 < sizeof document;) {
+        size_t out = 0, at = 0;
+        document_cut = false;
+        while (at < size && out + 3 < sizeof document) {
             size_t end = at + 1;
             while (end < size && entry_bytes[end] != '\n') ++end;
             document[out++] = static_cast<char>(entry_bytes[at]);
@@ -253,6 +257,8 @@ private:
             document[out++] = '\n';
             at = end + 1;
         }
+        // The decoder leaves out what its own buffer cannot hold.
+        document_cut |= at < size || size + 3 > sizeof entry_bytes;
         used_ = out;
     }
 
@@ -263,13 +269,15 @@ private:
         for (size_t i = 0; i < size; ++i)
             if (!s[i]) { fail("This is not text.", "هذا ليس نصًا."); return; }
         size_t out = 0, start = 0;
+        document_cut = false;
         bool open = false;
         const auto end_line = [&] {
             if (open) document[out++] = '\n';
             open = false;
         };
         const auto run = [&](size_t from, size_t to) {
-            if (from >= to || out + 3 >= sizeof document) return;
+            if (from >= to) return;
+            if (out + 3 >= sizeof document) { document_cut = true; return; }
             if (!open) { document[out++] = 'p'; open = true; }
             out = printable(document, out, sizeof document - 1, s + from, to - from);
         };
@@ -339,10 +347,12 @@ private:
     void wrap(const Graphics &g, int width)
     {
         count_ = 0;
+        lines_cut_ = false;
         wrapped_ = width;
         const unsigned char *const s = reinterpret_cast<const unsigned char *>(document);
         char word[512];
-        for (size_t at = 0; at < used_ && count_ < line_capacity;) {
+        size_t at = 0;
+        while (at < used_ && count_ < line_capacity) {
             const char style = document[at++];
             size_t end = at;
             while (end < used_ && document[end] != '\n') ++end;
@@ -372,8 +382,10 @@ private:
                 lines[count_++] = {static_cast<uint32_t>(at), static_cast<uint16_t>(cut - at), style};
                 at = cut;
             } while (at < end && count_ < line_capacity);
+            lines_cut_ = at < end;
             at = end + 1;
         }
+        lines_cut_ |= at < used_;
         scroll(0);
     }
 
@@ -403,6 +415,7 @@ private:
         } else if (kind_ == Kind::document) {
             number(info_, sizeof info_, static_cast<unsigned long long>(count_));
             append(info_, sizeof info_, pick(" lines", " سطر"));
+            if (document_cut || lines_cut_) append(info_, sizeof info_, pick(", the rest does not fit", "، والباقي لا يتسع"));
         }
     }
 

@@ -13,18 +13,23 @@
 extern "C" {
 #endif
 
-/* The memory the decoders share; codec_arena.c. NULL when it is full. */
-#define CODEC_ARENA_BYTES (2560U * 1024U)
+/* The memory the decoders share; codec_arena.c. NULL when it is full. The
+ * most a picture takes is 3.2 MiB: 512 x 384 PNG with 16 bits a channel, once
+ * as inflated and once as pixels, and the file's own bytes. */
+#define CODEC_ARENA_BYTES (4096U * 1024U)
 /* CODEC_ARENA_BYTES of memory aligned to 16, given once before any decode;
  * until then every allocation fails and the decoders refuse their input. */
 void codec_arena_use(void *memory);
 void codec_arena_reset(void);
+/* Whether a request was refused for lack of room since the reset. */
+int codec_arena_was_full(void);
 void *codec_alloc(size_t size);
 void *codec_realloc(void *ptr, size_t size);
 void codec_free(void *ptr);
 
 /* PNG, JPEG, BMP or GIF into 0xAABBGGRR pixels, at most max_pixels of them.
- * 0 on success, -1 when it is not such a picture, -2 when it is too large. */
+ * 0 on success, -1 when it is not such a picture, -2 when it is too large, -3
+ * when decoding it takes more memory than there is. */
 int hadeed_image_decode(const void *bytes, size_t size, unsigned *pixels, size_t max_pixels,
                         int *width, int *height);
 

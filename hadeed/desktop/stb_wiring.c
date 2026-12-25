@@ -29,7 +29,7 @@ int hadeed_image_decode(const void *bytes, size_t size, unsigned *pixels, size_t
     if (!stbi_info_from_memory(bytes, (int)size, &w, &h, &channels) || w <= 0 || h <= 0) return -1;
     if ((size_t)w > max_pixels / (size_t)h) return -2;
     unsigned char *const rgba = stbi_load_from_memory(bytes, (int)size, &w, &h, &channels, 4);
-    if (!rgba) return -1;
+    if (!rgba) return codec_arena_was_full() ? -3 : -1;
     if (w <= 0 || h <= 0 || (size_t)w > max_pixels / (size_t)h) return -2;
     for (size_t i = 0; i < (size_t)w * (size_t)h; ++i)
         pixels[i] = (unsigned)rgba[4 * i] | (unsigned)rgba[4 * i + 1] << 8 |
