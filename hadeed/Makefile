@@ -17,7 +17,8 @@ KERNEL_LBA := 9
 IMAGE_SECTORS := 2880
 
 CFLAGS := -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -ffreestanding -nostdlib \
-          -fno-stack-protector -fno-pic -mno-red-zone -m64 -mgeneral-regs-only $(EXTRA_CFLAGS)
+          -fno-stack-protector -fno-pic -mno-red-zone -m64 -mgeneral-regs-only \
+          -ffunction-sections $(EXTRA_CFLAGS)
 
 KERNEL_OBJS := \
 	$(BUILD)/kernel_entry.o \
@@ -80,7 +81,7 @@ $(BUILD)/kernel_nvme_ahci.o: kernel/nvme_ahci.c kernel/nvme_ahci.h | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/kernel.elf: $(KERNEL_OBJS) kernel/linker.ld
-	$(LD) -m elf_x86_64 -nostdlib -T kernel/linker.ld -o $@ $(KERNEL_OBJS)
+	$(LD) -m elf_x86_64 -nostdlib --gc-sections -T kernel/linker.ld -o $@ $(KERNEL_OBJS)
 
 $(BUILD)/kernel.bin: $(BUILD)/kernel.elf
 	$(OBJCOPY) -O binary $< $@
