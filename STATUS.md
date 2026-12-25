@@ -30,6 +30,10 @@ is listed apart, under it.
 | Text or cells that were not saved are not dropped without asking: by restart, power off, a new or another document or sheet | `OPEN_ASKS_BEFORE_LOSING_CHANGES`, `DOCUMENT_EDITING_KEYS`, `ui-test` |
 | In Files one click selects and a second opens; a program asks before it runs from there | `HIT_TESTS_RTL`, `HIT_TESTS_LTR`, `FILES_ASKS_BEFORE_RUNNING` |
 | Damaged XML and CSV are refused without reading outside their buffers | `ui-test`, with the address and undefined behaviour sanitizers |
+| The theme, language, time zone, volume and mute are kept on `D:\HADEED.CFG` | `app-test`; restart checked by hand on 2026-12-25 |
+| Self-tests run at boot only with the `opt/hadeed/self-test` flag; a blank disk or none does not stop the boot | `quiet-boot`, `harness-boot` |
+| FAT32 on SATA and NVMe disks, and each partition of an MBR disk, is mounted | `check-storage`, `partition-boot` |
+| Files a Win32 program writes with `CreateFileA` or C streams are on `D:` after it ends | `win32-file-boot` |
 | The network stack leases an address, resolves a name and fetches a page | `net-stack-boot` |
 | The RTL8168 driver follows a model of the chip; QEMU does not have one | `rtl8168-test` |
 | A missing document file is handled without hanging the desktop | `DOCUMENT_MISSING_FILE` |
@@ -60,7 +64,8 @@ and everything added after that commit, the C++ applications included.
 ## Not covered
 
 There is no driver for Wi-Fi, Bluetooth, the GPU or USB storage, no browser and no playback of
-audio or video files. The theme, the language and the time zone are not kept over a restart.
+audio or video files. Settings are not kept without a `D:` that is mounted for writing. A Win32
+program's file holds at most 64 KiB; the call that goes past it fails.
 Pipes pass text, not PowerShell objects. Sheet cells take Latin typing only; Arabic is shown
 when a file holds it. The Terminal and Document windows, the Start menu and the clock panel are
 written in C and do not use the C++ toolkit. There are no user accounts, passwords or screen
