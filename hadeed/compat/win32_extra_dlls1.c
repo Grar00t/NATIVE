@@ -1,5 +1,6 @@
 /* Copyright (c) 2026 Sulaiman Alshammari. MIT; see ../LICENSE. */
 #include "user32_internal.h"
+#include "kernel32_extra.h"
 
 /* Guest memory, which goes away with the guest. */
 static void *guest_alloc(size_t bytes)
@@ -79,10 +80,21 @@ static uint64_t adv_IsTextUnicode(const uint64_t *args) {
     return out ? 1ULL : 0ULL;
 }
 
+/* One process, with one token. It has every right there is, so the only thing
+ * that can be asked of the token is whether it is elevated. */
+#define ADV_TOKEN 0x544F4B01ULL
+#define ADV_TOKEN_ELEVATION 20U
+
+static uint64_t adv_fail(uint32_t error) {
+    win32_set_last_error(win32_runtime_active(), error);
+    return 0ULL;
+}
+
 static uint64_t adv_OpenProcessToken(const uint64_t *args) {
     uint64_t *tok = (uint64_t *)(uintptr_t)args[2];
-    if (!tok) return 0ULL;
-    *tok = 0x544F4B01ULL;
+    if (args[0] != ~0ULL) return adv_fail(WIN32_ERROR_INVALID_HANDLE); /* GetCurrentProcess() */
+    if (!tok) return adv_fail(WIN32_ERROR_INVALID_PARAMETER);
+    *tok = ADV_TOKEN;
     return 1ULL;
 }
 
@@ -92,25 +104,25 @@ static uint64_t adv_GetTokenInformation(const uint64_t *args) {
     uint32_t len = (uint32_t)args[3];
     uint32_t *ret_len = (uint32_t *)(uintptr_t)args[4];
 
-    uint32_t needed = (info_class == 20U) ? 4U : 16U;
-    if (ret_len) *ret_len = needed;
-    if (!info || len < needed) return 0ULL;
-    memset(info, 0, needed);
-    if (info_class == 20U) {
-        *(uint32_t *)info = 1U; /* TokenElevation: elevated */
-    }
+    if (args[0] != ADV_TOKEN) return adv_fail(WIN32_ERROR_INVALID_HANDLE);
+    if (info_class != ADV_TOKEN_ELEVATION) return adv_fail(WIN32_ERROR_NOT_SUPPORTED);
+    if (ret_len) *ret_len = 4U;
+    if (!info || len < 4U) return adv_fail(WIN32_ERROR_INSUFFICIENT_BUFFER);
+    *(uint32_t *)info = 1U;
     return 1ULL;
 }
 
 /* ==================== IMM32.dll ==================== */
+/* There is no input method, so no window has an input context, and what needs
+ * one fails, as on Windows for a window without one. */
 static uint64_t imm_GetContext(const uint64_t *args) {
     (void)args;
-    return 0x494D4D01ULL;
+    return 0ULL;
 }
 
 static uint64_t imm_ReleaseContext(const uint64_t *args) {
     (void)args;
-    return 1ULL;
+    return 0ULL;
 }
 
 static uint64_t imm_GetCompositionStringW(const uint64_t *args) {
@@ -122,17 +134,17 @@ static uint64_t imm_GetCompositionStringW(const uint64_t *args) {
 
 static uint64_t imm_SetCompositionFontA(const uint64_t *args) {
     (void)args;
-    return 1ULL;
+    return 0ULL;
 }
 
 static uint64_t imm_NotifyIME(const uint64_t *args) {
     (void)args;
-    return 1ULL;
+    return 0ULL;
 }
 
 static uint64_t imm_SetCompositionWindow(const uint64_t *args) {
     (void)args;
-    return 1ULL;
+    return 0ULL;
 }
 
 /* ==================== ole32.dll ==================== */
@@ -151,8 +163,18 @@ static uint64_t ole_CoTaskMemFree(const uint64_t *args) {
     return 0ULL;
 }
 
-static uint64_t ole_RegisterDragDrop(const uint64_t *args) { (void)args; return 0ULL; }
-static uint64_t ole_RevokeDragDrop(const uint64_t *args) { (void)args; return 0ULL; }
+/* Nothing can be dragged onto a window, so no drop target is taken. */
+#define OLE_E_NOTIMPL 0x80004001ULL
+#define OLE_DRAGDROP_E_NOTREGISTERED 0x80040100ULL
+#define OLE_DRAGDROP_E_INVALIDHWND 0x80040102ULL
+
+static uint64_t ole_window_or(const uint64_t *args, uint64_t otherwise) {
+    const win32_api_fn_t is_window = w32x_find_user32("IsWindow");
+    const uint64_t window[1] = { args[0] };
+    return is_window && is_window(window) ? otherwise : OLE_DRAGDROP_E_INVALIDHWND;
+}
+static uint64_t ole_RegisterDragDrop(const uint64_t *args) { return ole_window_or(args, OLE_E_NOTIMPL); }
+static uint64_t ole_RevokeDragDrop(const uint64_t *args) { return ole_window_or(args, OLE_DRAGDROP_E_NOTREGISTERED); }
 static uint64_t ole_DoDragDrop(const uint64_t *args) {
     uint32_t *effect = (uint32_t *)(uintptr_t)args[3];
     if (effect) *effect = 0U;
@@ -723,9 +745,10 @@ typedef struct {
     int count;
 } w32_himl_t;
 
+/* No common control class is registered here: a window of one cannot be made. */
 static uint64_t cctl_InitCommonControlsEx(const uint64_t *args) {
     (void)args;
-    return 1ULL;
+    return 0ULL;
 }
 
 static uint64_t cctl_ImageList_Create(const uint64_t *args) {
@@ -740,15 +763,15 @@ static uint64_t cctl_ImageList_Create(const uint64_t *args) {
 
 static uint64_t cctl_ImageList_Destroy(const uint64_t *args) {
     w32_himl_t *iml = (w32_himl_t *)(uintptr_t)args[0];
-    if (iml) guest_free(iml);
+    if (!iml) return 0ULL;
+    guest_free(iml);
     return 1ULL;
 }
 
+/* An image list holds no pictures here, so none can be added. */
 static uint64_t cctl_ImageList_AddMasked(const uint64_t *args) {
-    w32_himl_t *iml = (w32_himl_t *)(uintptr_t)args[0];
-    if (!iml) return (uint64_t)(int64_t)-1;
-    int idx = iml->count++;
-    return (uint64_t)(int64_t)idx;
+    (void)args;
+    return (uint64_t)(int64_t)-1;
 }
 
 static uint64_t cctl_CreateStatusWindowW(const uint64_t *args) {

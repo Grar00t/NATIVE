@@ -360,6 +360,36 @@ static void test_dialogs(void)
     CHECK(points == 120 && height == -16);
 }
 
+/* What is not there says so: no input method, no drag and drop, no common
+ * controls, no pictures in an image list, one question about the token. */
+static void test_absent(void)
+{
+    const uint64_t none[12] = { 0 };
+    CHECK(win32_call_export("imm32.dll", "ImmGetContext", none) == 0);
+    CHECK(win32_call_export("imm32.dll", "ImmNotifyIME", none) == 0);
+    CHECK(win32_call_export("imm32.dll", "ImmSetCompositionWindow", none) == 0);
+    CHECK((uint32_t)win32_call_export("ole32.dll", "RegisterDragDrop", none) == 0x80040102U);
+    CHECK((uint32_t)win32_call_export("ole32.dll", "RevokeDragDrop", none) == 0x80040102U);
+    CHECK(win32_call_export("comctl32.dll", "InitCommonControlsEx", none) == 0);
+    const uint64_t size[12] = { 16, 16, 0, 4, 4 };
+    uint64_t list[12] = { win32_call_export("comctl32.dll", "ImageList_Create", size) };
+    CHECK(list[0] != 0 && (int32_t)win32_call_export("comctl32.dll", "ImageList_AddMasked", list) == -1);
+    CHECK(win32_call_export("comctl32.dll", "ImageList_Destroy", list) == 1);
+
+    uint64_t token = 0;
+    uint32_t info[4] = { 9U, 9U, 9U, 9U }, len = 0U;
+    const uint64_t open[12] = { ~0ULL, 8U, U(&token) };
+    CHECK(win32_call_export("advapi32.dll", "OpenProcessToken", open) == 1 && token != 0);
+    uint64_t ask[12] = { token, 20U, U(info), 4U, U(&len) };
+    CHECK(win32_call_export("advapi32.dll", "GetTokenInformation", ask) == 1 && info[0] == 1U && len == 4U);
+    ask[3] = 2U;
+    CHECK(win32_call_export("advapi32.dll", "GetTokenInformation", ask) == 0 && len == 4U);
+    ask[1] = 1U; /* TokenUser */
+    ask[3] = 16U;
+    CHECK(win32_call_export("advapi32.dll", "GetTokenInformation", ask) == 0 &&
+          win32_get_last_error(win32_runtime_active()) == WIN32_ERROR_NOT_SUPPORTED);
+}
+
 int main(void)
 {
     enum { POOL = 8 << 20 };
@@ -372,6 +402,7 @@ int main(void)
     test_shell();
     test_cpp_string();
     test_dialogs();
+    test_absent();
     for (size_t i = 5U; i < g_tree_n; ++i) free((void *)(uintptr_t)g_tree[i].path);
     free(mem);
     printf("WIN32_DLLS_TEST=%s checks=%d failed=%d\n", g_failed == 0 ? "PASS" : "FAIL", g_checks, g_failed);
