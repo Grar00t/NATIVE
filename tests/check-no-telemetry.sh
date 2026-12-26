@@ -38,12 +38,16 @@ find . \( -path ./.git -o -path '*/.git' -o -path ./autopilot -o -path ./build -
     ! -path ./tests/check-no-telemetry-test.sh -print > "$work/files"
 sed 's|^\./||' "$work/files" | sort > "$work/sorted"
 mv "$work/sorted" "$work/files"
+: > "$work/scan_files"
 while IFS= read -r file; do
     # A link could point outside the tree and hide what a build would read.
     if [ -L "$file" ]; then
         fail "symbolic link is not scanned: $file"
+    else
+        printf '%s\n' "$file" >> "$work/scan_files"
     fi
 done < "$work/files"
+mv "$work/scan_files" "$work/files"
 
 # search CATEGORY GREP_OPTIONS PATTERN: append "category file match" records.
 search() {
