@@ -546,6 +546,23 @@ static const char *after_word(const char *line, const char *word)
     return *line == ' ' ? line + 1 : 0;
 }
 
+static int term_is_ascii(const char *s)
+{
+    for (; *s; ++s) if ((u8)*s >= 0x80U) return 0;
+    return 1;
+}
+
+/* Whether the first strong letter is Arabic or Hebrew (U+0590..U+08FF). */
+static int term_starts_rtl(const char *s)
+{
+    for (const u8 *p = (const u8 *)s; *p; ++p) {
+        if ((*p | 32U) >= 'a' && (*p | 32U) <= 'z') return 0;
+        if (*p >= 0xd6U && *p <= 0xdfU) return 1; /* lead bytes of U+0580..U+07FF */
+        if (*p == 0xe0U && p[1] >= 0xa0U && p[1] <= 0xa3U) return 1; /* U+0800..U+08FF */
+    }
+    return 0;
+}
+
 /* Adds one line to the terminal history, scrolling the oldest away. */
 static void term_line(const char *text, usize n)
 {
@@ -554,13 +571,25 @@ static void term_line(const char *text, usize n)
             for (int j = 0; j <= TERM_COLS; ++j) term_lines[i - 1][j] = term_lines[i][j];
         --term_count;
     }
-    /* The terminal's font holds ASCII only: a tab shows as a space, any other
-     * character as one question mark. */
+    /* UTF-8 is kept whole so Arabic and other scripts show (drawn with the
+     * interface face); a tab shows as a space, other control bytes and broken
+     * sequences as one question mark. A character is never cut at the edge. */
     usize used = 0;
-    for (usize i = 0; i < n && used < TERM_COLS; ++i) {
+    for (usize i = 0; i < n && used < TERM_COLS;) {
         const u8 c = (u8)text[i];
-        if (c == '\r' || (c & 0xc0U) == 0x80U) continue;
-        term_lines[term_count][used++] = c == '\t' ? ' ' : c < ' ' || c > '~' ? '?' : (char)c;
+        if (c == '\r') { ++i; continue; }
+        usize len = c < 0x80U ? 1U : c >= 0xc2U && c <= 0xdfU ? 2U : c >= 0xe0U && c <= 0xefU ? 3U
+                  : c >= 0xf0U && c <= 0xf4U ? 4U : 0U;
+        for (usize k = 1; k < len; ++k)
+            if (i + k >= n || ((u8)text[i + k] & 0xc0U) != 0x80U) len = 0U;
+        if (len <= 1U) {
+            term_lines[term_count][used++] = c == '\t' ? ' ' : c < ' ' || c > '~' ? '?' : (char)c;
+            ++i;
+            continue;
+        }
+        if (used + len > TERM_COLS) break;
+        for (usize k = 0; k < len; ++k) term_lines[term_count][used++] = text[i + k];
+        i += len;
     }
     term_lines[term_count][used] = '\0';
     ++term_count;
@@ -2613,9 +2642,26 @@ static void term_ai(const char *arg)
     name[n] = '\0';
     const char *words = arg + n;
     while (*words == ' ') ++words;
-    if (!n || !*words) { term_print("usage: ai <model.gguf> <words>"); return; }
+    if (!n || !*words) { term_print("usage: ai <model.gguf> <words | @file>"); return; }
     const struct fat32_fs *fs = drive_path(name, path, sizeof path);
     if (!fs) { term_print("that drive has no mounted FAT32 volume"); return; }
+    /* @NAME takes the question from a text file, so a question in Arabic (or
+     * any script the terminal keyboard does not type) can be asked. */
+    static char asked[3 * 256];
+    if (words[0] == '@') {
+        char qpath[TERM_COLS + 4];
+        const struct fat32_fs *qfs = drive_path(words + 1, qpath, sizeof qpath);
+        size_t got = 0U;
+        if (!qfs || fat32_read_file(qfs, qpath, (u8 *)asked, sizeof asked - 1U, &got) != FAT32_OK) {
+            term_print("ai: cannot read the question file");
+            return;
+        }
+        while (got && (asked[got - 1U] == '\n' || asked[got - 1U] == '\r')) --got;
+        asked[got] = '\0';
+        if (!got) { term_print("ai: the question file is empty"); return; }
+        term_print(asked);
+        words = asked;
+    }
     struct fat32_dirent entry;
     if (fat32_stat(fs, path, &entry) != FAT32_OK || !entry.size) {
         term_print("ai: no such model file");
@@ -3779,9 +3825,16 @@ static void draw_terminal(const struct desktop_input *input)
     /* A window that grew may show the oldest line already. */
     const int rows = term_rows(), last = term_count - rows - term_back, first = last > 0 ? last : 0;
     for (int i = first; i < term_count && i < first + rows; ++i, baseline += TERM_LINE)
-        if (term_lines[i][0])
-            write_text_in(&face_mono, left, baseline, ALIGN_LEFT, TEXT_LTR, term_lines[i],
-                          after_word(term_lines[i], "hadeed>") ? PAL->term_prompt : PAL->term_fg);
+        if (term_lines[i][0]) {
+            const u32 color = after_word(term_lines[i], "hadeed>") ? PAL->term_prompt : PAL->term_fg;
+            if (term_is_ascii(term_lines[i]))
+                write_text_in(&face_mono, left, baseline, ALIGN_LEFT, TEXT_LTR, term_lines[i], color);
+            else if (term_starts_rtl(term_lines[i])) /* an Arabic line reads from the right edge */
+                write_text_in(&face_ui, r.x + r.w - TEXT_INSET, baseline, ALIGN_RIGHT, TEXT_AUTO,
+                              term_lines[i], color);
+            else
+                write_text_in(&face_ui, left, baseline, ALIGN_LEFT, TEXT_AUTO, term_lines[i], color);
+        }
     write_text_in(&face_mono, left, baseline, ALIGN_LEFT, TEXT_LTR, "hadeed>", PAL->term_prompt);
     const int input_x = left + mono_width("hadeed> ");
     /* A line longer than the window scrolls sideways to keep the caret in it. */

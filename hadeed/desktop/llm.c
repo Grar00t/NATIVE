@@ -189,7 +189,7 @@ struct slot { uint32_t id; }; /* index + 1; 0 is empty */
 
 struct llm {
     int layers, width, hidden, heads, kv_heads, head_width, rope_width, context, vocabulary;
-    int position, byte_pairs, add_bos, bos, eos, end_of_turn, frame_start;
+    int position, byte_pairs, chunk_rules, add_bos, bos, eos, end_of_turn, frame_start;
     float epsilon, rope_base;
     struct tensor embedding, norm, output;
     struct layer layer[LAYERS_MAX];
@@ -361,7 +361,7 @@ const char *llm_open(struct llm **out, const void *file, size_t size, void *work
     uint64_t layers = 0, width = 0, hidden = 0, heads = 0, kv_heads = 0, rope = 0, context = 0;
     uint64_t alignment = 32, tokens = 0, merges = 0, bos = 1, eos = 2;
     size_t tokens_at = 0, merges_at = 0;
-    struct text architecture = {0, 0}, tokenizer = {0, 0};
+    struct text architecture = {0, 0}, tokenizer = {0, 0}, pre = {0, 0};
     for (uint64_t k = 0; k < keys && !r.bad; ++k) {
         const struct text key = string(&r);
         const uint32_t type = (uint32_t)number(&r, 4);
@@ -369,6 +369,7 @@ const char *llm_open(struct llm **out, const void *file, size_t size, void *work
             const struct text value = string(&r);
             if (is(key, "general.architecture")) architecture = value;
             else if (is(key, "tokenizer.ggml.model")) tokenizer = value;
+            else if (is(key, "tokenizer.ggml.pre")) pre = value;
         } else if (type == 9) {
             const uint32_t each = (uint32_t)number(&r, 4);
             const uint64_t n = number(&r, 8);
@@ -431,6 +432,7 @@ const char *llm_open(struct llm **out, const void *file, size_t size, void *work
     m->context = context > LLM_CONTEXT_MAX ? LLM_CONTEXT_MAX : (int)context;
     m->vocabulary = (int)tokens;
     m->byte_pairs = is(tokenizer, "gpt2");
+    m->chunk_rules = m->byte_pairs && is(pre, "niyah-v2");
     if (!m->byte_pairs && !is(tokenizer, "llama")) return "this tokenizer is not supported";
     if (!m->byte_pairs && (!m->score || !m->kind)) return "the tokenizer is incomplete";
     if (m->add_bos < 0) m->add_bos = !m->byte_pairs;
@@ -792,6 +794,117 @@ static int words(struct llm *m, const char *s, int *tokens, int capacity, int us
     return used;
 }
 
+
+/* ---- Niyah v2 chunk rules (engine/docs/TOKENIZER_V2.md, rules number 1):
+ * text is cut into chunks before merging and a merge never crosses one. */
+
+enum { C_LETTER, C_DIGIT, C_SPACE, C_NEWLINE, C_PUNCT, C_SINGLE };
+#define CHUNK_MAX 128
+#define NOT_A_CHAR 0xffffffffU
+
+/* One character from s; its length (1..4). Anything malformed, overlong, a
+ * surrogate or above U+10FFFF is one byte that is not a character. */
+static int character(const unsigned char *s, uint32_t *code)
+{
+    const unsigned b = s[0];
+    int length;
+    unsigned low = 0x80, high = 0xbf;
+    uint32_t c;
+    if (b < 0x80) { *code = b; return 1; }
+    if (b >= 0xc2 && b <= 0xdf) { length = 2; c = b & 0x1f; }
+    else if (b >= 0xe0 && b <= 0xef) { length = 3; c = b & 0x0f; if (b == 0xe0) low = 0xa0; if (b == 0xed) high = 0x9f; }
+    else if (b >= 0xf0 && b <= 0xf4) { length = 4; c = b & 0x07; if (b == 0xf0) low = 0x90; if (b == 0xf4) high = 0x8f; }
+    else { *code = NOT_A_CHAR; return 1; }
+    for (int i = 1; i < length; ++i) {
+        const unsigned x = s[i]; /* the terminating zero fails this test */
+        if (i == 1 ? (x < low || x > high) : (x < 0x80 || x > 0xbf)) { *code = NOT_A_CHAR; return 1; }
+        c = c << 6 | (x & 0x3f);
+    }
+    *code = c;
+    return length;
+}
+
+static int kind_of(uint32_t c)
+{
+    if (c == NOT_A_CHAR) return C_SINGLE;
+    if (c < 0x80) {
+        if (c == '\n' || c == '\r') return C_NEWLINE;
+        if (c == ' ' || c == '\t' || c == 0x0b || c == 0x0c) return C_SPACE;
+        if (c >= '0' && c <= '9') return C_DIGIT;
+        if ((c | 32) >= 'a' && (c | 32) <= 'z') return C_LETTER;
+        if (c == '_') return C_LETTER;
+        return c >= 0x21 && c <= 0x7e ? C_PUNCT : C_SINGLE;
+    }
+    if (c <= 0x9f) return C_SINGLE;
+    if (c == 0xa0) return C_SPACE;
+    if (c <= 0xbf || c == 0xd7 || c == 0xf7) return C_PUNCT;
+    if ((c >= 0x660 && c <= 0x669) || (c >= 0x6f0 && c <= 0x6f9)) return C_DIGIT;
+    if (c == 0x60c || c == 0x60d || c == 0x61b || c == 0x61e || c == 0x61f ||
+        (c >= 0x66a && c <= 0x66d) || c == 0x6d4) return C_PUNCT;
+    if (c >= 0x2000 && c <= 0x206f) {
+        if (c <= 0x200b || c == 0x205f) return C_SPACE;
+        if (c == 0x200c || c == 0x200d) return C_LETTER;
+        if (c == 0x2028 || c == 0x2029) return C_NEWLINE;
+        if (c == 0x200e || c == 0x200f || (c >= 0x202a && c <= 0x202e) || c >= 0x2060) return C_SINGLE;
+        return C_PUNCT;
+    }
+    if (c == 0x3000) return C_SPACE;
+    if (c >= 0x3001 && c <= 0x3003) return C_PUNCT;
+    if (c == 0xfeff) return C_SINGLE;
+    if (c >= 0xff10 && c <= 0xff19) return C_DIGIT;
+    if ((c >= 0xff01 && c <= 0xff0f) || (c >= 0xff1a && c <= 0xff20) ||
+        (c >= 0xff3b && c <= 0xff40) || (c >= 0xff5b && c <= 0xff65)) return C_PUNCT;
+    return C_LETTER;
+}
+
+/* Where a run of `kind` starting at s[from] ends: at another kind, after
+ * `most` characters, or before it would pass `bytes` bytes from s[from]. */
+static int run_end(const char *s, int from, int kind, int bytes, int most)
+{
+    int at = from, count = 0;
+    while (s[at] && count < most) {
+        uint32_t c;
+        const int n = character((const unsigned char *)s + at, &c);
+        if (kind_of(c) != kind || at + n - from > bytes) break;
+        at += n;
+        ++count;
+    }
+    return at;
+}
+
+static int next_is_letter(const char *s)
+{
+    uint32_t c;
+    return *s && (character((const unsigned char *)s, &c), kind_of(c) == C_LETTER);
+}
+
+/* Length of the chunk at s (s is not empty). A space before a letter leads it. */
+static int chunk_length(const char *s)
+{
+    uint32_t c;
+    const int n = character((const unsigned char *)s, &c);
+    const int kind = kind_of(c);
+    if (kind == C_SINGLE) return n;
+    if (kind == C_DIGIT) return run_end(s, 0, C_DIGIT, CHUNK_MAX, 3);
+    if (kind == C_SPACE) {
+        if (s[0] == ' ' && next_is_letter(s + 1)) return run_end(s, 1, C_LETTER, CHUNK_MAX - 1, 1 << 30);
+        const int end = run_end(s, 0, C_SPACE, CHUNK_MAX, 1 << 30);
+        if (end > 1 && s[end - 1] == ' ' && next_is_letter(s + end)) return end - 1;
+        return end;
+    }
+    return run_end(s, 0, kind, CHUNK_MAX, 1 << 30);
+}
+
+static int chunks(struct llm *m, const char *s, int *tokens, int capacity, int used)
+{
+    for (int i = 0; s[i] && used >= 0;) {
+        const int n = chunk_length(s + i);
+        used = pairs(m, s + i, n, tokens, capacity, used);
+        i += n;
+    }
+    return used;
+}
+
 int llm_prompt(struct llm *m, const char *text, int *tokens, int capacity)
 {
     int length = 0;
@@ -799,6 +912,7 @@ int llm_prompt(struct llm *m, const char *text, int *tokens, int capacity)
     int used = 0;
     if (m->add_bos && m->bos >= 0) used = add(tokens, capacity, used, m->bos);
     if (!m->byte_pairs) return pieces(m, text, tokens, capacity, used);
+    if (m->chunk_rules) return chunks(m, text, tokens, capacity, used);
     if (m->frame_start < 0 || m->end_of_turn < 0) return words(m, text, tokens, capacity, used);
     /* A chat model expects the ChatML frame. */
     used = add(tokens, capacity, used, m->frame_start);
