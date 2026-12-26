@@ -4,7 +4,7 @@
 #define E820_ENTRIES_ADDR 0x5010UL
 #define E820_USABLE 1U
 /* The end the linker script and boot/uefi/loader.c reserve for the kernel. */
-#define LOW_RESERVED_END 0x01000000UL
+#define LOW_RESERVED_END 0x00800000UL
 #define PML4_ADDR 0x00009000UL
 #define PTE_PRESENT 0x001UL
 #define PTE_WRITE 0x002UL

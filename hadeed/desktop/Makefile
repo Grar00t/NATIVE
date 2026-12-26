@@ -20,9 +20,9 @@ KERNEL_LBA := 9
 #   kernel.bin leaves 7 MiB for .bss/.idt/.m4meta/.m4pt (currently ~3.72 MiB).
 # - hadeed-desktop.img has no FAT32/partition table: sector 0 is boot.bin, sectors 1..8
 #   are stage1.pad, sectors 9..16392 hold up to 8 MiB kernel.pad, with 7 spare sectors.
-KERNEL_MAX_BYTES := 8388608
-KERNEL_MAX_SECTORS := 16384
-IMAGE_SECTORS := 16400
+KERNEL_MAX_BYTES := 2097152
+KERNEL_MAX_SECTORS := 4096
+IMAGE_SECTORS := 4112
 
 CFLAGS := -std=c11 -Oz -ffunction-sections -fdata-sections -Wall -Wextra -Wpedantic -Werror \
           -ffreestanding -nostdlib -fno-builtin -fno-stack-protector \
