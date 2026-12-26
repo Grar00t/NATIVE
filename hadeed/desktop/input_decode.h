@@ -30,12 +30,15 @@ struct input_key_event {
     unsigned char locks;     /* INPUT_LOCK_* after this event */
 };
 
-/* dy grows downwards, as screen rows do. edge is set when buttons differ
- * from the packet before, so the consumer can stop at each click. */
+/* dy grows downwards, as screen rows do. When absolute is set, dx and dy are
+ * normalized screen coordinates in 0..INPUT_ABS_MAX. edge is set when buttons
+ * differ from the packet before, so the consumer can stop at each click. */
+#define INPUT_ABS_MAX 32767
 struct input_mouse_packet {
     int dx, dy;
     unsigned char buttons;
     unsigned char edge;
+    unsigned char absolute;
 };
 
 /* Per USB keyboard: the last accepted boot report. */
@@ -88,6 +91,8 @@ void input_queue_hid_keyboard(struct input_queue *queue,
 /* Pointer movement and buttons (bit 0 left, 1 right, 2 middle) already read
  * from a report. */
 void input_queue_mouse(struct input_queue *queue, int dx, int dy, unsigned buttons);
+/* Absolute pointer coordinates in 0..INPUT_ABS_MAX and buttons (bits 0..2). */
+void input_queue_mouse_abs(struct input_queue *queue, int abs_x, int abs_y, unsigned buttons);
 /* A USB boot mouse report: buttons, dx, dy (signed bytes). */
 void input_queue_hid_mouse(struct input_queue *queue,
                            const unsigned char *report, unsigned len);
@@ -106,8 +111,15 @@ static inline void input_queue_drain_mouse(struct input_queue *queue,
 {
     struct input_mouse_packet packet;
     while (input_queue_pop_mouse(queue, &packet)) {
-        state->x += packet.dx;
-        state->y += packet.dy;
+        if (packet.absolute) {
+            const int ax = packet.dx < 0 ? 0 : packet.dx > INPUT_ABS_MAX ? INPUT_ABS_MAX : packet.dx;
+            const int ay = packet.dy < 0 ? 0 : packet.dy > INPUT_ABS_MAX ? INPUT_ABS_MAX : packet.dy;
+            state->x = width > 1U ? (int)((unsigned long)ax * (width - 1U) / INPUT_ABS_MAX) : 0;
+            state->y = height > 1U ? (int)((unsigned long)ay * (height - 1U) / INPUT_ABS_MAX) : 0;
+        } else {
+            state->x += packet.dx;
+            state->y += packet.dy;
+        }
         if (state->x < 0) state->x = 0;
         if (state->y < 0) state->y = 0;
         if ((unsigned)state->x >= width) state->x = (int)width - 1;

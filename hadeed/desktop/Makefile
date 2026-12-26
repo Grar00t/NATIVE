@@ -12,7 +12,17 @@ BUILD := build/desktop
 IMAGE := $(BUILD)/hadeed-desktop.img
 STAGE1_BYTES := 4096
 KERNEL_LBA := 9
-IMAGE_SECTORS := 2880
+# Safe kernel.bin ceiling: 8 MiB (16384 sectors), loaded at 0x00100000..0x00900000.
+# - stage1.asm uses a 24-bit INT 15h AH=87h move_dest base (strict ceiling 0x01000000 = 16 MiB,
+#   max 15 MiB from 0x00100000) and a 16-bit KERNEL_SECTORS count (max 65535 sectors).
+# - desktop/linker.ld, kernel/memory.c (LOW_RESERVED_END) and boot/uefi/loader.c
+#   (KERNEL_RESERVED_END) all reserve 0x00100000..0x01000000 (15 MiB total), so an 8 MiB
+#   kernel.bin leaves 7 MiB for .bss/.idt/.m4meta/.m4pt (currently ~3.72 MiB).
+# - hadeed-desktop.img has no FAT32/partition table: sector 0 is boot.bin, sectors 1..8
+#   are stage1.pad, sectors 9..16392 hold up to 8 MiB kernel.pad, with 7 spare sectors.
+KERNEL_MAX_BYTES := 8388608
+KERNEL_MAX_SECTORS := 16384
+IMAGE_SECTORS := 16400
 
 CFLAGS := -std=c11 -Oz -ffunction-sections -fdata-sections -Wall -Wextra -Wpedantic -Werror \
           -ffreestanding -nostdlib -fno-builtin -fno-stack-protector \
@@ -26,7 +36,7 @@ CXXFLAGS := $(filter-out -std=c11 -Wpedantic,$(CFLAGS)) -std=c++20 -fno-exceptio
             -fno-threadsafe-statics -Iui
 
 C_SOURCES := kernel/idt.c kernel/pic.c kernel/pit.c kernel/memory.c \
-             kernel/heap.c kernel/ata.c kernel/fat32.c kernel/pci.c kernel/pci_cfg.c kernel/disk.c kernel/ahci.c kernel/nvme.c kernel/delay.c kernel/acpi_power.c kernel/power.c kernel/hid_mouse.c kernel/xhci.c \
+             kernel/heap.c kernel/ata.c kernel/fat32.c kernel/pci.c kernel/pci_cfg.c kernel/disk.c kernel/ahci.c kernel/nvme.c kernel/virtio_blk.c kernel/delay.c kernel/acpi_power.c kernel/power.c kernel/hid_mouse.c kernel/xhci.c \
              desktop/document.c desktop/media.c desktop/shell_line.c desktop/shell_text.c desktop/main.c desktop/input.c desktop/input_decode.c desktop/wm.c desktop/window_manager.c desktop/win32_input.c desktop/pe_info.c desktop/codec_arena.c desktop/llm.c desktop/third_party_wiring.c desktop/plutovg_stubs.c \
              kernel/native_object.c tests/exclusive_harness.c tests/fat32_persist.c \
              kernel/user_mode.c kernel/net_stack.c kernel/dhcp.c kernel/tcp.c kernel/dns.c kernel/http.c kernel/net_dev.c kernel/e1000.c kernel/rtl8168.c kernel/virtio_net.c kernel/virtio_pci.c kernel/virtio_snd.c kernel/dma.c kernel/fw_cfg.c \
@@ -76,7 +86,7 @@ $(BUILD)/desktop/archive_wiring.o: CFLAGS += -isystem vendor/miniz -DMINIZ_NO_ST
 CODEC_OBJS := $(BUILD)/desktop/lexbor_port.o $(BUILD)/desktop/archive_wiring.o
 TEXT_OBJS := $(BUILD)/desktop/text/text.o $(TEXT_GEN)/sheenbidi.o
 
-$(BUILD)/desktop/main.o: CFLAGS += -Idesktop/text -I$(TEXT_GEN) -Icompat -Iui
+$(BUILD)/desktop/main.o: CFLAGS += -Idesktop/text -I$(TEXT_GEN) -Icompat -Iui -DKERNEL_FILE_LIMIT=$(KERNEL_MAX_BYTES)UL -DDESKTOP_IMAGE_SECTORS=$(IMAGE_SECTORS)ULL
 $(BUILD)/desktop/pe_info.o: CFLAGS += -Icompat
 $(BUILD)/desktop/main.o: desktop/codecs.h desktop/hal.inc ui/ui.h ui/hal.h desktop/input.h desktop/shell_line.h desktop/shell_text.h desktop/rtc.h desktop/theme.h desktop/layout.h desktop/icon_grid.h desktop/third_party/olive.c \
                          desktop/text/text.h $(TEXT_GEN)/atlas.h $(BUILD)/icons.h \
@@ -116,12 +126,12 @@ $(BUILD)/kernel.elf: $(OBJECTS) $(TEXT_OBJS) $(MINIZ_OBJS) $(STB_OBJS) $(LEXBOR_
 $(BUILD)/kernel.bin: $(BUILD)/kernel.elf
 	$(OBJCOPY) -O binary $< $@
 	@test $$(wc -c < $@) -gt 0
-	@test $$(wc -c < $@) -le 1048576
+	@test $$(wc -c < $@) -le $(KERNEL_MAX_BYTES)
 
 $(BUILD)/stage1.o: desktop/stage1.asm desktop/vbe.inc $(BUILD)/kernel.bin
 	@set -eu; bytes=$$(wc -c < $(BUILD)/kernel.bin); \
 	sectors=$$(( (bytes + 511) / 512 )); \
-	test $$sectors -gt 0; test $$sectors -le 2048; \
+	test $$sectors -gt 0; test $$sectors -le $(KERNEL_MAX_SECTORS); \
 	$(AS) --64 --defsym KERNEL_SECTORS=$$sectors $< -o $@
 
 $(BUILD)/stage1.bin: $(BUILD)/stage1.o
@@ -369,7 +379,7 @@ $(BUILD)/fat32-persist-host: tests/fat32_persist_host.c tests/fat32_persist.h
 
 # Writes to a scratch copy of the D: image in one boot, checks the image on
 # the host, then reads it in a second boot. Once for each disk controller.
-FAT32_PERSIST_DISKS := ata ahci nvme
+FAT32_PERSIST_DISKS := ata ahci nvme virtio
 .PHONY: fat32-persist-boot
 fat32-persist-boot: $(IMAGE) $(BUILD)/fat32-d.img $(BUILD)/fat32-persist-host
 	@set -eu; b=$(abspath $(BUILD)); golden=$$(sha256sum < $$b/fat32-d.img); \
@@ -380,6 +390,7 @@ fat32-persist-boot: $(IMAGE) $(BUILD)/fat32-d.img $(BUILD)/fat32-persist-host
 	ata) disk="-drive file=$$img,format=raw,if=ide,index=1,media=disk";; \
 	ahci) disk="-drive file=$$img,format=raw,if=none,id=d0 -device ich9-ahci,id=ahci -device ide-hd,drive=d0,bus=ahci.0 -fw_cfg name=opt/hadeed/storage-rw,string=1";; \
 	nvme) disk="-drive file=$$img,format=raw,if=none,id=d0 -device nvme,drive=d0,serial=d0 -fw_cfg name=opt/hadeed/storage-rw,string=1";; \
+	virtio) disk="-drive file=$$img,format=raw,if=none,id=d0 -device virtio-blk-pci,drive=d0,disable-legacy=on -fw_cfg name=opt/hadeed/storage-rw,string=1";; \
 	esac; \
 	for step in write verify; do \
 	log=$$b/fat32-persist-$$dev-$$step.log; : > $$log; \
@@ -415,6 +426,7 @@ RUN_DISK ?= build/run-d.img
 RUN_FLAGS ?=
 RUN_MACHINE := -machine pc,accel=tcg -m 64M -vga std -boot c \
     -drive file=$(IMAGE),format=raw,if=ide,index=0,media=disk,snapshot=on \
+    -device qemu-xhci -device usb-tablet \
     -display gtk -serial none -monitor none -debugcon stdio \
     -global isa-debugcon.iobase=0xe9
 $(RUN_DISK): | $(BUILD)/fat32-d.img
@@ -425,13 +437,36 @@ run: $(IMAGE) $(RUN_DISK)
 	    -drive file=$(RUN_DISK),format=raw,if=ide,index=1,media=disk \
 	    -fw_cfg name=opt/hadeed/storage-rw,string=1 $(RUN_FLAGS)
 
+# Same desktop with real host duplex audio (speaker + microphone).
+# Pick backend with AUDIO=pipewire|pa|alsa (auto-detected if unset), and
+# device with AUDIO_DEV=hda|virtio (default: hda-duplex).
+AUDIO ?= auto
+AUDIO_DEV ?= hda
+run-audio: $(IMAGE) $(RUN_DISK)
+	@set -eu; backend="$(AUDIO)"; \
+	if [ "$$backend" = "auto" ]; then \
+	    if [ -n "$${PIPEWIRE_REMOTE:-}" ] || [ -S "$${XDG_RUNTIME_DIR:-/run/user/$$(id -u)}/pipewire-0" ]; then backend=pipewire; \
+	    elif [ -S "$${XDG_RUNTIME_DIR:-/run/user/$$(id -u)}/pulse/native" ]; then backend=pa; \
+	    else backend=alsa; fi; \
+	fi; \
+	case "$(AUDIO_DEV)" in \
+	    virtio) adev="-device virtio-sound-pci,audiodev=snd0" ;; \
+	    hda)    adev="-device intel-hda -device hda-duplex,audiodev=snd0" ;; \
+	    *) echo "run-audio: AUDIO_DEV must be hda or virtio" >&2; exit 2 ;; \
+	esac; \
+	echo "run-audio: dev=$(AUDIO_DEV) backend=$$backend"; \
+	exec $(QEMU) $(RUN_MACHINE) -nic user,model=e1000 \
+	    -drive file=$(RUN_DISK),format=raw,if=ide,index=1,media=disk \
+	    -fw_cfg name=opt/hadeed/storage-rw,string=1 \
+	    $$adev -audiodev $$backend,id=snd0 $(RUN_FLAGS)
+
 # The boot disk alone: no D:, no network, nothing kept.
 run-minimal: $(IMAGE)
 	$(QEMU) $(RUN_MACHINE) -nic none -no-reboot $(RUN_FLAGS)
 
 -include $(OBJECTS:.o=.d)
 
-.PHONY: all check run run-minimal rtc-test app-test test-probes win32-input-test
+.PHONY: all check run run-audio run-minimal rtc-test app-test test-probes win32-input-test
 
 
 $(BUILD)/desktop/third_party_wiring.o: CFLAGS += -Wno-pedantic -Wno-unused-parameter -Wno-unused-variable -Wno-missing-field-initializers -Wno-sign-compare -Wno-unused-function -Wno-implicit-function-declaration -Wno-int-conversion -msse2

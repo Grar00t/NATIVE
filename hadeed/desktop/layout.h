@@ -73,7 +73,7 @@
 #define PANEL_WEEK_DAYS 7
 #define PANEL_WEEKS 6
 #define PANEL_HEAD_H 34
-#define PANEL_ROWS 3
+#define PANEL_ROWS 4
 #define PANEL_ROW_H 34
 #define PANEL_POWER_H 32
 #define PANEL_BUTTON 24
@@ -90,11 +90,11 @@
 #define NOTICE_INSET 12
 
 /* Fixed taskbar slots: the start button at the leading edge and the tray
- * (language, theme, clock) at the trailing edge. The tabs share the space
+ * (mic, language, theme, clock) at the trailing edge. The tabs share the space
  * between them. */
-enum task_slot { TASK_START, TASK_LANGUAGE, TASK_THEME, TASK_CLOCK, TASK_SLOT_COUNT };
+enum task_slot { TASK_START, TASK_MIC, TASK_LANGUAGE, TASK_THEME, TASK_CLOCK, TASK_SLOT_COUNT };
 #define TASK_TABS_X 112
-#define TASK_TABS_END 248 /* from the trailing edge */
+#define TASK_TABS_END 280 /* from the trailing edge */
 #define TASK_TAB_W 144
 #define TASK_TAB_GAP 4
 
@@ -113,8 +113,9 @@ static inline struct box layout_task_box(int slot, int fb_w, int fb_h, int rtl)
 {
     /* {leading x or distance of the right edge from fb_w, width} */
     static const struct { int at, w, trailing; } slots[TASK_SLOT_COUNT] = {
-        [TASK_START] = {4, 104, 0},     [TASK_LANGUAGE] = {196, 44, 1},
-        [TASK_THEME] = {104, 88, 1},    [TASK_CLOCK] = {4, 96, 1},
+        [TASK_START] = {4, 104, 0},     [TASK_MIC] = {244, 32, 1},
+        [TASK_LANGUAGE] = {196, 44, 1}, [TASK_THEME] = {104, 88, 1},
+        [TASK_CLOCK] = {4, 96, 1},
     };
     if (slot < 0 || slot >= TASK_SLOT_COUNT) return (struct box){0, 0, 0, 0};
     const int x = slots[slot].trailing ? fb_w - slots[slot].at - slots[slot].w : slots[slot].at;
@@ -213,6 +214,15 @@ static inline struct box panel_sound_box(struct box panel, int button, int rtl)
 {
     static const struct { int at, w; } buttons[3] = {{88 + 2 * PANEL_GAP + 24, 24}, {88 + PANEL_GAP, 24}, {0, 88}};
     const int y = PANEL_ROWS_Y + PANEL_ROW_H + (PANEL_ROW_H - PANEL_BUTTON) / 2;
+    return box_inside(panel, (struct box){PANEL_W - PANEL_PAD - buttons[button].at - buttons[button].w,
+                                          y, buttons[button].w, PANEL_BUTTON}, rtl);
+}
+
+/* Monitor (0) and Start/Stop (1) at the trailing end of the mic row. */
+static inline struct box panel_mic_box(struct box panel, int button, int rtl)
+{
+    static const struct { int at, w; } buttons[2] = {{64 + PANEL_GAP, 56}, {0, 64}};
+    const int y = PANEL_ROWS_Y + 2 * PANEL_ROW_H + (PANEL_ROW_H - PANEL_BUTTON) / 2;
     return box_inside(panel, (struct box){PANEL_W - PANEL_PAD - buttons[button].at - buttons[button].w,
                                           y, buttons[button].w, PANEL_BUTTON}, rtl);
 }

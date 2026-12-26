@@ -13,6 +13,8 @@
 #define ITEM_REPORT_SIZE 0x74U
 #define ITEM_REPORT_ID 0x84U
 #define ITEM_REPORT_COUNT 0x94U
+#define ITEM_LOGICAL_MIN 0x14U
+#define ITEM_LOGICAL_MAX 0x24U
 #define ITEM_PUSH 0xa4U
 #define ITEM_POP 0xb4U
 #define ITEM_USAGE 0x08U
@@ -36,11 +38,21 @@
 
 struct parser {
     uint32_t page, size, count;
+    int32_t log_min, log_max;
+    int have_min, have_max;
     uint32_t usage[USAGE_LIST], usages;
     uint32_t usage_min, usage_max;
     int have_range;
     uint32_t bit;
 };
+
+static int32_t item_signed(uint32_t value, unsigned bytes)
+{
+    if (!bytes) return 0;
+    if (bytes >= 4U) return (int32_t)value;
+    const uint32_t sign = 1U << (bytes * 8U - 1U);
+    return (int32_t)(value ^ sign) - (int32_t)sign;
+}
 
 static uint32_t field_usage(const struct parser *p, uint32_t index)
 {
@@ -52,10 +64,11 @@ static uint32_t field_usage(const struct parser *p, uint32_t index)
     return p->usage[index < p->usages ? index : p->usages - 1U];
 }
 
-static void take_field(struct hid_mouse_layout *out, uint32_t usage, uint32_t flags,
-                       uint32_t bit, uint32_t size)
+static void take_field(struct hid_mouse_layout *out, const struct parser *p,
+                       uint32_t usage, uint32_t flags, uint32_t bit, uint32_t size, int absolute)
 {
     const uint32_t page = usage >> 16, id = usage & 0xffffU;
+    const int is_rel = (flags & INPUT_RELATIVE) != 0U;
     if (page == PAGE_BUTTON && size == 1U) {
         if (id == 1U && !out->buttons) {
             out->button_bit = (uint16_t)bit;
@@ -64,19 +77,26 @@ static void take_field(struct hid_mouse_layout *out, uint32_t usage, uint32_t fl
                    bit == (uint32_t)out->button_bit + out->buttons) {
             ++out->buttons;
         }
-    } else if (page == PAGE_DESKTOP && (flags & INPUT_RELATIVE) && size >= 2U &&
+    } else if (page == PAGE_DESKTOP && (absolute ? !is_rel : is_rel) && size >= 2U &&
                size <= AXIS_BITS_MAX) {
+        const int32_t lo = p->have_min ? p->log_min : 0;
+        const int32_t hi = p->have_max ? p->log_max : (int32_t)((1U << size) - 1U);
         if (id == USAGE_X && !out->x_bits) {
             out->x_bit = (uint16_t)bit;
             out->x_bits = (uint8_t)size;
+            out->x_min = lo;
+            out->x_max = hi;
         } else if (id == USAGE_Y && !out->y_bits) {
             out->y_bit = (uint16_t)bit;
             out->y_bits = (uint8_t)size;
+            out->y_min = lo;
+            out->y_max = hi;
         }
     }
 }
 
-int hid_mouse_parse(const uint8_t *d, unsigned length, struct hid_mouse_layout *out)
+static int parse_pointer(const uint8_t *d, unsigned length, struct hid_mouse_layout *out,
+                         int absolute)
 {
     struct parser p = {0};
     struct hid_mouse_layout found = {0};
@@ -94,8 +114,23 @@ int hid_mouse_parse(const uint8_t *d, unsigned length, struct hid_mouse_layout *
         case ITEM_USAGE_PAGE: p.page = value & 0xffffU; break;
         case ITEM_REPORT_SIZE: p.size = value; break;
         case ITEM_REPORT_COUNT: p.count = value; break;
+        case ITEM_LOGICAL_MIN:
+            p.log_min = item_signed(value, bytes);
+            p.have_min = 1;
+            break;
+        case ITEM_LOGICAL_MAX:
+            /* HID Logical Maximum is unsigned when Logical Minimum is >= 0
+             * (e.g. 0x7fff or 0xffff encoded as 2 bytes). */
+            p.log_max = (p.have_min && p.log_min >= 0) ? (int32_t)value : item_signed(value, bytes);
+            p.have_max = 1;
+            break;
         case ITEM_REPORT_ID:
-            if (found.x_bits && found.y_bits) { *out = found; return 1; }
+            if (found.x_bits && found.y_bits) {
+                if (absolute && (found.x_max <= found.x_min || found.y_max <= found.y_min))
+                    return 0;
+                *out = found;
+                return 1;
+            }
             if (!value || value > 0xffU) return 0;
             found = (struct hid_mouse_layout){0};
             found.report_id = (uint8_t)value;
@@ -114,7 +149,8 @@ int hid_mouse_parse(const uint8_t *d, unsigned length, struct hid_mouse_layout *
                 p.bit + p.count * p.size > REPORT_BITS_MAX) return 0;
             if (!(value & INPUT_CONSTANT) && (value & INPUT_VARIABLE))
                 for (uint32_t i = 0; i < p.count; ++i)
-                    take_field(&found, field_usage(&p, i), value, p.bit + i * p.size, p.size);
+                    take_field(&found, &p, field_usage(&p, i), value, p.bit + i * p.size,
+                               p.size, absolute);
             p.bit += p.count * p.size;
             p.usages = 0; p.have_range = 0;
             break;
@@ -128,8 +164,19 @@ int hid_mouse_parse(const uint8_t *d, unsigned length, struct hid_mouse_layout *
         }
     }
     if (!found.x_bits || !found.y_bits) return 0;
+    if (absolute && (found.x_max <= found.x_min || found.y_max <= found.y_min)) return 0;
     *out = found;
     return 1;
+}
+
+int hid_mouse_parse(const uint8_t *d, unsigned length, struct hid_mouse_layout *out)
+{
+    return parse_pointer(d, length, out, 0);
+}
+
+int hid_tablet_parse(const uint8_t *d, unsigned length, struct hid_mouse_layout *out)
+{
+    return parse_pointer(d, length, out, 1);
 }
 
 static uint32_t read_bits(const uint8_t *report, unsigned bit, unsigned count)
@@ -144,6 +191,31 @@ static int read_signed(const uint8_t *report, unsigned bit, unsigned count)
 {
     const uint32_t value = read_bits(report, bit, count), sign = 1U << (count - 1U);
     return (int)(value ^ sign) - (int)sign;
+}
+
+static int scale_axis(int32_t raw, int32_t lo, int32_t hi)
+{
+    if (hi <= lo) return 0;
+    if (raw < lo) raw = lo;
+    if (raw > hi) raw = hi;
+    return (int)(((int64_t)(raw - lo) * HID_TABLET_MAX) / (int64_t)(hi - lo));
+}
+
+int hid_tablet_decode(const struct hid_mouse_layout *l, const uint8_t *report,
+                      unsigned length, int *abs_x, int *abs_y, unsigned *buttons)
+{
+    const unsigned bits = length * 8U;
+    if (l->report_id && (!length || report[0] != l->report_id)) return 0;
+    if ((unsigned)l->x_bit + l->x_bits > bits || (unsigned)l->y_bit + l->y_bits > bits ||
+        (unsigned)l->button_bit + l->buttons > bits) return 0;
+    const int32_t raw_x = l->x_min < 0 ? (int32_t)read_signed(report, l->x_bit, l->x_bits)
+                                       : (int32_t)read_bits(report, l->x_bit, l->x_bits);
+    const int32_t raw_y = l->y_min < 0 ? (int32_t)read_signed(report, l->y_bit, l->y_bits)
+                                       : (int32_t)read_bits(report, l->y_bit, l->y_bits);
+    *abs_x = scale_axis(raw_x, l->x_min, l->x_max);
+    *abs_y = scale_axis(raw_y, l->y_min, l->y_max);
+    *buttons = read_bits(report, l->button_bit, l->buttons);
+    return 1;
 }
 
 int hid_mouse_decode(const struct hid_mouse_layout *l, const uint8_t *report,

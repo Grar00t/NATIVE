@@ -135,13 +135,14 @@ struct hid {
     struct ring control, interrupt;
     uint64_t input_phys, device_phys, data_phys, report_phys;
     struct input_hid_keyboard keyboard;
-    int have_layout;        /* mouse in report protocol, read with layout */
+    int have_layout;        /* 1 = relative report protocol, 2 = absolute tablet */
     struct hid_mouse_layout layout;
 };
 
 /* The interface of a configuration this driver can use. */
 struct hid_interface {
     unsigned config, number, protocol, endpoint, packet, interval, report_descriptor;
+    int is_boot;
 };
 
 static volatile uint32_t *regs;
@@ -268,7 +269,12 @@ static void take_report(struct hid *h, unsigned length, struct input_queue *queu
         hw_debug_str("\n");
     }
     if (!queue) return;
-    if (h->have_layout) {
+    if (h->have_layout == 2) {
+        int ax, ay;
+        unsigned buttons;
+        if (hid_tablet_decode(&h->layout, r, length, &ax, &ay, &buttons))
+            input_queue_mouse_abs(queue, ax, ay, buttons);
+    } else if (h->have_layout == 1) {
         int dx, dy;
         unsigned buttons;
         if (hid_mouse_decode(&h->layout, r, length, &dx, &dy, &buttons))
@@ -461,11 +467,12 @@ static uint32_t reset_port(unsigned port)
     return (v & PORT_CONNECTED) && (v & PORT_ENABLED) ? v : 0U;
 }
 
-/* Finds the first keyboard or mouse interface with an interrupt input. */
+/* Finds the first keyboard, boot mouse, or report-protocol HID pointer
+ * (such as QEMU's usb-tablet, subclass 0 / protocol 0) with an interrupt IN. */
 static int find_hid(const uint8_t *d, unsigned total, struct hid_interface *out)
 {
-    struct hid_interface now = {0};
-    int usable = 0;
+    struct hid_interface now = {0}, fallback = {0};
+    int usable = 0, have_fallback = 0, is_boot = 0;
     for (unsigned off = 0; off + 2U <= total;) {
         const unsigned length = d[off], type = d[off + 1U];
         if (length < 2U || off + length > total) break;
@@ -474,8 +481,13 @@ static int find_hid(const uint8_t *d, unsigned total, struct hid_interface *out)
             now.config = d[5];
             now.number = d[off + 2U];
             now.protocol = d[off + 7U];
-            usable = d[off + 3U] == 0U && d[off + 5U] == USB_CLASS_HID && d[off + 6U] == 1U &&
-                     (now.protocol == USB_PROTOCOL_KEYBOARD || now.protocol == USB_PROTOCOL_MOUSE);
+            is_boot = d[off + 3U] == 0U && d[off + 5U] == USB_CLASS_HID && d[off + 6U] == 1U &&
+                      (now.protocol == USB_PROTOCOL_KEYBOARD || now.protocol == USB_PROTOCOL_MOUSE);
+            const int is_tablet = d[off + 3U] == 0U && d[off + 5U] == USB_CLASS_HID &&
+                                  d[off + 6U] == 0U && now.protocol == 0U;
+            now.is_boot = is_boot;
+            if (is_tablet) now.protocol = USB_PROTOCOL_MOUSE;
+            usable = is_boot || is_tablet;
         } else if (usable && type == DESC_HID && length >= 9U && d[off + 6U] == DESC_REPORT) {
             now.report_descriptor = d[off + 7U] | (unsigned)d[off + 8U] << 8;
         } else if (usable && type == DESC_ENDPOINT && length >= 7U && (d[off + 2U] & TO_HOST) &&
@@ -484,31 +496,49 @@ static int find_hid(const uint8_t *d, unsigned total, struct hid_interface *out)
             now.packet = (d[off + 4U] | (unsigned)d[off + 5U] << 8) & 0x7ffU;
             now.interval = d[off + 6U];
             if (now.endpoint && now.packet) {
-                *out = now;
-                return 1;
+                if (is_boot) {
+                    *out = now;
+                    return 1;
+                }
+                if (now.report_descriptor && !have_fallback) {
+                    fallback = now;
+                    have_fallback = 1;
+                }
             }
         }
         off += length;
     }
+    if (have_fallback) {
+        *out = fallback;
+        return 1;
+    }
     return 0;
 }
 
-/* Boot protocol for keyboards. A mouse stays in the report protocol its reset
- * selects when its report descriptor can be read, else uses boot protocol. */
-static void select_protocol(struct hid *h, const struct hid_interface *f)
+/* Boot protocol for keyboards. A mouse or tablet stays in report protocol
+ * when its report descriptor can be parsed. Non-boot interfaces that are not
+ * a mouse or tablet are rejected (returns 0). */
+static int select_protocol(struct hid *h, const struct hid_interface *f)
 {
     if (f->protocol == USB_PROTOCOL_MOUSE && f->report_descriptor &&
         f->report_descriptor <= DESCRIPTOR_BYTES) {
         zero(at(h->data_phys), f->report_descriptor);
         if (control(h, TO_HOST | TO_INTERFACE, REQ_GET_DESCRIPTOR, DESC_REPORT << 8, f->number,
-                    f->report_descriptor) == CODE_SUCCESS &&
-            hid_mouse_parse(at(h->data_phys), f->report_descriptor, &h->layout)) {
-            h->have_layout = 1;
-            return;
+                    f->report_descriptor) == CODE_SUCCESS) {
+            if (hid_mouse_parse(at(h->data_phys), f->report_descriptor, &h->layout)) {
+                h->have_layout = 1;
+                return 1;
+            }
+            if (hid_tablet_parse(at(h->data_phys), f->report_descriptor, &h->layout)) {
+                h->have_layout = 2;
+                return 1;
+            }
         }
     }
+    if (!f->is_boot) return 0;
     (void)control(h, CLASS_INTERFACE, HID_SET_PROTOCOL, 0U, f->number, 0U);
     (void)control(h, CLASS_INTERFACE, HID_SET_IDLE, 0U, f->number, 0U);
+    return 1;
 }
 
 /* Takes the device on an enabled port as far as its first report request.
@@ -584,8 +614,7 @@ static int attach_device(struct hid *h, unsigned speed)
     if (code != CODE_SUCCESS) return fail(port, XHCI_STEP_ENDPOINT, code);
     code = control(h, 0U, REQ_SET_CONFIGURATION, f.config, 0U, 0U);
     if (code != CODE_SUCCESS) return fail(port, XHCI_STEP_SELECT, code);
-    select_protocol(h, &f);
-    return 1;
+    return select_protocol(h, &f);
 }
 
 static void attach_port(unsigned port)
@@ -618,8 +647,9 @@ static void attach_port(unsigned port)
             ports[port].state = keyboard ? XHCI_PORT_KEYBOARD : XHCI_PORT_MOUSE;
             ports[port].step = XHCI_STEP_NONE;
             hw_debug_str(keyboard ? "XHCI_HID keyboard\n"
-                                  : h->have_layout ? "XHCI_HID mouse\n"
-                                                   : "XHCI_HID mouse boot protocol\n");
+                                  : h->have_layout == 2 ? "XHCI_HID tablet\n"
+                                  : h->have_layout == 1 ? "XHCI_HID mouse\n"
+                                                        : "XHCI_HID mouse boot protocol\n");
             queue_report(h);
             break;
         }

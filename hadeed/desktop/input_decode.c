@@ -169,7 +169,8 @@ void input_queue_ps2_resync(struct input_queue *queue, int mouse)
     else queue->ps2_prefix = queue->ps2_skip = 0U;
 }
 
-static void mouse_push(struct input_queue *queue, int dx, int dy, unsigned buttons)
+static void mouse_push_kind(struct input_queue *queue, int dx, int dy, unsigned buttons,
+                            unsigned char absolute)
 {
     buttons &= 7U;
     const unsigned edge = buttons != queue->mouse_buttons;
@@ -180,11 +181,22 @@ static void mouse_push(struct input_queue *queue, int dx, int dy, unsigned butto
             &queue->mouse[(queue->mouse_head - 1U) & (INPUT_MOUSE_QUEUE - 1U)];
         /* Motion with unchanged buttons joins the packet before it, unless
          * that packet carries a click: the click must keep its position. */
-        const int join = !edge && !last->edge;
+        const int same_mode = last->absolute == absolute;
+        const int join = !edge && !last->edge && same_mode;
         if (join || count == INPUT_MOUSE_QUEUE) {
             if (!join) ++queue->mouse_merged;
-            last->dx += dx;
-            last->dy += dy;
+            if (absolute) {
+                last->dx = dx;
+                last->dy = dy;
+                last->absolute = 1U;
+            } else if (last->absolute) {
+                last->dx = dx;
+                last->dy = dy;
+                last->absolute = 0U;
+            } else {
+                last->dx += dx;
+                last->dy += dy;
+            }
             last->buttons = (unsigned char)buttons;
             last->edge = (unsigned char)(last->edge | edge);
             return;
@@ -196,7 +208,13 @@ static void mouse_push(struct input_queue *queue, int dx, int dy, unsigned butto
     packet->dy = dy;
     packet->buttons = (unsigned char)buttons;
     packet->edge = (unsigned char)edge;
+    packet->absolute = absolute;
     ++queue->mouse_head;
+}
+
+static void mouse_push(struct input_queue *queue, int dx, int dy, unsigned buttons)
+{
+    mouse_push_kind(queue, dx, dy, buttons, 0U);
 }
 
 void input_queue_ps2_mouse(struct input_queue *queue, unsigned char byte)
@@ -224,7 +242,12 @@ void input_queue_hid_mouse(struct input_queue *queue,
 
 void input_queue_mouse(struct input_queue *queue, int dx, int dy, unsigned buttons)
 {
-    mouse_push(queue, dx, dy, (unsigned char)(buttons & 7U));
+    mouse_push_kind(queue, dx, dy, (unsigned char)(buttons & 7U), 0U);
+}
+
+void input_queue_mouse_abs(struct input_queue *queue, int abs_x, int abs_y, unsigned buttons)
+{
+    mouse_push_kind(queue, abs_x, abs_y, (unsigned char)(buttons & 7U), 1U);
 }
 
 static int report_has(const unsigned char *keys, unsigned count, unsigned usage)

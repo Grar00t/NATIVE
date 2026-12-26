@@ -213,6 +213,15 @@ static void decode_ps2(void)
 
 static int gui_alone;
 
+int desktop_input_pending(void)
+{
+    const unsigned head = __atomic_load_n(&ring.head, __ATOMIC_ACQUIRE);
+    const unsigned tail = __atomic_load_n(&ring.tail, __ATOMIC_RELAXED);
+    return head != tail ||
+           (ps2_present && (input_in(INPUT_STATUS_PORT) & INPUT_OUTPUT_FULL)) ||
+           input_queue_key_count(&queue) || input_queue_mouse_count(&queue);
+}
+
 void desktop_input_poll(struct desktop_input *state)
 {
     unsigned long flags;

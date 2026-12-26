@@ -225,7 +225,7 @@ class Desktop {
     struct Box {int x,y,w,h;};
     Box placed(Box ltr) const {return rtl?Box{1024-(ltr.x+ltr.w),ltr.y,ltr.w,ltr.h}:ltr;}
     static constexpr Box start_button{4,734,104,30},memory_tab{112,734,144,30},terminal_tab{260,734,144,30},document_tab{408,734,144,30},
-        language_toggle{784,734,44,30},theme_toggle{832,734,88,30},clock_box{924,734,96,30},launcher{0,298,220,432},clock_panel{713,368,307,358};
+        language_toggle{784,734,44,30},theme_toggle{832,734,88,30},clock_box{924,734,96,30},launcher{0,298,220,432},clock_panel{713,334,307,392};
     static constexpr Box document{232,120,560,424},settings{222,72,580,420},
         settings_theme{681,116,104,36},files_tab{408,734,144,30},
         files_first_row{147,112,546,26},files_up{255,74,60,32};
@@ -300,8 +300,8 @@ class Desktop {
     void golden(const Frame &f,const std::string &name) {
         struct G {const char *name,*expected;};
         static const G recorded[]={
-            {"ar-light-desktop","93a5bec1364edbce"},{"ar-light-memory","9c233ddf968b32b9"},
-            {"en-light-memory","fecc62eb0849fea2"},{"en-dark-launcher","993d1d44d7e8506c"},{"ar-light-document","29002abfe5dc40f1"}};
+            {"ar-light-desktop","f8d8e82cb875e81e"},{"ar-light-memory","161024e4b31be63c"},
+            {"en-light-memory","024d21f799a324c1"},{"en-dark-launcher","0cc456fbff2fb43a"},{"ar-light-document","f5c3274f232601a5"}};
         Bytes bytes=f.data;const Box clock=placed(clock_box);
         for(int y=clock.y;y<clock.y+clock.h;++y)
             std::fill_n(bytes.begin()+3*(y*1024+clock.x),3*clock.w,0);
@@ -419,6 +419,16 @@ public:
         tap_ltr(icon(3),"DESKTOP_TERMINAL_RUN ver");close_terminal();
         tap_ltr(icon(4),to_dark());tap_ltr(icon(4),to_dark());
         tap_ltr(icon(5),to_other_language());tap_ltr(icon(5),to_other_language());
+        tap_ltr(icon(6),"DESKTOP_DOCUMENT_OPEN");tap_ltr(document_tab,"DESKTOP_DOCUMENT_CLOSE");
+        tap_ltr(icon(7),"DESKTOP_FILES_OPEN");tap_ltr(files_tab,"DESKTOP_FILES_CLOSE");
+        tap_ltr(icon(8),"DESKTOP_SETTINGS_OPEN");tap(close_of(settings,rtl),"DESKTOP_SETTINGS_CLOSE");
+        {
+            int idx=9;
+            for(const std::string name:{"Calculator","Sheet","Devices","Viewer"}) {
+                tap_ltr(icon(idx++),"DESKTOP_UI_OPEN "+name+"\n");
+                tap_ltr(document_tab,"DESKTOP_UI_CLOSE "+name+"\n");
+            }
+        }
         auto open_launcher=[&]{tap_ltr(start_button,"DESKTOP_LAUNCHER_OPEN");};
         open_launcher();tap_ltr(launcher_row(0),"DESKTOP_WINDOW_OPEN");close_memory();
         open_launcher();tap_ltr(launcher_row(1),"DESKTOP_TERMINAL_OPEN");close_terminal();
@@ -462,7 +472,7 @@ public:
         change([this]{key("ret");},"DESKTOP_WELCOME_CLOSE");
         park();
         auto boot=settle("golden",[&](const Frame &f){return is_background(f,{200,200,200,200});});
-        need(is_background(boot,{0,0,832,696})&&is_background(boot,{832,132,100,270}),"background and 24 px grid");
+        need(is_background(boot,{0,0,832,696})&&is_background(boot,{832,312,100,90}),"background and 24 px grid");
         need(solid(boot,{0,730,1024,1},now().border),"taskbar top border");
         need(!indicator(boot,memory_tab)&&!indicator(boot,terminal_tab),"no tab is active on boot");
         golden(boot,"ar-light-desktop");
@@ -755,18 +765,24 @@ public:
         change([&]{key_down("alt");key("f4");key_up("alt");},"DESKTOP_TERMINAL_CLOSE");
         change([&]{key("meta_l");},"DESKTOP_LAUNCHER_OPEN");
         change([&]{key("esc");},"DESKTOP_LAUNCHER_CLOSE");
+        change([&]{key("meta_l");},"DESKTOP_LAUNCHER_OPEN");
+        change([&]{key("down");},"DESKTOP_LAUNCHER_SELECT 0");
+        change([&]{key("down");},"DESKTOP_LAUNCHER_SELECT 1");
+        change([&]{key("ret");},"DESKTOP_TERMINAL_OPEN");
+        change([&]{key("esc");},"DESKTOP_TERMINAL_CLOSE");
+        pass("LAUNCHER_KEYBOARD_NAV");
         pass("SHORTCUTS");
         /* 15 December 2026, the date QEMU is started with, is a Tuesday in
          * the third week of its month. */
-        const Box today{805,474,41,24};
+        const Box today{805,440,41,24};
         auto in_panel=[&](Box ltr){Box b=ltr;if(rtl)b.x=1024-b.x-b.w;return b;};
         tap_ltr(clock_box,"DESKTOP_PANEL_OPEN");park();
         settle("panel-"+std::string(rtl?"ar":"en")+(dark?"-dark":"-light"),[&](const Frame &f){
             const Box t=in_panel(today);
             return solid(f,{t.x+1,t.y+1,3,3},now().accent)&&solid(f,{placed(clock_panel).x,clock_panel.y,clock_panel.w,1},now().border);});
-        tap(in_panel({986,373,24,24}),"DESKTOP_PANEL_MONTH next");park();
+        tap(in_panel({986,339,24,24}),"DESKTOP_PANEL_MONTH next");park();
         settle("panel-next-month",[&](const Frame &f){const Box t=in_panel(today);return solid(f,{t.x+1,t.y+1,3,3},now().surface);});
-        tap(in_panel({956,373,24,24}),"DESKTOP_PANEL_MONTH previous");
+        tap(in_panel({956,339,24,24}),"DESKTOP_PANEL_MONTH previous");
         change([&]{key("esc");},"DESKTOP_PANEL_CLOSE");
         pass("CLOCK_PANEL");
         std::string report;for(const auto &line:golden_failures)report+="\n  "+line;

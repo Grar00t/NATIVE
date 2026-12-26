@@ -20,4 +20,10 @@ void hda_pump(audio_ring_t *ring, unsigned gain_percent);
 /* Bytes the controller has consumed since the stream started. */
 uint64_t hda_played_bytes(void);
 
+/* Real microphone/line-in capture on input stream 0 when present. */
+bool hda_has_capture(void);
+int hda_set_capture(bool enabled);
+void hda_capture_pump(audio_ring_t *ring, uint32_t *overruns);
+uint64_t hda_captured_bytes(void);
+
 #endif /* HADEED_KERNEL_HDA_H */

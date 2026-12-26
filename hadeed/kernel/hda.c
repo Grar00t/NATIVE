@@ -1,8 +1,8 @@
 /* Copyright (c) 2026 Sulaiman Alshammari. MIT. */
 /* Intel High Definition Audio Specification revision 1.0a, sections 3-7. */
-#include "hda.h"
-
 #include <stdbool.h>
+
+#include "hda.h"
 
 #include "hw_io.h"
 #include "memory.h"
@@ -64,18 +64,22 @@
 #define PARAM_WIDGET_CAPS 0x09U
 #define PARAM_PIN_CAPS 0x0cU
 #define PARAM_CONN_LEN 0x0eU
+#define PARAM_IN_AMP_CAPS 0x0dU
 #define PARAM_OUT_AMP_CAPS 0x12U
 
 #define WIDGET_OUTPUT 0x0U
+#define WIDGET_INPUT 0x1U
 #define WIDGET_MIXER 0x2U
 #define WIDGET_SELECTOR 0x3U
 #define WIDGET_PIN 0x4U
 #define WCAP_OUT_AMP (1U << 2)
 #define WCAP_IN_AMP (1U << 1)
 #define PINCAP_OUT (1U << 4)
+#define PINCAP_IN (1U << 5)
 #define PINCAP_EAPD (1U << 16)
 
 #define STREAM_TAG 1U
+#define IN_STREAM_TAG 2U
 #define STREAM_FORMAT 0x4011U /* 44.1 kHz base, 16 bits, 2 channels */
 #define BDL_ENTRIES 4U
 #define BDL_ENTRY_BYTES 4096U
@@ -102,6 +106,12 @@ static uint8_t *dma;
 static uint32_t last_lpib;
 static uint64_t played_bytes, filled_bytes;
 static bool running;
+static uint32_t sd_in;
+static uint8_t *dma_in;
+static uint32_t in_last_lpib;
+static uint64_t in_captured_bytes;
+static bool has_rx;
+static bool rx_running;
 
 static uint8_t r8(uint32_t o) { return mmio[o]; }
 static uint16_t r16(uint32_t o) { return *(volatile uint16_t *)(mmio + o); }
@@ -339,9 +349,10 @@ static void amp_unmute(uint8_t nid, bool input, uint8_t index, uint8_t afg)
     const uint32_t caps = param(nid, PARAM_WIDGET_CAPS);
     if (!(caps & (input ? WCAP_IN_AMP : WCAP_OUT_AMP)))
         return;
-    uint32_t amp = param(nid, PARAM_OUT_AMP_CAPS);
+    const uint8_t cap_param = input ? PARAM_IN_AMP_CAPS : PARAM_OUT_AMP_CAPS;
+    uint32_t amp = param(nid, cap_param);
     if (amp == 0U)
-        amp = param(afg, PARAM_OUT_AMP_CAPS);
+        amp = param(afg, cap_param);
     const uint16_t gain = (uint16_t)(amp & 0x7fU); /* offset step = 0 dB */
     const uint16_t which = input ? (uint16_t)(0x7000U | ((uint16_t)index << 8)) : 0xb000U;
     (void)verb4(nid, VERB4_SET_AMP, (uint16_t)(which | gain));
@@ -431,6 +442,8 @@ static bool stream_start(audio_ring_t *ring, unsigned gain_percent)
     return wait8(sd + SD_CTL, SD_CTL_RUN, SD_CTL_RUN);
 }
 
+static bool in_stream_init(uint8_t afg);
+
 int hda_init(const struct pci_device *d)
 {
     uint64_t bar = 0;
@@ -460,6 +473,8 @@ int hda_init(const struct pci_device *d)
     if (!stream_start(&prefill, 100U))
         return -7;
     running = true;
+    has_rx = in_stream_init(path.afg);
+    rx_running = false;
     hw_debug_str("AUDIO_HDA codec=");
     hw_debug_dec(codec);
     hw_debug_str(" afg=");
@@ -474,10 +489,131 @@ int hda_init(const struct pci_device *d)
     }
     hw_debug_str(" stream=");
     hw_debug_dec((sd - SD_BASE) / SD_STRIDE);
+    hw_debug_str(" rx=");
+    hw_debug_dec(has_rx ? 1U : 0U);
     hw_debug_str(" fmt=");
     hw_debug_hex(STREAM_FORMAT, 4);
     hw_debug_str("\n");
     return 0;
+}
+
+typedef struct {
+    uint8_t afg, adc, mixer, pin;
+    uint8_t adc_index, mixer_index;
+} hda_in_path_t;
+
+static bool in_path_from_adc(uint8_t adc, hda_in_path_t *p)
+{
+    uint8_t list[16], inner[16];
+    const unsigned n = connections(adc, list, 16U);
+    for (unsigned i = 0; i < n; ++i) {
+        const uint8_t t = widget_type(list[i]);
+        if (t == WIDGET_PIN && (param(list[i], PARAM_PIN_CAPS) & PINCAP_IN)) {
+            p->adc = adc;
+            p->mixer = 0U;
+            p->pin = list[i];
+            p->adc_index = (uint8_t)i;
+            return true;
+        }
+        if (t != WIDGET_MIXER && t != WIDGET_SELECTOR)
+            continue;
+        const unsigned m = connections(list[i], inner, 16U);
+        for (unsigned j = 0; j < m; ++j) {
+            if (widget_type(inner[j]) == WIDGET_PIN &&
+                (param(inner[j], PARAM_PIN_CAPS) & PINCAP_IN)) {
+                p->adc = adc;
+                p->mixer = list[i];
+                p->pin = inner[j];
+                p->adc_index = (uint8_t)i;
+                p->mixer_index = (uint8_t)j;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static bool find_in_path(uint8_t afg, hda_in_path_t *p)
+{
+    const uint32_t nodes = param(afg, PARAM_NODE_COUNT);
+    const uint8_t start = (uint8_t)(nodes >> 16), count = (uint8_t)nodes;
+    int best = -1;
+    hda_in_path_t candidate = {0};
+    candidate.afg = afg;
+    for (uint8_t nid = start; nid < (uint8_t)(start + count); ++nid) {
+        if (widget_type(nid) != WIDGET_INPUT)
+            continue;
+        if (!in_path_from_adc(nid, &candidate))
+            continue;
+        const uint32_t config = verb12(candidate.pin, VERB_GET_CONFIG_DEFAULT, 0U);
+        const unsigned port = config >> 30, device = (config >> 20) & 0xfU;
+        int score = port == 1U ? 0 : 1;
+        if (device == 0x0aU) /* mic in */
+            score += 3;
+        else if (device == 0x08U || device == 0x09U) /* line/aux in */
+            score += 1;
+        if (score > best) {
+            best = score;
+            *p = candidate;
+        }
+    }
+    return best >= 0;
+}
+
+static void in_path_configure(const hda_in_path_t *p)
+{
+    (void)verb12(p->adc, VERB_SET_POWER_STATE, 0U);
+    (void)verb12(p->pin, VERB_SET_POWER_STATE, 0U);
+    (void)verb12(p->pin, VERB_SET_PIN_CTL, 0x20U); /* IN_EN */
+    amp_unmute(p->pin, true, 0U, p->afg);
+    if (p->mixer) {
+        (void)verb12(p->mixer, VERB_SET_POWER_STATE, 0U);
+        if (widget_type(p->mixer) == WIDGET_SELECTOR)
+            (void)verb12(p->mixer, VERB_SET_CONN_SELECT, p->mixer_index);
+        amp_unmute(p->mixer, true, p->mixer_index, p->afg);
+        amp_unmute(p->mixer, false, 0U, p->afg);
+    }
+    if (widget_type(p->adc) == WIDGET_INPUT)
+        (void)verb12(p->adc, VERB_SET_CONN_SELECT, p->adc_index);
+    amp_unmute(p->adc, true, p->adc_index, p->afg);
+    (void)verb4(p->adc, VERB4_SET_FORMAT, STREAM_FORMAT);
+    (void)verb12(p->adc, VERB_SET_STREAM, (uint8_t)(IN_STREAM_TAG << 4));
+}
+
+static bool in_stream_init(uint8_t afg)
+{
+    const uint32_t iss = (r16(GCAP) >> 8) & 0xfU;
+    hda_in_path_t path = {0};
+    if (iss == 0U || !find_in_path(afg, &path))
+        return false;
+    sd_in = SD_BASE; /* input stream 0 */
+    w8(sd_in + SD_CTL, (uint8_t)(r8(sd_in + SD_CTL) & ~SD_CTL_RUN));
+    w8(sd_in + SD_CTL, (uint8_t)(r8(sd_in + SD_CTL) | SD_CTL_SRST));
+    (void)wait8(sd_in + SD_CTL, SD_CTL_SRST, SD_CTL_SRST);
+    w8(sd_in + SD_CTL, (uint8_t)(r8(sd_in + SD_CTL) & ~SD_CTL_SRST));
+    if (!wait8(sd_in + SD_CTL, SD_CTL_SRST, 0U))
+        return false;
+    const uint64_t bdl_phys = dma_alloc_pages(0U), dma_phys = dma_alloc_pages(2U);
+    if (!bdl_phys || !dma_phys)
+        return false;
+    volatile hda_bdl_entry_t *bdl = (volatile hda_bdl_entry_t *)(usize)bdl_phys;
+    for (uint32_t i = 0; i < BDL_ENTRIES; ++i) {
+        bdl[i].addr = dma_phys + (uint64_t)i * BDL_ENTRY_BYTES;
+        bdl[i].len = BDL_ENTRY_BYTES;
+        bdl[i].ioc = 0U;
+    }
+    dma_in = (uint8_t *)(usize)dma_phys;
+    in_last_lpib = 0U;
+    in_captured_bytes = 0U;
+    in_path_configure(&path);
+    w8(sd_in + SD_STS, 0x1cU);
+    w32(sd_in + SD_CBL, DMA_BYTES);
+    w16(sd_in + SD_LVI, BDL_ENTRIES - 1U);
+    w16(sd_in + SD_FMT, STREAM_FORMAT);
+    w32(sd_in + SD_BDPL, (uint32_t)bdl_phys);
+    w32(sd_in + SD_BDPU, (uint32_t)(bdl_phys >> 32));
+    w8(sd_in + SD_CTL_TAG, (uint8_t)((r8(sd_in + SD_CTL_TAG) & 0x0fU) | (IN_STREAM_TAG << 4)));
+    return true;
 }
 
 void hda_pump(audio_ring_t *ring, unsigned gain_percent)
@@ -494,4 +630,63 @@ void hda_pump(audio_ring_t *ring, unsigned gain_percent)
 uint64_t hda_played_bytes(void)
 {
     return played_bytes;
+}
+
+bool hda_has_capture(void)
+{
+    return has_rx;
+}
+
+int hda_set_capture(bool enabled)
+{
+    if (!has_rx)
+        return -1;
+    if (enabled == rx_running)
+        return 0;
+    if (enabled) {
+        in_last_lpib = r32(sd_in + SD_LPIB) % DMA_BYTES;
+        w8(sd_in + SD_CTL, (uint8_t)(r8(sd_in + SD_CTL) | SD_CTL_RUN));
+        if (!wait8(sd_in + SD_CTL, SD_CTL_RUN, SD_CTL_RUN))
+            return -2;
+        rx_running = true;
+        hw_debug_str("AUDIO_HDA_RX start\n");
+        return 0;
+    }
+    w8(sd_in + SD_CTL, (uint8_t)(r8(sd_in + SD_CTL) & ~SD_CTL_RUN));
+    (void)wait8(sd_in + SD_CTL, SD_CTL_RUN, 0U);
+    rx_running = false;
+    hw_debug_str("AUDIO_HDA_RX stop\n");
+    return 0;
+}
+
+void hda_capture_pump(audio_ring_t *ring, uint32_t *overruns)
+{
+    if (!has_rx || !rx_running || !ring || !dma_in)
+        return;
+    const uint32_t lpib = r32(sd_in + SD_LPIB) % DMA_BYTES;
+    uint32_t avail = (lpib + DMA_BYTES - in_last_lpib) % DMA_BYTES;
+    avail -= avail % AUDIO_BYTES_PER_FRAME;
+    if (avail == 0U)
+        return;
+    hw_barrier();
+    uint32_t read_pos = in_last_lpib;
+    uint32_t left = avail;
+    while (left > 0U) {
+        uint32_t chunk = DMA_BYTES - read_pos;
+        if (chunk > left)
+            chunk = left;
+        const uint32_t frames = chunk / AUDIO_BYTES_PER_FRAME;
+        const uint32_t took = audio_ring_write(ring, (const int16_t *)(const void *)(dma_in + read_pos), frames);
+        if (overruns && took < frames)
+            *overruns += frames - took;
+        read_pos = (read_pos + chunk) % DMA_BYTES;
+        left -= chunk;
+        in_captured_bytes += chunk;
+    }
+    in_last_lpib = read_pos;
+}
+
+uint64_t hda_captured_bytes(void)
+{
+    return in_captured_bytes;
 }

@@ -170,6 +170,8 @@ int desktop_input_init(struct desktop_input *state,
 void desktop_input_irq_enable(void);
 /* Interrupts taken so far from the keyboard (0) or the mouse (1). */
 unsigned desktop_input_irq_count(int mouse);
+/* 1 when buffered key or mouse bytes remain to be drained without sleeping. */
+int desktop_input_pending(void);
 void desktop_input_poll(struct desktop_input *state);
 
 #endif

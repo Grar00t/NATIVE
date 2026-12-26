@@ -36,6 +36,7 @@ static int screen_w = 1024, screen_h = 768;
 #include "disk.h"
 #include "ahci.h"
 #include "nvme.h"
+#include "virtio_blk.h"
 #include "xhci.h"
 #include "power.h"
 #include "pci.h"
@@ -90,6 +91,7 @@ static int welcome_score, welcome_hits;
 static u64 welcome_last_tick;
 static char launcher_query[24]; /* typed while the launcher is open */
 static int launcher_query_len;
+static int launcher_selected = -1;
 static int panel_open, panel_month; /* months from the current one */
 static volatile u32 *framebuffer;
 static usize framebuffer_stride;
@@ -1390,10 +1392,15 @@ static void term_ring3_line(const char *line)
     debug_line(line);
 }
 
-/* desktop/linker.ld loads the kernel at 1 MiB and asserts it is at most
- * 1 MiB; __kernel_file_end marks the end of the loaded bytes. */
+/* desktop/linker.ld loads the kernel at 1 MiB (8 MiB max file size by default);
+ * __kernel_file_end marks the end of the loaded bytes. */
 #define KERNEL_LOAD_ADDRESS 0x00100000UL
-#define KERNEL_FILE_LIMIT 1048576UL
+#ifndef KERNEL_FILE_LIMIT
+#define KERNEL_FILE_LIMIT 8388608UL
+#endif
+#ifndef DESKTOP_IMAGE_SECTORS
+#define DESKTOP_IMAGE_SECTORS 16400ULL
+#endif
 extern const char __kernel_file_end[];
 
 /* about: what this desktop is and what it runs with, from live values. */
@@ -1445,6 +1452,26 @@ static void term_audio_status(void)
     used = append_number(out, used, sizeof out, audio_dev_volume());
     if (audio_dev_muted())
         used = append(out, used, sizeof out, " muted");
+    if (audio_dev_has_capture())
+        used = append(out, used, sizeof out, audio_dev_mic_enabled() ? " mic=on" : " mic=off");
+    term_print(out);
+}
+
+static void term_mic_status(void)
+{
+    char out[112];
+    if (!audio_dev_has_capture()) {
+        term_print("mic: no capture device found");
+        return;
+    }
+    usize used = append(out, 0, sizeof out, audio_dev_mic_enabled() ? "mic on level=" : "mic off level=");
+    used = append_number(out, used, sizeof out, audio_dev_mic_level());
+    used = append(out, used, sizeof out, "% mon=");
+    used = append(out, used, sizeof out, audio_dev_mic_monitor() ? "on" : "off");
+    used = append(out, used, sizeof out, " frames=");
+    used = append_number(out, used, sizeof out, audio_dev_captured_frames());
+    used = append(out, used, sizeof out, " overruns=");
+    append_number(out, used, sizeof out, audio_dev_rx_overruns());
     term_print(out);
 }
 
@@ -1452,7 +1479,7 @@ static void term_audio_status(void)
 static const char *const term_commands[] = {
     "about", "ai", "append", "audio", "calc", "cat", "clear", "cls", "date", "devices", "dhcp", "dir", "echo", "fetch",
     "files", "free", "Get-ChildItem", "Get-Content", "Get-Date", "Get-Help", "Get-Memory",
-    "Get-Uptime", "Get-Volume", "help", "ifconfig", "ip", "ipconfig", "lang", "ls", "mem", "memwin",
+    "Get-Uptime", "Get-Volume", "help", "ifconfig", "ip", "ipconfig", "lang", "ls", "mem", "memwin", "mic",
     "mkdir", "mkfile", "net", "nslookup", "open", "peinfo", "ping", "poweroff", "reboot",
     "repair", "resolve", "Resolve-DnsName", "Restart-Computer", "ring3", "rm", "settings", "sheet",
     "shutdown", "Stop-Computer", "sync", "Test-Connection", "theme", "tone", "type", "tz",
@@ -1501,6 +1528,7 @@ static void term_run(const char *cmd)
                    "resolve N  IPv4 address of DNS name N\n"
                    "fetch H[:P] [/path]  HTTP GET, plain HTTP only\n"
                    "audio    sound: audio | volume N|mute|unmute | tone\n"
+                   "mic      mic [on|off|mon on|mon off]\n"
                    "clear    clear the screen (cls, Clear-Host)\n"
                    "usb      USB ports and what is on them\n"
                    "reboot   write the disks and restart\n"
@@ -1700,6 +1728,18 @@ static void term_run(const char *cmd)
         else if (audio_dev_backend() == AUDIO_BACKEND_SILENT) term_print("tone: no audio device");
         else if (audio_dev_self_test() != 0) term_print("tone: playback failed");
         else term_print("tone: 441 Hz played");
+    } else if ((arg = after_word(cmd, "mic"))) {
+        if (!*arg) term_mic_status();
+        else if (str_eq(arg, "on")) {
+            if (audio_dev_set_mic(1) != 0) term_print("mic: no capture device");
+            else term_mic_status();
+        } else if (str_eq(arg, "off")) {
+            (void)audio_dev_set_mic(0);
+            term_mic_status();
+        } else if (str_eq(arg, "mon on") || str_eq(arg, "mon off")) {
+            audio_dev_set_mic_monitor(str_eq(arg, "mon on"));
+            term_mic_status();
+        } else term_print("usage: mic [on|off|mon on|mon off]");
     } else if (str_eq(cmd, "clear") || str_eq(cmd, "cls") ||
                str_eq(cmd, "Clear-Host") || str_eq(cmd, "clear-host")) {
         term_count = term_back = 0;
@@ -1892,6 +1932,7 @@ static int show_window(int id, int value)
         if (wm_create(&shell_wm, (uint32_t)id, (struct wm_rect){r.x, r.y, r.w, r.h}) != 0)
             return 0;
         dragging = 0;
+        audio_dev_play_cue(AUDIO_CUE_OPEN);
         return 1;
     }
     if (!window_open(id)) return 0;
@@ -2546,7 +2587,10 @@ static void win32_hook_sleep_ms(void *ctx, uint32_t ms)
     (void)ctx;
     if (guest_output) guest_output_show();
     guest_present();
-    while (g_ticks < deadline) __asm__ volatile ("sti; hlt" ::: "memory");
+    while (g_ticks < deadline) {
+        audio_dev_pump();
+        __asm__ volatile ("sti; hlt" ::: "memory");
+    }
 }
 
 /* Input while a Win32 guest runs: one pointer and keyboard state shared by
@@ -2787,6 +2831,7 @@ static int guest_wait(u64 deadline)
 {
     guest_present();
     while (guest_msg_next >= guest_msg_count && g_ticks < deadline) {
+        audio_dev_pump();
         __asm__ volatile ("sti; hlt" ::: "memory");
         guest_msgs_refill();
         if (guest.x != cursor_x || guest.y != cursor_y) cursor_move(guest.x, guest.y);
@@ -3089,6 +3134,8 @@ static void set_launcher(int value)
     launcher_open = value;
     launcher_query_len = 0;
     launcher_query[0] = '\0';
+    launcher_selected = -1;
+    audio_dev_play_cue(AUDIO_CUE_MENU);
     debug_text(value ? "DESKTOP_LAUNCHER_OPEN\n" : "DESKTOP_LAUNCHER_CLOSE\n");
 }
 
@@ -3227,18 +3274,56 @@ static int launcher_match(int row)
     return 0;
 }
 
+static int launcher_usable(int row)
+{
+    return row >= 0 && row < LAUNCHER_ROWS &&
+           (launcher_actions[row] != ACTION_POWER_OFF || power_can_off()) &&
+           launcher_match(row);
+}
+
 static int launcher_first_match(void)
 {
-    for (int row = 0; row < LAUNCHER_ROWS; ++row) if (launcher_match(row)) return row;
+    for (int row = 0; row < LAUNCHER_ROWS; ++row)
+        if (launcher_usable(row)) return row;
     return -1;
+}
+
+static int launcher_last_match(void)
+{
+    for (int row = LAUNCHER_ROWS - 1; row >= 0; --row)
+        if (launcher_usable(row)) return row;
+    return -1;
+}
+
+static void launcher_step(int dir)
+{
+    int start = launcher_selected;
+    if (start < 0 || start >= LAUNCHER_ROWS)
+        start = dir > 0 ? LAUNCHER_ROWS - 1 : 0;
+    for (int i = 1; i <= LAUNCHER_ROWS; ++i) {
+        const int row = (start + dir * i + LAUNCHER_ROWS) % LAUNCHER_ROWS;
+        if (launcher_usable(row)) {
+            launcher_selected = row;
+            debug_value("DESKTOP_LAUNCHER_SELECT ", (u64)row);
+            return;
+        }
+    }
+    launcher_selected = -1;
+}
+
+static int launcher_active_row(void)
+{
+    if (launcher_selected >= 0 && launcher_usable(launcher_selected)) return launcher_selected;
+    return launcher_query_len ? launcher_first_match() : -1;
 }
 
 static void launcher_key(char c)
 {
     if (c == '\b') {
         if (launcher_query_len) launcher_query[--launcher_query_len] = '\0';
+        launcher_selected = launcher_query_len ? launcher_first_match() : -1;
     } else if (c == '\n') {
-        const int row = launcher_query_len ? launcher_first_match() : -1;
+        const int row = launcher_active_row();
         if (row < 0) return;
         set_launcher(0);
         run_action(launcher_actions[row]);
@@ -3246,8 +3331,30 @@ static void launcher_key(char c)
     } else if (launcher_query_len + 1 < (int)sizeof launcher_query) {
         launcher_query[launcher_query_len++] = c;
         launcher_query[launcher_query_len] = '\0';
+        launcher_selected = launcher_first_match();
     }
     debug_text("DESKTOP_LAUNCHER_QUERY "); debug_line(launcher_query);
+}
+
+static int window_action(int id)
+{
+    static const unsigned char map[WIN_COUNT] = {
+        [WIN_MEMORY] = ACTION_MEMORY,         [WIN_TERMINAL] = ACTION_TERMINAL,
+        [WIN_DOCUMENT] = ACTION_DOCUMENT,     [WIN_SETTINGS] = ACTION_SETTINGS,
+        [WIN_FILES] = ACTION_FILES,           [WIN_CALCULATOR] = ACTION_CALCULATOR,
+        [WIN_SHEET] = ACTION_SHEET,           [WIN_DEVICES] = ACTION_DEVICES,
+        [WIN_VIEWER] = ACTION_VIEWER,
+    };
+    return id >= 0 && id < WIN_COUNT ? (int)map[id] : -1;
+}
+
+static const char *action_label(int action)
+{
+    if (action == ACTION_DATE) return tr("Date", "التاريخ");
+    if (action == ACTION_VERSION) return tr("Version", "الإصدار");
+    for (int row = 0; row < LAUNCHER_ROWS; ++row)
+        if (launcher_actions[row] == action) return launcher_labels[row][ui.rtl];
+    return "";
 }
 
 static struct box memory_rect(void) { return windows[WIN_MEMORY].r; }
@@ -3660,6 +3767,24 @@ static void move_to_edge(int id, int right)
     debug_value(right ? "DESKTOP_WINDOW_RIGHT " : "DESKTOP_WINDOW_LEFT ", (u64)id);
 }
 
+static void toggle_mic(void)
+{
+    if (!audio_dev_has_capture()) {
+        debug_text("DESKTOP_MIC unavailable\n");
+        audio_dev_play_cue(AUDIO_CUE_ERROR);
+        show_notice(ui.rtl ? "لا يوجد جهاز التقاط صوت" : "No microphone capture device");
+        return;
+    }
+    const int want = !audio_dev_mic_enabled();
+    if (audio_dev_set_mic(want) != 0) {
+        debug_text("DESKTOP_MIC failed\n");
+        audio_dev_play_cue(AUDIO_CUE_ERROR);
+        show_notice(ui.rtl ? "تعذر تشغيل الميكروفون" : "Could not start microphone");
+        return;
+    }
+    debug_text(want ? "DESKTOP_MIC on\n" : "DESKTOP_MIC off\n");
+}
+
 static void click_taskbar(int x, int y)
 {
     const int id = tab_at(x, y);
@@ -3667,6 +3792,8 @@ static void click_taskbar(int x, int y)
         if (id == WIN_MEMORY) debug_text("DESKTOP_TASKBAR_CLICK\n");
         if (top_window() == id) close_window(id);
         else open_window(id);
+    } else if (box_has(task_box(TASK_MIC, ui.rtl), x, y)) {
+        toggle_mic();
     } else if (box_has(task_box(TASK_THEME, ui.rtl), x, y)) {
         run_action(ACTION_THEME);
     } else if (box_has(task_box(TASK_LANGUAGE, ui.rtl), x, y)) {
@@ -3686,13 +3813,25 @@ static void click_panel(struct box panel, int x, int y)
         }
     if (audio_dev_backend() != AUDIO_BACKEND_SILENT) {
         const unsigned volume = audio_dev_volume();
+        const bool muted = audio_dev_muted();
         if (box_has(panel_sound_box(panel, 0, ui.rtl), x, y))
             audio_dev_set_volume(volume > VOLUME_STEP ? volume - VOLUME_STEP : 0U);
         else if (box_has(panel_sound_box(panel, 1, ui.rtl), x, y))
             audio_dev_set_volume(volume + VOLUME_STEP < 100U ? volume + VOLUME_STEP : 100U);
-        else if (box_has(panel_sound_box(panel, 2, ui.rtl), x, y))
-            audio_dev_set_muted(!audio_dev_muted());
+        else if (box_has(panel_sound_box(panel, 2, ui.rtl), x, y)) {
+            audio_dev_set_muted(!muted);
+            debug_text(audio_dev_muted() ? "DESKTOP_SOUND muted\n" : "DESKTOP_SOUND on\n");
+        }
         if (volume != audio_dev_volume()) debug_value("DESKTOP_VOLUME ", audio_dev_volume());
+        if (volume != audio_dev_volume() || muted != audio_dev_muted()) save_settings();
+    }
+    if (audio_dev_has_capture()) {
+        if (box_has(panel_mic_box(panel, 0, ui.rtl), x, y)) {
+            audio_dev_set_mic_monitor(!audio_dev_mic_monitor());
+            debug_text(audio_dev_mic_monitor() ? "DESKTOP_MIC_MON on\n" : "DESKTOP_MIC_MON off\n");
+        } else if (box_has(panel_mic_box(panel, 1, ui.rtl), x, y)) {
+            toggle_mic();
+        }
     }
     if (box_has(panel_power_box(panel, 0, ui.rtl), x, y)) request_power(0, 0);
     if (box_has(panel_power_box(panel, 1, ui.rtl), x, y)) request_power(1, 0);
@@ -3825,18 +3964,19 @@ static void draw_background(void)
 
 /* The mark of a titlebar button, drawn from lines: a cross comes from the
  * font, a square is maximize, two are restore and a line is minimize. */
-static void draw_window_button(int id, int button, struct box b)
+static void draw_window_button(int id, int button, struct box b, int hover)
 {
     const struct box square = {b.x + 6, b.y + 6, 10, 10};
+    const u32 ink = button == WINDOW_CLOSE && hover ? PAL->accent_text : PAL->text_primary;
     if (button == WINDOW_CLOSE) {
-        text_centered(b, b.y + CLOSE_BASELINE, "\xc3\x97", PAL->text_primary);
+        text_centered(b, b.y + CLOSE_BASELINE, "\xc3\x97", ink);
     } else if (button == WINDOW_MINIMIZE) {
-        fill(canvas, (struct box){square.x, square.y + 8, 10, 2}, PAL->text_primary);
+        fill(canvas, (struct box){square.x, square.y + 8, 10, 2}, ink);
     } else if (window_mode(id) == WM_MAXIMIZED) {
-        frame(canvas, (struct box){square.x + 2, square.y, 8, 8}, PAL->text_primary);
-        frame(canvas, (struct box){square.x, square.y + 2, 8, 8}, PAL->text_primary);
+        frame(canvas, (struct box){square.x + 2, square.y, 8, 8}, ink);
+        frame(canvas, (struct box){square.x, square.y + 2, 8, 8}, ink);
     } else {
-        frame(canvas, square, PAL->text_primary);
+        frame(canvas, square, ink);
     }
 }
 
@@ -3844,6 +3984,7 @@ static void draw_window_frame(int id, const char *title, const struct desktop_in
 {
     const struct box r = windows[id].r;
     const int active = top_window() == id;
+    const int act = window_action(id);
     fill(canvas, r, PAL->bg_surface);
     fill(canvas, (struct box){r.x, r.y, r.w, TITLE_H}, active ? PAL->bg_surface : PAL->bg_panel);
     fill(canvas, (struct box){r.x, r.y + TITLE_H - 1, r.w, 1}, PAL->border_subtle);
@@ -3851,11 +3992,18 @@ static void draw_window_frame(int id, const char *title, const struct desktop_in
     if (active) fill(canvas, (struct box){r.x, r.y, r.w, ACCENT_STRIP_H}, PAL->accent);
     for (int button = 0; button < WINDOW_BUTTONS; ++button) {
         const struct box b = window_button_box(r, button, ui.rtl);
-        if (box_has(b, input->x, input->y)) fill(canvas, b, PAL->border_subtle);
-        frame(canvas, b, PAL->border_control);
-        draw_window_button(id, button, b);
+        const int hover = box_has(b, input->x, input->y);
+        if (hover) fill(canvas, b, button == WINDOW_CLOSE ? PAL->accent : PAL->border_subtle);
+        frame(canvas, b, button == WINDOW_CLOSE && hover ? PAL->accent : PAL->border_control);
+        draw_window_button(id, button, b, hover);
     }
-    text_leading(r, TEXT_INSET, r.y + UI_BASELINE + 1, title, PAL->text_primary);
+    if (act >= 0) {
+        const int ix = ui.rtl ? r.x + r.w - TEXT_INSET - TITLE_ICON : r.x + TEXT_INSET;
+        const int iy = r.y + (TITLE_H - TITLE_ICON) / 2 + (active ? 1 : 0);
+        icon_draw_at(canvas, act, ix, iy, TITLE_ICON, active ? PAL->accent : PAL->text_muted);
+    }
+    text_leading(r, act >= 0 ? TEXT_INSET + TITLE_ICON + 6 : TEXT_INSET,
+                 r.y + UI_BASELINE + 1, title, PAL->text_primary);
 }
 
 static int mono_width(const char *ascii)
@@ -4132,15 +4280,55 @@ static const char *window_title(int id)
     }
 }
 
+/* Small flat microphone icon for the taskbar tray button; real peak bar when live. */
+static void draw_mic_button(const struct desktop_input *input, struct box b)
+{
+    const int avail = audio_dev_has_capture();
+    const int live = avail && audio_dev_mic_enabled();
+    const u32 ink = live ? PAL->accent : (avail ? PAL->text_primary : PAL->text_muted);
+    const int cx = b.x + b.w / 2;
+    const int cy = b.y + b.h / 2;
+    fill(canvas, b, box_has(b, input->x, input->y) ? PAL->bg_panel : PAL->bg_surface);
+    frame(canvas, b, live ? PAL->accent : PAL->border_control);
+    /* Capsule, cradle, stem, and base. */
+    fill(canvas, (struct box){cx - 3, cy - 8, 6, 9}, ink);
+    fill(canvas, (struct box){cx - 5, cy - 2, 2, 4}, ink);
+    fill(canvas, (struct box){cx + 3, cy - 2, 2, 4}, ink);
+    fill(canvas, (struct box){cx - 5, cy + 2, 10, 2}, ink);
+    fill(canvas, (struct box){cx - 1, cy + 4, 2, 3}, ink);
+    fill(canvas, (struct box){cx - 4, cy + 7, 8, 2}, ink);
+    if (live) {
+        const unsigned lvl = audio_dev_mic_level();
+        const int bar = (int)((unsigned)(b.w - 4) * lvl / 100U);
+        if (bar > 0)
+            fill(canvas, (struct box){b.x + 2, b.y + b.h - 3, bar, 2}, PAL->accent);
+    } else {
+        /* Diagonal slash when mic is off or unavailable (clipped via put). */
+        for (int i = -7; i <= 7; ++i)
+            put(canvas, cx + i, cy - i, ink, THEME_CHANNEL_MAX);
+    }
+}
+
 static void draw_taskbar(const struct desktop_input *input)
 {
     fill(canvas, layout_taskbar(SCREEN_W, SCREEN_H), PAL->bg_surface);
     fill(canvas, (struct box){0, TASK_Y, SCREEN_W, 1}, PAL->border_control);
     const struct box start = task_box(TASK_START, ui.rtl);
     fill(canvas, start, PAL->accent);
-    text_centered(start, start.y + UI_BASELINE, tr("NATIVE", "حديد"), PAL->accent_text);
+    {
+        /* Small 2x2 window emblem on the leading side of the Start button. */
+        const int gx = ui.rtl ? start.x + start.w - 18 : start.x + 8;
+        const int gy = start.y + 10;
+        for (int r = 0; r < 2; ++r)
+            for (int c = 0; c < 2; ++c)
+                fill(canvas, (struct box){gx + c * 6, gy + r * 6, 4, 4}, PAL->accent_text);
+        const struct box label_box = {ui.rtl ? start.x : start.x + 18, start.y,
+                                      start.w - 18, start.h};
+        text_centered(label_box, start.y + UI_BASELINE, tr("NATIVE", "حديد"), PAL->accent_text);
+    }
     for (int id = 0; id < WIN_COUNT; ++id)
         if (has_tab(id)) draw_task_item(input, tab_box(id), window_title(id), top_window() == id);
+    draw_mic_button(input, task_box(TASK_MIC, ui.rtl));
     draw_task_item(input, task_box(TASK_LANGUAGE, ui.rtl), ui.rtl ? "AR" : "EN", 0);
     draw_task_item(input, task_box(TASK_THEME, ui.rtl),
                    ui.theme == THEME_DARK ? tr("Dark", "داكن") : tr("Light", "فاتح"), 0);
@@ -4157,7 +4345,7 @@ static void draw_launcher(const struct desktop_input *input)
     const struct box menu = layout_launcher_menu(SCREEN_W, SCREEN_H, ui.rtl);
     fill(canvas, menu, PAL->bg_surface);
     frame(canvas, menu, PAL->border_control);
-    const int found = launcher_query_len ? launcher_first_match() : -1;
+    const int active = launcher_active_row();
     if (launcher_query_len) {
         const struct box search = layout_launcher_search(SCREEN_W, SCREEN_H, ui.rtl);
         fill(canvas, search, PAL->bg_surface);
@@ -4167,21 +4355,23 @@ static void draw_launcher(const struct desktop_input *input)
     }
     for (int row = 0; row < LAUNCHER_ROWS; ++row) {
         const struct box b = launcher_row_box(row, ui.rtl);
-        if (row == found || box_has(b, input->x, input->y)) fill(canvas, b, PAL->bg_panel);
-        const int usable = (launcher_actions[row] != ACTION_POWER_OFF || power_can_off()) &&
-                           launcher_match(row);
-        if (launcher_actions[row] == ACTION_RESTART)
-            fill(canvas, (struct box){b.x, b.y, b.w, 1}, PAL->border_subtle);
-        /* A mark before each application's name; the rest are commands. */
-        const int application = launcher_actions[row] != ACTION_THEME &&
-                                launcher_actions[row] != ACTION_LANGUAGE &&
-                                launcher_actions[row] != ACTION_RESTART &&
-                                launcher_actions[row] != ACTION_POWER_OFF;
-        if (application) {
-            const int x = ui.rtl ? b.x + b.w - TEXT_INSET - LAUNCHER_MARK : b.x + TEXT_INSET;
-            fill(canvas, (struct box){x, b.y + (b.h - LAUNCHER_MARK) / 2, LAUNCHER_MARK, LAUNCHER_MARK},
-                 usable ? PAL->accent : PAL->border_subtle);
+        const int action = launcher_actions[row];
+        const int usable = launcher_usable(row);
+        const int hot = row == active || box_has(b, input->x, input->y);
+        if (hot) {
+            fill(canvas, b, PAL->bg_panel);
+            fill(canvas, (struct box){ui.rtl ? b.x + b.w - 2 : b.x, b.y + 4, 2, b.h - 8},
+                 PAL->accent);
         }
+        if (action == ACTION_RESTART)
+            fill(canvas, (struct box){b.x, b.y, b.w, 1}, PAL->border_subtle);
+        const int command = action == ACTION_THEME || action == ACTION_LANGUAGE ||
+                            action == ACTION_RESTART || action == ACTION_POWER_OFF;
+        const int ix = ui.rtl ? b.x + b.w - 8 - LAUNCHER_ICON : b.x + 8;
+        const int iy = b.y + (b.h - LAUNCHER_ICON) / 2;
+        const u32 icon_ink = !usable ? PAL->text_muted
+                           : (!command || hot) ? PAL->accent : PAL->text_primary;
+        icon_draw_at(canvas, action, ix, iy, LAUNCHER_ICON, icon_ink);
         text_leading(b, TEXT_INSET + LAUNCHER_MARK + LAUNCHER_MARK_GAP, b.y + LAUNCHER_BASELINE,
                      launcher_labels[row][ui.rtl],
                      usable ? PAL->text_primary : PAL->text_muted);
@@ -4263,15 +4453,16 @@ static void draw_calendar(const struct desktop_input *input, struct box panel)
 static void draw_panel(const struct desktop_input *input)
 {
     static const char *const labels[PANEL_ROWS][2] = {
-        {"Network", "الشبكة"}, {"Sound", "الصوت"}, {"USB", "USB"}};
+        {"Network", "الشبكة"}, {"Sound", "الصوت"}, {"Mic", "الميكروفون"}, {"USB", "USB"}};
     const struct box panel = layout_panel(SCREEN_W, SCREEN_H, ui.rtl);
+    const int sound = audio_dev_backend() != AUDIO_BACKEND_SILENT;
+    const int mic_hw = audio_dev_has_capture();
     char text[128];
     fill(canvas, panel, PAL->bg_surface);
     frame(canvas, panel, PAL->border_control);
     draw_calendar(input, panel);
     for (int row = 0; row < PANEL_ROWS; ++row) {
         const struct box b = panel_row_box(panel, row);
-        const int sound = audio_dev_backend() != AUDIO_BACKEND_SILENT;
         int known = 1;
         fill(canvas, (struct box){b.x, b.y, b.w, 1}, PAL->border_subtle);
         text_leading(b, PANEL_PAD, b.y + 22, tr(labels[row][0], labels[row][1]), PAL->text_muted);
@@ -4279,11 +4470,24 @@ static void draw_panel(const struct desktop_input *input)
             known = network_text(text, sizeof text);
         } else if (row == 1) {
             known = sound;
-            if (sound) {
+            if (!sound) {
+                append(text, 0, sizeof text, tr("No audio device", "لا يوجد جهاز صوت"));
+            } else if (audio_dev_muted()) {
+                append(text, 0, sizeof text, tr("muted", "مكتوم"));
+            } else {
                 usize used = append_number(text, 0, sizeof text, audio_dev_volume());
                 append(text, used, sizeof text, "%");
+            }
+        } else if (row == 2) {
+            known = mic_hw;
+            if (!mic_hw) {
+                append(text, 0, sizeof text, tr("No mic", "لا يوجد"));
+            } else if (audio_dev_mic_enabled()) {
+                usize used = append(text, 0, sizeof text, tr("Live ", "مباشر "));
+                used = append_number(text, used, sizeof text, audio_dev_mic_level());
+                append(text, used, sizeof text, "%");
             } else {
-                append(text, 0, sizeof text, tr("No audio device", "لا يوجد جهاز صوت"));
+                append(text, 0, sizeof text, tr("Off", "مغلق"));
             }
         } else if (!xhci_present()) {
             known = 0;
@@ -4296,11 +4500,18 @@ static void draw_panel(const struct desktop_input *input)
         }
         text_leading(b, PANEL_PAD + PANEL_LABEL_W, b.y + 22, text, known ? PAL->text_primary : PAL->text_muted);
     }
-    if (audio_dev_backend() != AUDIO_BACKEND_SILENT) {
+    if (sound) {
         draw_button(input, panel_sound_box(panel, 0, ui.rtl), "-", 1);
         draw_button(input, panel_sound_box(panel, 1, ui.rtl), "+", 1);
         draw_button(input, panel_sound_box(panel, 2, ui.rtl),
                     audio_dev_muted() ? tr("Unmute", "إلغاء الكتم") : tr("Mute", "كتم"), 1);
+    }
+    if (mic_hw) {
+        const struct box mon = panel_mic_box(panel, 0, ui.rtl);
+        draw_button(input, mon, tr("Mon", "سماع"), 1);
+        if (audio_dev_mic_monitor()) frame(canvas, mon, PAL->accent);
+        draw_button(input, panel_mic_box(panel, 1, ui.rtl),
+                    audio_dev_mic_enabled() ? tr("Stop", "إيقاف") : tr("Start", "تشغيل"), 1);
     }
     draw_button(input, panel_power_box(panel, 0, ui.rtl), tr("Restart", "إعادة التشغيل"), 1);
     draw_button(input, panel_power_box(panel, 1, ui.rtl), tr("Power off", "إيقاف التشغيل"),
@@ -4365,7 +4576,7 @@ static int hover_id(int x, int y)
     if (tab_menu != WIN_NONE)
         for (int row = 0; row < TAB_MENU_ROWS; ++row)
             if (box_has(tab_menu_row_box(tab_menu_box(), row), x, y)) return -1 - row;
-    static const int fixed_slots[] = {TASK_START, TASK_LANGUAGE, TASK_THEME};
+    static const int fixed_slots[] = {TASK_START, TASK_MIC, TASK_LANGUAGE, TASK_THEME};
     for (usize i = 0; i < sizeof fixed_slots / sizeof fixed_slots[0]; ++i, ++id)
         if (box_has(task_box(fixed_slots[i], ui.rtl), x, y)) return id;
     if (tab_at(x, y) != WIN_NONE) return id + tab_at(x, y);
@@ -4377,11 +4588,12 @@ static int hover_id(int x, int y)
         for (int k = 0; k < 2; ++k) {
             if (box_has(panel_month_box(panel, k, ui.rtl), x, y)) return id + k;
             if (box_has(panel_power_box(panel, k, ui.rtl), x, y)) return id + 2 + k;
+            if (box_has(panel_mic_box(panel, k, ui.rtl), x, y)) return id + 7 + k;
         }
         for (int k = 0; k < 3; ++k)
             if (box_has(panel_sound_box(panel, k, ui.rtl), x, y)) return id + 4 + k;
     }
-    id += 7;
+    id += 9;
     /* Titlebar buttons, topmost window first; each keeps its own value. */
     for (uint32_t i = shell_wm.count; i--;) {
         const int w = stacked_window(i);
@@ -4416,6 +4628,12 @@ static void draw_usb_trouble(void)
     char line[96];
     int y = TROUBLE_Y;
     if (usb_probe == -1 || (xhci_keyboard_count() && xhci_mouse_count())) return;
+    if (xhci_hid_count()) {
+        int any_failed = 0;
+        for (unsigned i = 0; i < TROUBLE_PORTS && xhci_port_report(i, &port); ++i)
+            if (port.state == XHCI_PORT_FAILED) any_failed = 1;
+        if (!any_failed) return;
+    }
     write_text_in(&face_mono, TROUBLE_X, y, ALIGN_LEFT, TEXT_LTR, usb_controller_state(),
                   PAL->text_primary);
     for (unsigned i = 0; i < TROUBLE_PORTS && xhci_port_report(i, &port); ++i) {
@@ -4438,9 +4656,27 @@ static void draw_desktop(const struct desktop_input *input)
     append(size, used, sizeof size, "x32");
     write_text_in(&face_mono, stamp.x, stamp.y + STAMP_BASELINE, ALIGN_LEFT, TEXT_LTR, size, PAL->text_muted);
     draw_usb_trouble();
-    for (int action = 0; action < ICON_COUNT; ++action)
-        icon_draw(canvas, action, ui.rtl, PAL,
-                  box_has(icon_tile_box(action, ui.rtl), input->x, input->y));
+    int hovered = -1;
+    for (int action = 0; action < ICON_COUNT; ++action) {
+        const int over = box_has(icon_tile_box(action, ui.rtl), input->x, input->y);
+        if (over) hovered = action;
+        icon_draw(canvas, action, ui.rtl, PAL, over);
+    }
+    if (hovered >= 0 && !launcher_open && !panel_open && tab_menu == WIN_NONE) {
+        static struct text_line line;
+        const char *label = action_label(hovered);
+        if (*label && !text_layout(&face_ui, label, ui.rtl ? TEXT_RTL : TEXT_LTR, &line)) {
+            const struct box tile = icon_tile_box(hovered, ui.rtl);
+            const int tw = line.width + 16;
+            int tx = ui.rtl ? tile.x - tw - 6 : tile.x + tile.w + 6;
+            if (tx < 4) tx = 4;
+            if (tx + tw > SCREEN_W - 4) tx = SCREEN_W - 4 - tw;
+            const struct box tip = {tx, tile.y + (tile.h - 26) / 2, tw, 26};
+            fill(canvas, tip, PAL->bg_surface);
+            frame(canvas, tip, PAL->accent);
+            text_centered(tip, tip.y + 18, label, PAL->text_primary);
+        }
+    }
 }
 
 static void draw_window_id(int id, const struct desktop_input *input)
@@ -4663,8 +4899,40 @@ static void draw_tick(const struct desktop_input *input)
     if (window_visible(WIN_MEMORY)) draw_area(input, memory_rect());
     /* The network and the date change by themselves, but not often. */
     static unsigned steps;
-    if (panel_open && ++steps % PANEL_REFRESH_STEPS == 0U)
+    if (panel_open && (audio_dev_mic_enabled() || ++steps % PANEL_REFRESH_STEPS == 0U))
         draw_area(input, layout_panel(SCREEN_W, SCREEN_H, ui.rtl));
+}
+
+/* Redraws only the overlay or taskbar touched by a hover change, avoiding a
+ * full-screen TCG blit when sweeping the mouse over menus or the taskbar. */
+static void draw_hover(const struct desktop_input *input, int old_x, int old_y)
+{
+    if (launcher_open) {
+        const struct box menu = layout_launcher_menu(SCREEN_W, SCREEN_H, ui.rtl);
+        if (box_has(menu, input->x, input->y) && box_has(menu, old_x, old_y)) {
+            draw_area(input, menu);
+            return;
+        }
+    }
+    if (tab_menu != WIN_NONE) {
+        const struct box menu = tab_menu_box();
+        if (box_has(menu, input->x, input->y) && box_has(menu, old_x, old_y)) {
+            draw_area(input, menu);
+            return;
+        }
+    }
+    if (panel_open) {
+        const struct box panel = layout_panel(SCREEN_W, SCREEN_H, ui.rtl);
+        if (box_has(panel, input->x, input->y) && box_has(panel, old_x, old_y)) {
+            draw_area(input, panel);
+            return;
+        }
+    }
+    if (input->y >= TASK_Y && old_y >= TASK_Y) {
+        draw_area(input, layout_taskbar(SCREEN_W, SCREEN_H));
+        return;
+    }
+    draw(input);
 }
 
 /* Reads the screen back and compares every pixel with the finished frame and
@@ -4859,7 +5127,7 @@ static void check_storage_fat32(void)
     struct ata_device master;
     struct fat32_fs fs;
 
-    if (ata_identify(ATA_DRIVE_MASTER, &master) != 0 || master.sectors != 2880ULL) {
+    if (ata_identify(ATA_DRIVE_MASTER, &master) != 0 || master.sectors != DESKTOP_IMAGE_SECTORS) {
         fail("ata_master_identify");
     }
     if (fat32_mount(&fs, ata_fat32_read, &master, master.sectors) != FAT32_ERR_BAD_FS) {
@@ -5071,6 +5339,7 @@ void kmain(void)
     (void)ahci_probe_debug();
     boot_stage_mark(9);
     (void)nvme_probe_debug();
+    (void)virtio_blk_probe_debug();
     boot_stage_mark(10);
     usb_probe = xhci_probe_debug();
     power_init();
@@ -5141,6 +5410,8 @@ void kmain(void)
     draw(&input);
     if (self_test) check_framebuffer();
     last_second = g_ticks / 50UL;
+    if (!fw_cfg_has_file("opt/hadeed/audio-tone"))
+        audio_dev_play_cue(AUDIO_CUE_BOOT);
     debug_text("HADEED_DESKTOP_READY ");
     debug_number((u64)SCREEN_W);
     debug_text("x");
@@ -5281,6 +5552,27 @@ void kmain(void)
         if (launcher_open && input.text_len) {
             for (unsigned i = 0; i < input.text_len && launcher_open; ++i) launcher_key(input.text[i]);
             changed = 1;
+        }
+        if (launcher_open && launcher_before) {
+            if (input.key == DESKTOP_KEY_DOWN || input.key == DESKTOP_KEY_UP) {
+                launcher_step(input.key == DESKTOP_KEY_DOWN ? 1 : -1);
+                input.key = DESKTOP_KEY_NONE;
+                changed = 1;
+            } else if (input.key == DESKTOP_KEY_HOME || input.key == DESKTOP_KEY_END) {
+                launcher_selected = input.key == DESKTOP_KEY_HOME ? launcher_first_match()
+                                                                  : launcher_last_match();
+                if (launcher_selected >= 0) debug_value("DESKTOP_LAUNCHER_SELECT ", (u64)launcher_selected);
+                input.key = DESKTOP_KEY_NONE;
+                changed = 1;
+            } else if (input.key == DESKTOP_KEY_ENTER) {
+                const int row = launcher_active_row();
+                input.key = DESKTOP_KEY_NONE;
+                if (row >= 0) {
+                    set_launcher(0);
+                    run_action(launcher_actions[row]);
+                }
+                changed = 1;
+            }
         }
         if (typing && input.text_len) {
             for (unsigned i = 0; i < input.text_len; ++i) {
@@ -5448,8 +5740,11 @@ void kmain(void)
         /* Half-second steps: the clock and the terminal caret. */
         const u64 second = g_ticks / 50UL;
         const int moved = input.x != old_x || input.y != old_y;
-        if (changed || (moved && hover_id(input.x, input.y) != hover_id(old_x, old_y))) {
+        if (changed) {
             draw(&input);
+            last_second = second;
+        } else if (moved && hover_id(input.x, input.y) != hover_id(old_x, old_y)) {
+            draw_hover(&input, old_x, old_y);
             last_second = second;
         } else if (second != last_second) {
             draw_tick(&input);
@@ -5459,6 +5754,7 @@ void kmain(void)
         }
         net_dev_poll();
         audio_dev_pump();
-        __asm__ volatile ("sti; hlt" : : : "memory");
+        if (!desktop_input_pending())
+            __asm__ volatile ("sti; hlt" : : : "memory");
     }
 }

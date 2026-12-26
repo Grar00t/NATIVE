@@ -10,15 +10,18 @@
 #define SND_Q_CTRL 0U
 #define SND_Q_EVENT 1U
 #define SND_Q_TX 2U
+#define SND_Q_RX 3U
 #define SND_CFG_STREAMS_OFF 4U
 
 #define SND_R_PCM_INFO 0x0100U
 #define SND_R_PCM_SET_PARAMS 0x0101U
 #define SND_R_PCM_PREPARE 0x0102U
 #define SND_R_PCM_START 0x0104U
+#define SND_R_PCM_STOP 0x0105U
 #define SND_S_OK 0x8000U
 
 #define SND_D_OUTPUT 0U
+#define SND_D_INPUT 1U
 #define SND_FMT_S16 5U
 #define SND_RATE_44100 6U
 #define SND_MAX_STREAMS 8U
@@ -109,13 +112,21 @@ static virtio_pci_dev_t g_vdev;
 static virtio_queue_t g_ctrlq;
 static virtio_queue_t g_eventq;
 static virtio_queue_t g_txq;
+static virtio_queue_t g_rxq;
 static uint64_t g_ctrl_phys;
 static uint64_t g_tx_phys;
+static uint64_t g_rx_phys;
 static uint32_t g_stream_id;
+static uint32_t g_rx_stream_id;
 static uint64_t g_played_bytes;
+static uint64_t g_captured_bytes;
 static uint16_t g_tx_head[TX_SLOTS];
+static uint16_t g_rx_head[TX_SLOTS];
 static bool g_tx_in_flight[TX_SLOTS];
+static bool g_rx_in_flight[TX_SLOTS];
 static bool g_running;
+static bool g_has_rx;
+static bool g_rx_running;
 
 static ctrl_page_t *ctrl_ptr(void)
 {
@@ -130,6 +141,16 @@ static uint64_t tx_slot_phys(uint32_t slot)
 static tx_slot_t *tx_slot_ptr(uint32_t slot)
 {
     return (tx_slot_t *)(uintptr_t)tx_slot_phys(slot);
+}
+
+static uint64_t rx_slot_phys(uint32_t slot)
+{
+    return g_rx_phys + (uint64_t)slot * TX_SLOT_STRIDE;
+}
+
+static tx_slot_t *rx_slot_ptr(uint32_t slot)
+{
+    return (tx_slot_t *)(uintptr_t)rx_slot_phys(slot);
 }
 
 /* Allocates and links count descriptors, pushes head. Caller kicks. */
@@ -211,13 +232,13 @@ static int ctrl_xfer(uint64_t req_phys, uint32_t req_len,
     return -5;
 }
 
-static int queue_tx_slot(uint32_t slot)
+static int queue_pcm_slot(virtio_queue_t *q, tx_slot_t *s, uint64_t base,
+                          uint32_t stream_id, bool is_rx,
+                          uint16_t *heads, bool *in_flight, uint32_t slot)
 {
-    tx_slot_t *s = tx_slot_ptr(slot);
-    const uint64_t base = tx_slot_phys(slot);
     snd_buf_t bufs[3];
     uint16_t head = 0U;
-    s->xfer.stream_id = g_stream_id;
+    s->xfer.stream_id = stream_id;
     s->status.status = 0U;
     s->status.latency_bytes = 0U;
     bufs[0].phys = base + offsetof(tx_slot_t, xfer);
@@ -225,15 +246,52 @@ static int queue_tx_slot(uint32_t slot)
     bufs[0].writable = false;
     bufs[1].phys = base + offsetof(tx_slot_t, pcm);
     bufs[1].len = (uint32_t)PERIOD_BYTES;
-    bufs[1].writable = false;
+    bufs[1].writable = is_rx;
     bufs[2].phys = base + offsetof(tx_slot_t, status);
     bufs[2].len = (uint32_t)sizeof(s->status);
     bufs[2].writable = true;
-    if (push_chain(&g_txq, bufs, 3U, &head) != 0)
+    if (push_chain(q, bufs, 3U, &head) != 0)
         return -1;
-    g_tx_head[slot] = head;
-    g_tx_in_flight[slot] = true;
+    heads[slot] = head;
+    in_flight[slot] = true;
     return 0;
+}
+
+static int queue_tx_slot(uint32_t slot)
+{
+    return queue_pcm_slot(&g_txq, tx_slot_ptr(slot), tx_slot_phys(slot),
+                          g_stream_id, false, g_tx_head, g_tx_in_flight, slot);
+}
+
+static int queue_rx_slot(uint32_t slot)
+{
+    return queue_pcm_slot(&g_rxq, rx_slot_ptr(slot), rx_slot_phys(slot),
+                          g_rx_stream_id, true, g_rx_head, g_rx_in_flight, slot);
+}
+
+static int pcm_cmd(uint32_t code, uint32_t stream_id)
+{
+    ctrl_page_t *c = ctrl_ptr();
+    c->pcm_hdr.hdr.code = code;
+    c->pcm_hdr.stream_id = stream_id;
+    return ctrl_xfer(g_ctrl_phys + offsetof(ctrl_page_t, pcm_hdr),
+                     (uint32_t)sizeof(c->pcm_hdr), 0U, 0U);
+}
+
+static int pcm_set_params(uint32_t stream_id)
+{
+    ctrl_page_t *c = ctrl_ptr();
+    c->params.hdr.hdr.code = SND_R_PCM_SET_PARAMS;
+    c->params.hdr.stream_id = stream_id;
+    c->params.buffer_bytes = (uint32_t)BUFFER_BYTES;
+    c->params.period_bytes = (uint32_t)PERIOD_BYTES;
+    c->params.features = 0U;
+    c->params.channels = (uint8_t)AUDIO_CHANNELS;
+    c->params.format = SND_FMT_S16;
+    c->params.rate = SND_RATE_44100;
+    c->params.padding = 0U;
+    return ctrl_xfer(g_ctrl_phys + offsetof(ctrl_page_t, params),
+                     (uint32_t)sizeof(c->params), 0U, 0U);
 }
 
 bool virtio_snd_match(const struct pci_device *d)
@@ -244,10 +302,15 @@ bool virtio_snd_match(const struct pci_device *d)
 int virtio_snd_init(const struct pci_device *d)
 {
     g_running = false;
+    g_has_rx = false;
+    g_rx_running = false;
     g_played_bytes = 0U;
+    g_captured_bytes = 0U;
     for (uint32_t s = 0U; s < TX_SLOTS; ++s) {
         g_tx_head[s] = NO_HEAD;
+        g_rx_head[s] = NO_HEAD;
         g_tx_in_flight[s] = false;
+        g_rx_in_flight[s] = false;
     }
     if (!virtio_snd_match(d))
         return -1;
@@ -259,6 +322,9 @@ int virtio_snd_init(const struct pci_device *d)
         virtio_pci_fail(&g_vdev);
         return -3;
     }
+    const bool rx_queue_ok =
+        g_vdev.num_queues > SND_Q_RX &&
+        virtio_pci_queue_setup(&g_vdev, &g_rxq, SND_Q_RX, 0U) == 0;
     g_ctrl_phys = dma_alloc_pages(0U);
     g_tx_phys = dma_alloc_pages(2U);
     uint32_t streams = 0U;
@@ -284,40 +350,32 @@ int virtio_snd_init(const struct pci_device *d)
         return -5;
     }
     bool found = false;
+    bool found_rx = false;
     for (uint32_t i = 0U; i < count; ++i) {
         const snd_pcm_info_t *info = &c->infos[i];
-        if (info->direction == SND_D_OUTPUT &&
-            (info->formats & (1ULL << SND_FMT_S16)) != 0ULL &&
-            (info->rates & (1ULL << SND_RATE_44100)) != 0ULL &&
-            info->channels_min <= AUDIO_CHANNELS &&
-            info->channels_max >= AUDIO_CHANNELS) {
+        const bool fmt_ok = (info->formats & (1ULL << SND_FMT_S16)) != 0ULL &&
+                            (info->rates & (1ULL << SND_RATE_44100)) != 0ULL &&
+                            info->channels_min <= AUDIO_CHANNELS &&
+                            info->channels_max >= AUDIO_CHANNELS;
+        if (!fmt_ok)
+            continue;
+        if (!found && info->direction == SND_D_OUTPUT) {
             g_stream_id = i;
             found = true;
-            break;
+        } else if (!found_rx && info->direction == SND_D_INPUT) {
+            g_rx_stream_id = i;
+            found_rx = true;
         }
     }
     if (!found) {
         virtio_pci_fail(&g_vdev);
         return -6;
     }
-    c->params.hdr.hdr.code = SND_R_PCM_SET_PARAMS;
-    c->params.hdr.stream_id = g_stream_id;
-    c->params.buffer_bytes = (uint32_t)BUFFER_BYTES;
-    c->params.period_bytes = (uint32_t)PERIOD_BYTES;
-    c->params.features = 0U;
-    c->params.channels = (uint8_t)AUDIO_CHANNELS;
-    c->params.format = SND_FMT_S16;
-    c->params.rate = SND_RATE_44100;
-    c->params.padding = 0U;
-    if (ctrl_xfer(g_ctrl_phys + offsetof(ctrl_page_t, params),
-                  (uint32_t)sizeof(c->params), 0U, 0U) != 0) {
+    if (pcm_set_params(g_stream_id) != 0) {
         virtio_pci_fail(&g_vdev);
         return -7;
     }
-    c->pcm_hdr.hdr.code = SND_R_PCM_PREPARE;
-    c->pcm_hdr.stream_id = g_stream_id;
-    if (ctrl_xfer(g_ctrl_phys + offsetof(ctrl_page_t, pcm_hdr),
-                  (uint32_t)sizeof(c->pcm_hdr), 0U, 0U) != 0) {
+    if (pcm_cmd(SND_R_PCM_PREPARE, g_stream_id) != 0) {
         virtio_pci_fail(&g_vdev);
         return -8;
     }
@@ -330,19 +388,25 @@ int virtio_snd_init(const struct pci_device *d)
             return -9;
         }
     }
-    c->pcm_hdr.hdr.code = SND_R_PCM_START;
-    c->pcm_hdr.stream_id = g_stream_id;
-    if (ctrl_xfer(g_ctrl_phys + offsetof(ctrl_page_t, pcm_hdr),
-                  (uint32_t)sizeof(c->pcm_hdr), 0U, 0U) != 0) {
+    if (pcm_cmd(SND_R_PCM_START, g_stream_id) != 0) {
         virtio_pci_fail(&g_vdev);
         return -10;
     }
     virtio_vq_kick(&g_txq);
     g_running = true;
+    if (rx_queue_ok && found_rx) {
+        g_rx_phys = dma_alloc_pages(2U);
+        if (g_rx_phys && pcm_set_params(g_rx_stream_id) == 0 &&
+            pcm_cmd(SND_R_PCM_PREPARE, g_rx_stream_id) == 0) {
+            g_has_rx = true;
+        }
+    }
     hw_debug_str("AUDIO_VIRTIO stream=");
     hw_debug_dec(g_stream_id);
     hw_debug_str(" streams=");
     hw_debug_dec(streams);
+    hw_debug_str(" rx=");
+    hw_debug_dec(g_has_rx ? 1U : 0U);
     hw_debug_str(" rate=44100 ch=2 fmt=s16 period_bytes=");
     hw_debug_dec((uint32_t)PERIOD_BYTES);
     hw_debug_str("\n");
@@ -410,4 +474,86 @@ void virtio_snd_pump(audio_ring_t *ring, unsigned gain_percent)
 uint64_t virtio_snd_played_bytes(void)
 {
     return g_played_bytes;
+}
+
+bool virtio_snd_has_capture(void)
+{
+    return g_has_rx;
+}
+
+int virtio_snd_set_capture(bool enabled)
+{
+    if (!g_has_rx)
+        return -1;
+    if (enabled == g_rx_running)
+        return 0;
+    if (enabled) {
+        bool kicked = false;
+        for (uint32_t s = 0U; s < TX_SLOTS; ++s) {
+            if (g_rx_in_flight[s])
+                continue;
+            if (queue_rx_slot(s) == 0)
+                kicked = true;
+        }
+        if (pcm_cmd(SND_R_PCM_START, g_rx_stream_id) != 0) {
+            hw_debug_str("AUDIO_VIRTIO_RX_START_FAIL\n");
+            return -2;
+        }
+        if (kicked)
+            virtio_vq_kick(&g_rxq);
+        g_rx_running = true;
+        hw_debug_str("AUDIO_VIRTIO_RX start\n");
+        return 0;
+    }
+    (void)pcm_cmd(SND_R_PCM_STOP, g_rx_stream_id);
+    g_rx_running = false;
+    hw_debug_str("AUDIO_VIRTIO_RX stop\n");
+    return 0;
+}
+
+void virtio_snd_capture_pump(audio_ring_t *ring, uint32_t *overruns)
+{
+    if (!g_has_rx || !g_rx_running || !ring)
+        return;
+    uint32_t id = 0U;
+    uint32_t len = 0U;
+    int rc;
+    while ((rc = virtio_vq_pop_used(&g_rxq, &id, &len)) == 1) {
+        virtio_vq_free_chain(&g_rxq, (uint16_t)id);
+        int slot = -1;
+        for (uint32_t s = 0U; s < TX_SLOTS; ++s)
+            if (g_rx_in_flight[s] && (uint32_t)g_rx_head[s] == id)
+                slot = (int)s;
+        if (slot < 0)
+            continue;
+        hw_barrier();
+        const tx_slot_t *rx = rx_slot_ptr((uint32_t)slot);
+        if (rx->status.status == SND_S_OK) {
+            const uint32_t took = audio_ring_write(ring, rx->pcm, PERIOD_FRAMES);
+            if (overruns && took < PERIOD_FRAMES)
+                *overruns += PERIOD_FRAMES - took;
+            g_captured_bytes += (uint32_t)PERIOD_BYTES;
+        }
+        g_rx_in_flight[slot] = false;
+        g_rx_head[slot] = NO_HEAD;
+    }
+    if (rc < 0) {
+        hw_debug_str("AUDIO_VIRTIO_RX_RING_ERR\n");
+        g_rx_running = false;
+        return;
+    }
+    bool kicked = false;
+    for (uint32_t s = 0U; s < TX_SLOTS; ++s) {
+        if (g_rx_in_flight[s])
+            continue;
+        if (queue_rx_slot(s) == 0)
+            kicked = true;
+    }
+    if (kicked)
+        virtio_vq_kick(&g_rxq);
+}
+
+uint64_t virtio_snd_captured_bytes(void)
+{
+    return g_captured_bytes;
 }

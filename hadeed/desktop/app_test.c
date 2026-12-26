@@ -388,6 +388,26 @@ static void mouse_test(void)
         CHECK(s.x == 161 && s.y == 156 && s.released == buttons && s.buttons == 0U);
         CHECK(input_queue_mouse_count(&pq) == 1U);
     }
+    /* Absolute tablet packets map cleanly to physical screen coordinates and
+     * coalesce by replacing rather than accumulating. */
+    {
+        static struct input_queue aq;
+        struct desktop_input s = {0};
+        input_queue_init(&aq, 0U);
+        input_queue_mouse_abs(&aq, 1000, 2000, 0U);
+        input_queue_mouse_abs(&aq, INPUT_ABS_MAX, 0, 0U);
+        CHECK(input_queue_mouse_count(&aq) == 1U);
+        input_queue_drain_mouse(&aq, &s, SCREEN_W, SCREEN_H);
+        CHECK(s.x == SCREEN_W - 1 && s.y == 0);
+        input_queue_mouse_abs(&aq, 0, INPUT_ABS_MAX, 1U);
+        s.pressed = s.released = 0U;
+        input_queue_drain_mouse(&aq, &s, SCREEN_W, SCREEN_H);
+        CHECK(s.x == 0 && s.y == SCREEN_H - 1 && s.pressed == 1U && s.buttons == 1U);
+        input_queue_mouse_abs(&aq, 16384, 16384, 0U);
+        s.pressed = s.released = 0U;
+        input_queue_drain_mouse(&aq, &s, SCREEN_W, SCREEN_H);
+        CHECK(s.x == 511 && s.y == 383 && s.released == 1U && s.buttons == 0U);
+    }
 }
 
 static int same_box(struct box a, struct box b)
@@ -414,7 +434,8 @@ static void layout_test(void)
     CHECK(TASK_Y == 730 && TASK_H == 38);
     CHECK(same_box(layout_taskbar(SCREEN_W, SCREEN_H), (struct box){0, 730, 1024, 38}));
     static const struct box boot_slots[TASK_SLOT_COUNT] = {
-        {4, 734, 104, 30}, {784, 734, 44, 30}, {832, 734, 88, 30}, {924, 734, 96, 30},
+        {4, 734, 104, 30}, {748, 734, 32, 30}, {784, 734, 44, 30},
+        {832, 734, 88, 30}, {924, 734, 96, 30},
     };
     CHECK(same_box(layout_tab(0, 2, SCREEN_W, SCREEN_H, 0), (struct box){112, 734, 144, 30}));
     CHECK(same_box(layout_tab(2, 3, SCREEN_W, SCREEN_H, 0), (struct box){408, 734, 144, 30}));
@@ -464,7 +485,7 @@ static void layout_test(void)
                 CHECK(inside_box(layout_launcher_row(row, fw, fh, rtl), menu));
             const struct box panel = layout_panel(fw, fh, rtl);
             CHECK(inside_box(panel, work) && inside_box(layout_notice(fw, rtl), work));
-            struct box parts[PANEL_WEEK_DAYS * (PANEL_WEEKS + 1) + 7];
+            struct box parts[PANEL_WEEK_DAYS * (PANEL_WEEKS + 1) + 9];
             int n = 0;
             for (int row = 0; row <= PANEL_WEEKS; ++row)
                 for (int day = 0; day < PANEL_WEEK_DAYS; ++day)
@@ -476,6 +497,11 @@ static void layout_test(void)
                 CHECK(inside_box(parts[n], panel_row_box(panel, 1)));
                 ++n;
             }
+            for (int b = 0; b < 2; ++b) {
+                parts[n] = panel_mic_box(panel, b, rtl);
+                CHECK(inside_box(parts[n], panel_row_box(panel, 2)));
+                ++n;
+            }
             for (int a = 0; a < n; ++a) {
                 CHECK(inside_box(parts[a], panel));
                 for (int c = a + 1; c < n; ++c) CHECK(!overlap(parts[a], parts[c]));
@@ -483,10 +509,11 @@ static void layout_test(void)
             CHECK((panel_day_box(panel, 0, 1, rtl).x > panel_day_box(panel, 6, 1, rtl).x) == rtl);
             const struct box stamp = layout_build_stamp(fw, fh, rtl);
             CHECK(inside_box(stamp, work));
-            for (int a = 0; a < 6; ++a) {
+            for (int a = 0; a < 13; ++a) {
                 const struct box icon = layout_icon_tile(a, fw, rtl);
-                CHECK(inside_box(icon, work) && !overlap(icon, stamp) && !overlap(icon, menu));
-                for (int c = a + 1; c < 6; ++c) CHECK(!overlap(icon, layout_icon_tile(c, fw, rtl)));
+                CHECK(inside_box(icon, work) && !overlap(icon, stamp));
+                if (a < 6) CHECK(!overlap(icon, menu));
+                for (int c = a + 1; c < 13; ++c) CHECK(!overlap(icon, layout_icon_tile(c, fw, rtl)));
             }
         }
     }
@@ -500,7 +527,7 @@ static void layout_test(void)
         for (unsigned w = 0; w < sizeof windows_ltr / sizeof windows_ltr[0]; ++w) {
             const struct box win = box_mirror_rtl(windows_ltr[w], SCREEN_W, rtl);
             CHECK(inside_box(win, layout_workspace(SCREEN_W, SCREEN_H)));
-            for (int a = 0; a < 6; ++a) CHECK(!overlap(layout_icon_tile(a, SCREEN_W, rtl), win));
+            for (int a = 0; a < 13; ++a) CHECK(!overlap(layout_icon_tile(a, SCREEN_W, rtl), win));
         }
 }
 
