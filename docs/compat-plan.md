@@ -1,31 +1,27 @@
-# Plan: running Win32 programs on Hadeed
+# Win32 programs on Hadeed: status and plan
 
-Hadeed cannot run a Win32 program, or any other program, today. It has no user
-mode, no program loader and no file system. Section 1 describes code in this
-tree. Everything after it is a plan. Line counts marked **GUESS** are estimates
-with no measurement behind them.
+Section 1 lists only what a test in this tree shows, with the command that
+shows it. Sections 2 to 5 are the plan written before that work began; parts of
+items 1 to 8 now exist (see section 1), but that table has not been re-audited
+item by item. Line counts marked **GUESS** are estimates with no measurement
+behind them.
 
-## 1. What Hadeed has today
+## 1. What tests show today (run 2026-12-25, QEMU only)
 
-| Capability | State | Where to check |
+| What | Result | Command |
 |---|---|---|
-| CPU mode | 64-bit long mode, ring 0 only | The GDT in `hadeed/boot/stage1.asm` and `hadeed/desktop/stage1.asm` has ring 0 descriptors only. No TSS is defined or loaded |
-| Interrupts | 256 gates, privilege 0, no interrupt stack table | `hadeed/kernel/idt.c`. A CPU exception prints `EXC` and halts the machine |
-| Paging | One address space | Boot code identity maps the low 2 MiB with one large page. `hadeed/kernel/memory.c` sets only the present and writable bits: no user bit and no no-execute bit. `CR3` is written once, at boot. The boot code sets neither `EFER.NXE` nor `CR0.WP` |
-| Physical memory | Buddy allocator for usable pages between 2 MiB and 256 MiB | `HADEED_MAX_PHYS_PAGES` in `memory.h`. Page tables come from a fixed pool of 24 |
-| Heap | Kernel heap only | `hadeed/kernel/heap.c` |
-| System calls | None | No `syscall` setup and no software interrupt gate for calls |
-| Processes and threads | None | The timer at 100 Hz increments a counter |
-| Floating point and vector state | Not enabled or saved | The kernel builds with `-mgeneral-regs-only`; nothing sets `CR4.OSFXSR` or saves vector registers |
-| Storage and file system | None in the kernel | The boot stage reads the kernel through BIOS `int 0x13` before leaving real mode |
-| Program loader (ELF or PE) | None | The kernel is a flat binary copied to 1 MiB |
-| Display and input | Desktop image only: 1024x768x32 framebuffer, polled PS/2 keyboard and mouse | `hadeed/desktop/main.c` draws one fixed window and a launcher. There is no window system interface |
-| Size limits | Text kernel at most 32768 bytes, desktop kernel at most 229376 bytes, all reserved memory below 2 MiB | `hadeed/Makefile`, `hadeed/desktop/Makefile`, both `linker.ld` files |
+| User mode | 15 of 15 ring 3 cases pass on two CPU models (`qemu64`, and `max` with NX, SMEP and SMAP on): programs exit, two spinning programs are preempted and both finish, one process cannot read another, and writes to kernel or code pages, null reads, privileged and port instructions, stack execution and stack overflow each kill only the offending program | `make -C hadeed -f desktop/Makefile ring3-boot` |
+| Win32 programs inside Hadeed | `del.exe` (37 file checks: create, write, append, truncate, delete, flush, error codes, C stdio) and `ctl.exe` (window controls) load from a FAT32 disk, run in the desktop kernel and exit with status 0. The host then checks the disk image with `fsck` and finds the expected files deleted, created and written | `make -C hadeed -f desktop/Makefile win32-file-boot` |
+| Win32 programs on Linux | 5 of 5 probes pass (`hello`, `io`, `scan`, `gui`, `guiex`) under `win32_host_runner`, a Linux program that uses the same shim libraries. This does not boot Hadeed | `make test-probes` |
+| Imports | All 7 probe programs' imports resolve against the shim's 427 exports, 0 missing | part of `make test-probes` |
+| Build | `make all` finishes with warnings treated as errors | `make all` |
 
-On the host side, [`tools/pe`](../tools/pe/pe.h) reads PE/COFF headers, sections,
-import tables and base relocations, and `peinfo` prints them. It does not load
-or run anything. It does not read export, resource, exception, thread-local
-storage or delay import data.
+Limits that apply to every line above:
+
+- Every Win32 program tested was written in this repository (`tests/win32_probes`) and built with clang and lld-link without a C runtime. No program from outside has been run. A normal compiler's output imports a C runtime and many more functions; count them with `peinfo` before promising any real program.
+- All runs are in QEMU with an IDE disk. Real firmware, disks and displays are untested.
+- Each user process gets a 2 MiB address space (`USER_SPAN` in `hadeed/kernel/user_mode.h`).
+- Not covered by these tests: threads, structured exception handling, the registry, networking from Win32 programs, 32-bit programs, drivers.
 
 ## 2. Gaps, in dependency order
 
