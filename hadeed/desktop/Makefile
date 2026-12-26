@@ -227,6 +227,14 @@ llm-test: tests/llm_test.c desktop/llm.c desktop/llm.h
 	    -fsanitize=address,undefined -fno-sanitize-recover=all desktop/llm.c tests/llm_test.c -o $(BUILD)/llm-test
 	$(BUILD)/llm-test
 
+# The ai answer guard: Niyah's loop-stop vectors and what is shown per stop.
+.PHONY: ai-guard-test
+ai-guard-test: tests/ai_guard_test.c desktop/ai_guard.h
+	@mkdir -p $(BUILD)
+	$(CC) -std=c11 -O1 -g -Wall -Wextra -Wpedantic -Werror \
+	    -fsanitize=address,undefined -fno-sanitize-recover=all tests/ai_guard_test.c -o $(BUILD)/ai-guard-test
+	$(BUILD)/ai-guard-test
+
 CODEC_HOST_SRCS := tests/codecs_test.c desktop/codec_arena.c desktop/stb_wiring.c desktop/lexbor_port.c \
                    desktop/archive_wiring.c
 $(BUILD)/codecs-test: $(CODEC_HOST_SRCS) desktop/codecs.h ui/hal.h
@@ -392,7 +400,7 @@ fat32-persist-boot: $(IMAGE) $(BUILD)/fat32-d.img $(BUILD)/fat32-persist-host
 	done; echo "fat32-persist-boot: $$dev passed"; done; \
 	test "$$golden" = "$$(sha256sum < $$b/fat32-d.img)"
 
-check: $(IMAGE) text-test ui-test codecs-test llm-test rtc-test shell-test rtl8168-test acpi-power-test power-boot quiet-boot check-storage partition-boot wm-test win32-input-test app-test net-stack-test ring3-boot fat32-test fat32-write-test $(BUILD)/desktop-check $(BUILD)/generate-tokens
+check: $(IMAGE) text-test ui-test codecs-test llm-test ai-guard-test rtc-test shell-test rtl8168-test acpi-power-test power-boot quiet-boot check-storage partition-boot wm-test win32-input-test app-test net-stack-test ring3-boot fat32-test fat32-write-test $(BUILD)/desktop-check $(BUILD)/generate-tokens
 	$(BUILD)/generate-icons --test desktop/icons.txt
 	$(BUILD)/generate-tokens --test desktop/identity/tokens/c11.tokens.json
 	$(MAKE) -C compat test

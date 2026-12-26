@@ -8,6 +8,7 @@
 #include "layout.h"
 #include "codecs.h"
 #include "llm.h"
+#include "ai_guard.h"
 /* The screen size is the one the loader hands over (display_init), not the
  * 1024x768 layout.h boots at. Every SCREEN_W, SCREEN_H and TASK_Y below, and
  * in icon_grid.h, reads these variables. MIN is the smallest size the fixed
@@ -2587,7 +2588,7 @@ static void guest_output_show(void)
     draw(&guest);
 }
 
-#define AI_TOKENS 64
+#define AI_TOKENS 64 /* tokens per answer; ai_guard.h stops loops sooner */
 #define AI_PROMPT 256
 
 /* One byte of the model's answer. A full line is broken at its last space, and
@@ -2612,24 +2613,75 @@ static void ai_byte(char c)
 static void ai_answer(struct llm *model, const char *words)
 {
     static int tokens[AI_PROMPT];
+    static char text[AI_TOKENS * 64];
+    static usize ends[AI_TOKENS];
+#ifdef HADEED_AI_DEBUG_IDS
+    static int ids[AI_TOKENS];
+#endif
     const int count = llm_prompt(model, words, tokens, AI_PROMPT);
     if (count <= 0) { term_print("ai: the question is too long"); return; }
+    /* Nothing is shown until generation stops, and bare metal is slow. */
+    term_print("ai: generating");
+    draw(&guest);
     const float *scores = 0;
     for (int i = 0; i < count; ++i) {
         scores = llm_eval(model, tokens[i]);
         if (!scores) { term_print("ai: the question is too long"); return; }
     }
+    /* Greedy, as `niyah run --temperature 0`; the text is kept back until the
+     * generation stops, so repeats can be cut before anything is shown. */
+    struct ai_guard guard;
+    ai_guard_init(&guard, AI_TOKENS);
     u64 seed = 1U;
-    guest_line_len = 0;
-    for (int i = 0; scores && i < AI_TOKENS; ++i) {
+    usize used = 0;
+    unsigned generated = 0;
+    while (guard.stop == AI_STOP_NONE) {
+        if (!scores) { guard.stop = AI_STOP_CONTEXT_FULL; break; }
         const int token = llm_pick(model, scores, 0U, &seed);
-        if (llm_is_end(model, token)) break;
+        if (llm_is_end(model, token)) {
+            /* Counted like Niyah counts it; it adds no text. */
+#ifdef HADEED_AI_DEBUG_IDS
+            ids[generated] = token;
+#endif
+            ends[generated++] = used;
+            guard.stop = AI_STOP_EOS;
+            break;
+        }
         char piece[64];
         const usize length = llm_piece(model, token, piece, sizeof piece);
-        for (usize b = 0; b < length; ++b) ai_byte(piece[b]);
+        for (usize b = 0; b < length && used < sizeof text; ++b) text[used++] = piece[b];
+#ifdef HADEED_AI_DEBUG_IDS
+        ids[generated] = token;
+#endif
+        ends[generated++] = used;
+        if (ai_guard_token(&guard, token) != AI_STOP_NONE) break;
         scores = llm_eval(model, token);
     }
+    int ellipsis = 0;
+    const usize shown = ai_shown(&guard, text, ends, generated, &ellipsis);
+    guest_line_len = 0;
+    for (usize b = 0; b < shown; ++b) ai_byte(text[b]);
+    if (ellipsis) { ai_byte('.'); ai_byte('.'); ai_byte('.'); }
     if (guest_line_len) guest_line_end();
+    char line[64];
+    usize n = append(line, 0, sizeof line, "ai: tokens=");
+    n = append_number(line, n, sizeof line, generated);
+    n = append(line, n, sizeof line, " stop=");
+    append(line, n, sizeof line, ai_stop_name(guard.stop));
+    term_print(line);
+    debug_text("DESKTOP_AI_STOP "); debug_line(line);
+#ifdef HADEED_AI_DEBUG_IDS
+    /* The generated ids, for comparing with Niyah on Linux token by token:
+     * make EXTRA_CFLAGS=-DHADEED_AI_DEBUG_IDS */
+    debug_text("DESKTOP_AI_IDS");
+    for (unsigned i = 0; i < generated; ++i) {
+        char num[16];
+        num[0] = ' ';
+        num[append_number(num + 1, 0, sizeof num - 1, (u64)ids[i]) + 1] = '\0';
+        debug_text(num);
+    }
+    debug_text("\n");
+#endif
 }
 
 /* ai <model.gguf> <words>: runs the model on the processor. The file and the
