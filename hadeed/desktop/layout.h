@@ -118,19 +118,34 @@ static inline struct box layout_task_box(int slot, int fb_w, int fb_h, int rtl)
         [TASK_LANGUAGE] = {196, 44, 1}, [TASK_THEME] = {104, 88, 1},
         [TASK_CLOCK] = {4, 96, 1},
     };
+    /* Narrow viewports (e.g. 320px): compact tray + start slots so none overlap. */
+    static const struct { int at, w, trailing; } narrow_slots[TASK_SLOT_COUNT] = {
+        [TASK_START] = {4, 60, 0},      [TASK_MIC] = {176, 28, 1},
+        [TASK_LANGUAGE] = {136, 36, 1}, [TASK_THEME] = {76, 56, 1},
+        [TASK_CLOCK] = {4, 68, 1},
+    };
     if (slot < 0 || slot >= TASK_SLOT_COUNT) return (struct box){0, 0, 0, 0};
-    const int x = slots[slot].trailing ? fb_w - slots[slot].at - slots[slot].w : slots[slot].at;
-    return box_mirror_rtl((struct box){x, fb_h - TASKBAR_H + TASK_ITEM_INSET, slots[slot].w,
+    const int compact = fb_w < 440;
+    const int at = compact ? narrow_slots[slot].at : slots[slot].at;
+    const int w = compact ? narrow_slots[slot].w : slots[slot].w;
+    const int trailing = compact ? narrow_slots[slot].trailing : slots[slot].trailing;
+    const int x = trailing ? fb_w - at - w : at;
+    return box_mirror_rtl((struct box){x, fb_h - TASKBAR_H + TASK_ITEM_INSET, w,
                                        TASK_ITEM_H}, fb_w, rtl);
 }
 
 /* Tab index of count. The tabs are of one width, narrower when they are many. */
 static inline struct box layout_tab(int index, int count, int fb_w, int fb_h, int rtl)
 {
-    if (index < 0 || index >= count) return (struct box){0, 0, 0, 0};
-    int w = (fb_w - TASK_TABS_X - TASK_TABS_END - (count - 1) * TASK_TAB_GAP) / count;
+    if (index < 0 || index >= count || count <= 0) return (struct box){0, 0, 0, 0};
+    const int tabs_x = fb_w < 440 ? 68 : TASK_TABS_X;
+    const int tabs_end = fb_w < 440 ? 208 : TASK_TABS_END;
+    const int avail = fb_w - tabs_x - tabs_end - (count - 1) * TASK_TAB_GAP;
+    if (avail <= 0) return (struct box){0, 0, 0, 0};
+    int w = avail / count;
+    if (w <= 0) return (struct box){0, 0, 0, 0};
     if (w > TASK_TAB_W) w = TASK_TAB_W;
-    return box_mirror_rtl((struct box){TASK_TABS_X + index * (w + TASK_TAB_GAP),
+    return box_mirror_rtl((struct box){tabs_x + index * (w + TASK_TAB_GAP),
                                        fb_h - TASKBAR_H + TASK_ITEM_INSET, w, TASK_ITEM_H}, fb_w, rtl);
 }
 
@@ -257,7 +272,9 @@ static inline struct box panel_power_box(struct box panel, int off, int rtl)
 
 static inline struct box layout_notice(int fb_w, int rtl)
 {
-    return box_mirror_rtl((struct box){fb_w - NOTICE_INSET - NOTICE_W, NOTICE_INSET, NOTICE_W,
+    const int max_w = fb_w - 2 * NOTICE_INSET;
+    const int w = (max_w > 0 && max_w < NOTICE_W) ? max_w : NOTICE_W;
+    return box_mirror_rtl((struct box){fb_w - NOTICE_INSET - w, NOTICE_INSET, w,
                                        NOTICE_H}, fb_w, rtl);
 }
 

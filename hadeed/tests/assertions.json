@@ -1,0 +1,414 @@
+{
+  "schema": "Phase2_Evidence_Gate_Post_103c728",
+  "baseline_commit": "103c728",
+  "total_assertions": 44,
+  "domains": {
+    "desktop_kernel_qemu_host": "Host ASan/UBSan (fixture) and QEMU x86_64 (staging) checks",
+    "physical_hardware": "Physical Gigabyte H510M-H / UEFI hardware checks (device; last observed at 08d8309, NOT_RUN for 103c728+)",
+    "win32_compatibility": "PE64 Win32 API export surface (547 exports observed in 103c728) and runtime checks; export count is not a percentage of Windows app compatibility"
+  },
+  "assertions": [
+    {
+      "assertion_id": "W01",
+      "domain": "desktop_kernel_qemu_host",
+      "check_name": "FLAT_BACKGROUND_AND_GRID",
+      "exact_command": "make -C hadeed -f desktop/Makefile check",
+      "minEnvironment": "staging",
+      "status": "PASS",
+      "commit_ref": "103c728"
+    },
+    {
+      "assertion_id": "W02",
+      "domain": "desktop_kernel_qemu_host",
+      "check_name": "FLAT_WINDOW_FRAME_NO_SHADOW",
+      "exact_command": "make -C hadeed -f desktop/Makefile check",
+      "minEnvironment": "staging",
+      "status": "PASS",
+      "commit_ref": "103c728"
+    },
+    {
+      "assertion_id": "W03",
+      "domain": "desktop_kernel_qemu_host",
+      "check_name": "INACTIVE_TITLEBAR, WINDOW_Z_ORDER, WINDOW_MAXIMIZE_MINIMIZE_RESTORE, WINDOW_BUTTONS, WINDOW_TO_EDGE",
+      "exact_command": "make -C hadeed -f desktop/Makefile check",
+      "minEnvironment": "staging",
+      "status": "PASS",
+      "commit_ref": "103c728"
+    },
+    {
+      "assertion_id": "W04",
+      "domain": "desktop_kernel_qemu_host",
+      "check_name": "ACTIVE_TAB_INDICATOR, TASKBAR_TAB_MENU, CLOCK_PANEL",
+      "exact_command": "make -C hadeed -f desktop/Makefile check",
+      "minEnvironment": "staging",
+      "status": "PASS",
+      "commit_ref": "103c728"
+    },
+    {
+      "assertion_id": "W05",
+      "domain": "desktop_kernel_qemu_host",
+      "check_name": "KEYBOARD_M_ESCAPE_AND_CLOSED_PIXELS, PS2_TASKBAR_CLICK, PS2_WINDOW_CLOSE_AND_CLOSED_PIXELS, PS2_WINDOW_DRAG, PS2_INTERRUPTS",
+      "exact_command": "make -C hadeed -f desktop/Makefile check",
+      "minEnvironment": "staging",
+      "status": "PASS",
+      "commit_ref": "103c728"
+    },
+    {
+      "assertion_id": "W06",
+      "domain": "desktop_kernel_qemu_host",
+      "check_name": "LAUNCHER_OPAQUE, LAUNCHER_OUTSIDE_CLICK, LAUNCHER_SEARCH, LAUNCHER_KEYBOARD_NAV, ICON_HIT_TEST_RESPECTS_Z_ORDER",
+      "exact_command": "make -C hadeed -f desktop/Makefile check",
+      "minEnvironment": "staging",
+      "status": "PASS",
+      "commit_ref": "103c728"
+    },
+    {
+      "assertion_id": "W07",
+      "domain": "desktop_kernel_qemu_host",
+      "check_name": "HIT_TESTS_RTL, HIT_TESTS_LTR, LANGUAGE_MIRRORS_DRAGGED_WINDOW, TRAY_THEME_TOGGLE, TERMINAL_THEME_COMMAND, TERMINAL_LANG_COMMAND",
+      "exact_command": "make -C hadeed -f desktop/Makefile check",
+      "minEnvironment": "staging",
+      "status": "PASS",
+      "commit_ref": "103c728"
+    },
+    {
+      "assertion_id": "W08",
+      "domain": "desktop_kernel_qemu_host",
+      "check_name": "VIEWPORT_320_1280_RTL, VIEWPORT_320_1280_LTR (320px narrow & 1280px wide RTL ar-SA / LTR en hit-testing and clipping)",
+      "exact_command": "make -C hadeed -f desktop/Makefile app-test check",
+      "minEnvironment": "staging",
+      "status": "PASS",
+      "commit_ref": "103c728"
+    },
+    {
+      "assertion_id": "W09",
+      "domain": "desktop_kernel_qemu_host",
+      "check_name": "DOCUMENT_WINDOW, DOCUMENT_TYPES_ARABIC_RTL, DOCUMENT_TYPES_LATIN_LTR, DOCUMENT_CARET_CLICK_AND_ARROWS, DOCUMENT_OPENS_TEXT_FROM_FAT32, DOCUMENT_DECODES_QOI_PICTURE, DOCUMENT_MISSING_FILE, DOCUMENT_EDITING_KEYS",
+      "exact_command": "make -C hadeed -f desktop/Makefile check",
+      "minEnvironment": "staging",
+      "status": "PASS",
+      "commit_ref": "103c728"
+    },
+    {
+      "assertion_id": "W10",
+      "domain": "desktop_kernel_qemu_host",
+      "check_name": "GOLDEN_FRAMES (5 re-baselined frames: ar-light-desktop, ar-light-memory, en-light-memory, en-dark-launcher, ar-light-document) & generate-tokens --test",
+      "exact_command": "make -C hadeed -f desktop/Makefile check",
+      "minEnvironment": "staging",
+      "status": "PASS",
+      "commit_ref": "103c728"
+    },
+    {
+      "assertion_id": "W11",
+      "domain": "desktop_kernel_qemu_host",
+      "check_name": "virtio-gpu 1af4:1050 2D scanout & dynamic resolution fallback + MIT stb_ttf Arabic/English glyph rasterization (codecs-test)",
+      "exact_command": "make -C hadeed -f desktop/Makefile codecs-test && qemu-system-x86_64 -device virtio-gpu-pci",
+      "minEnvironment": "staging",
+      "status": "PASS",
+      "commit_ref": "103c728"
+    },
+    {
+      "assertion_id": "W12",
+      "domain": "desktop_kernel_qemu_host",
+      "check_name": "HADEED_DESKTOP_CHECK=PASS (ui-test ASan+UBSan, CALCULATOR, SHEET_SAVES_CSV_ON_FAT32, DEVICES_FROM_THE_DRIVERS, POWER_ASKS_FIRST, POWER_OFF, TERMINAL_PIPES_AND_REDIRECTION)",
+      "exact_command": "make -C hadeed -f desktop/Makefile check",
+      "minEnvironment": "staging",
+      "status": "PASS",
+      "commit_ref": "103c728"
+    },
+    {
+      "assertion_id": "N01",
+      "domain": "desktop_kernel_qemu_host",
+      "check_name": "NET_STACK_TEST=PASS dhcp dns tcp http",
+      "exact_command": "make -C hadeed -f desktop/Makefile net-stack-test",
+      "minEnvironment": "fixture",
+      "status": "PASS",
+      "commit_ref": "103c728"
+    },
+    {
+      "assertion_id": "N02",
+      "domain": "desktop_kernel_qemu_host",
+      "check_name": "NET_SELF_TEST=PASS on e1000, legacy virtio-net-pci, and modern virtio-net 1af4:1041",
+      "exact_command": "make -C hadeed -f desktop/Makefile net-boot",
+      "minEnvironment": "staging",
+      "status": "PASS",
+      "commit_ref": "103c728"
+    },
+    {
+      "assertion_id": "N03",
+      "domain": "desktop_kernel_qemu_host",
+      "check_name": "NET_STACK_TEST=PASS (DHCP, TCP DNS, HTTP GET over guestfwd on e1000 and virtio-net-pci)",
+      "exact_command": "make -C hadeed -f desktop/Makefile net-stack-boot",
+      "minEnvironment": "staging",
+      "status": "PASS",
+      "commit_ref": "103c728"
+    },
+    {
+      "assertion_id": "N04",
+      "domain": "desktop_kernel_qemu_host",
+      "check_name": "rtl8168-test: passed (host chip model including ERI timeout handling)",
+      "exact_command": "make -C hadeed -f desktop/Makefile rtl8168-test",
+      "minEnvironment": "fixture",
+      "status": "PASS",
+      "commit_ref": "103c728"
+    },
+    {
+      "assertion_id": "N05",
+      "domain": "desktop_kernel_qemu_host",
+      "check_name": "BearSSL TLS 1.2 HTTPS browse https://10.0.2.100/ -> DESKTOP_BROWSE status=200 -> D:\\PAGE.HTM",
+      "exact_command": "python3 /tmp/hadeed-dalw/run_qemu_e2e.py",
+      "minEnvironment": "staging",
+      "status": "PASS",
+      "commit_ref": "103c728"
+    },
+    {
+      "assertion_id": "N06",
+      "domain": "desktop_kernel_qemu_host",
+      "check_name": "acpi-power-test (ACPI v2 extended checksum) & power-boot (pc/q35 power-off/restart at -m 64M with >1 GiB ACPI helper)",
+      "exact_command": "make -C hadeed -f desktop/Makefile acpi-power-test power-boot",
+      "minEnvironment": "staging",
+      "status": "PASS",
+      "commit_ref": "103c728"
+    },
+    {
+      "assertion_id": "N07",
+      "domain": "desktop_kernel_qemu_host",
+      "check_name": "APIC_MAPPED via map_mmio_pages_4k (PIC fallback intact) & RING3_TEST=PASS (qemu64 and max)",
+      "exact_command": "make -C hadeed -f desktop/Makefile ring3-boot",
+      "minEnvironment": "staging",
+      "status": "PASS",
+      "commit_ref": "103c728"
+    },
+    {
+      "assertion_id": "N08",
+      "domain": "desktop_kernel_qemu_host",
+      "check_name": "STORAGE_CHECK=PASS (AHCI+NVMe), partition-boot (C:/D:), FAT32_WRITE_TEST=PASS (RMDIR_RENAME_STREAM=PASS, fsck.fat clean), quiet-boot",
+      "exact_command": "make -C hadeed -f desktop/Makefile fat32-write-test check-storage partition-boot quiet-boot",
+      "minEnvironment": "staging",
+      "status": "PASS",
+      "commit_ref": "103c728"
+    },
+    {
+      "assertion_id": "N09",
+      "domain": "physical_hardware",
+      "check_name": "physical_H510M_H_boot_post_103c728 (UEFI BOOTX64.EFI boot on Gigabyte H510M-H)",
+      "exact_command": "Boot build/uefi/BOOTX64.EFI on physical Gigabyte H510M-H",
+      "minEnvironment": "device",
+      "status": "NOT_RUN",
+      "commit_ref": "103c728",
+      "reason": "Last observed on physical Gigabyte H510M-H at commit 08d8309; not yet booted on physical hardware for 103c728+"
+    },
+    {
+      "assertion_id": "N10",
+      "domain": "physical_hardware",
+      "check_name": "physical_RTL8168_network_traffic & physical_FAT32_restart_persistence",
+      "exact_command": "Boot build/uefi/BOOTX64.EFI with Ethernet cable + persistent D: on Gigabyte H510M-H",
+      "minEnvironment": "device",
+      "status": "NOT_RUN",
+      "commit_ref": "103c728",
+      "reason": "Physical RTL8168 live network traffic and FAT32 restart persistence have not been tested on physical hardware"
+    },
+    {
+      "assertion_id": "M01",
+      "domain": "win32_compatibility",
+      "check_name": "COMPAT_PE_TEST=PASS & PE_PAGE_PERMISSIONS_TEST=PASS (host + ASan/UBSan)",
+      "exact_command": "make -C hadeed/compat test sanitize",
+      "minEnvironment": "fixture",
+      "status": "PASS",
+      "commit_ref": "103c728"
+    },
+    {
+      "assertion_id": "M02",
+      "domain": "win32_compatibility",
+      "check_name": "COMPAT_MODULES_TEST=PASS checks=100 (host + ASan/UBSan)",
+      "exact_command": "make -C hadeed/compat test sanitize",
+      "minEnvironment": "fixture",
+      "status": "PASS",
+      "commit_ref": "103c728"
+    },
+    {
+      "assertion_id": "M03",
+      "domain": "win32_compatibility",
+      "check_name": "KERNEL32_EXTRA_TEST=PASS apis=162 exports=547",
+      "exact_command": "make -C hadeed/compat test-win32-extra",
+      "minEnvironment": "fixture",
+      "status": "PASS",
+      "commit_ref": "103c728"
+    },
+    {
+      "assertion_id": "M04",
+      "domain": "win32_compatibility",
+      "check_name": "USER32_TEST=PASS & WIN32_DLLS_TEST=PASS checks=148 failed=0 (ASan+UBSan)",
+      "exact_command": "make -C hadeed/compat test",
+      "minEnvironment": "fixture",
+      "status": "PASS",
+      "commit_ref": "103c728"
+    },
+    {
+      "assertion_id": "M05",
+      "domain": "win32_compatibility",
+      "check_name": "WIN32_CLI_TEST=PASS, WIN32_GUI_TEST=PASS, WIN32_TRAP_TEST=PASS (host + ASan/UBSan)",
+      "exact_command": "make -C hadeed/compat test",
+      "minEnvironment": "fixture",
+      "status": "PASS",
+      "commit_ref": "103c728"
+    },
+    {
+      "assertion_id": "M06",
+      "domain": "win32_compatibility",
+      "check_name": "FREESTANDING_OBJDUMP_CHECK=PASS, WIN32_OBJDUMP_CHECK=PASS, COMPAT_ELF_TEST=PASS exit=33, WIN32_ELF_TEST=PASS exit=33",
+      "exact_command": "make -C hadeed/compat test test-p1",
+      "minEnvironment": "fixture",
+      "status": "PASS",
+      "commit_ref": "103c728"
+    },
+    {
+      "assertion_id": "M07",
+      "domain": "win32_compatibility",
+      "check_name": "COMPAT_WAT_TEST=PASS (41/41) & WIN32_WAT_TEST=PASS (12/12)",
+      "exact_command": "make -C hadeed/compat test",
+      "minEnvironment": "fixture",
+      "status": "PASS",
+      "commit_ref": "103c728"
+    },
+    {
+      "assertion_id": "M08",
+      "domain": "win32_compatibility",
+      "check_name": "DESKTOP_WIN32_CLI=PASS, DESKTOP_WIN32_GUI_EXIT=PASS, FILES_ASKS_BEFORE_RUNNING=PASS",
+      "exact_command": "make -C hadeed -f desktop/Makefile check",
+      "minEnvironment": "staging",
+      "status": "PASS",
+      "commit_ref": "103c728"
+    },
+    {
+      "assertion_id": "M09",
+      "domain": "win32_compatibility",
+      "check_name": "INTEG_FILE_1MB=PASS (>1 MiB streaming file I/O, 64 KiB cap removed) & INTEG_FS_OPS=PASS (CreateDirectory/MoveFile/FindFirstFile/FindNextFile/FindClose/GetFullPathName/DeleteFile/RemoveDirectory)",
+      "exact_command": "x86_64-w64-mingw32-gcc INTEG.EXE executed inside Hadeed QEMU with modern virtio-net",
+      "minEnvironment": "staging",
+      "status": "PASS",
+      "commit_ref": "103c728"
+    },
+    {
+      "assertion_id": "M10",
+      "domain": "win32_compatibility",
+      "check_name": "INTEG.EXE + HELPER.DLL on-disk DLL loading (LoadLibraryA, DllMain, GetProcAddress, FreeLibrary -> INTEG_DISK_DLL=PASS)",
+      "exact_command": "x86_64-w64-mingw32-gcc INTEG.EXE + HELPER.DLL executed inside Hadeed QEMU",
+      "minEnvironment": "staging",
+      "status": "PASS",
+      "commit_ref": "103c728"
+    },
+    {
+      "assertion_id": "M11",
+      "domain": "win32_compatibility",
+      "check_name": "INTEG_THREADS=PASS (CreateThread/SwitchToThread/WaitForSingleObject/GetExitCodeThread) & INTEG_NET_GFX=PASS (ws2_32/opengl32/winmm)",
+      "exact_command": "x86_64-w64-mingw32-gcc INTEG.EXE executed inside Hadeed QEMU",
+      "minEnvironment": "staging",
+      "status": "PASS",
+      "commit_ref": "103c728"
+    },
+    {
+      "assertion_id": "M12",
+      "domain": "win32_compatibility",
+      "check_name": "DALW.EXE verify (SIDRA.DAL + 228 KiB BIG.DAL > 64 KiB cap) & search (2 hits, DESKTOP_WIN32_EXIT 0, fsck.fat clean)",
+      "exact_command": "python3 /tmp/hadeed-dalw/run_qemu_e2e.py",
+      "minEnvironment": "staging",
+      "status": "PASS",
+      "commit_ref": "103c728"
+    },
+    {
+      "assertion_id": "M13",
+      "domain": "win32_compatibility",
+      "check_name": "Out-of-tree AFL++ smoke fuzzing on kernel/fat32.c (12,247 execs, 0 crashes/hangs) & compat/pe_loader.c (11,222 execs, 0 crashes/hangs)",
+      "exact_command": "/workspace/build-cache/AFLplusplus/afl-fuzz -V 20 on fuzz_fat32 and fuzz_pe",
+      "minEnvironment": "fixture",
+      "status": "PASS",
+      "commit_ref": "103c728"
+    },
+    {
+      "assertion_id": "M14",
+      "domain": "physical_hardware",
+      "check_name": "physical_Win32_PE64_execution on Gigabyte H510M-H",
+      "exact_command": "Run PE64 executable on physical Gigabyte H510M-H booted via BOOTX64.EFI",
+      "minEnvironment": "device",
+      "status": "NOT_RUN",
+      "commit_ref": "103c728",
+      "reason": "Win32 PE64 execution has only been verified on host and QEMU staging, not on physical hardware"
+    },
+    {
+      "assertion_id": "A01",
+      "domain": "desktop_kernel_qemu_host",
+      "check_name": "AUDIO_SELF_TEST=PASS & AUDIO_WAV_CHECK=PASS on Intel HDA (multi-codec + 8-BDL SD_LPIB wraparound)",
+      "exact_command": "make -C hadeed -f desktop/Makefile audio-boot",
+      "minEnvironment": "staging",
+      "status": "PASS",
+      "commit_ref": "103c728"
+    },
+    {
+      "assertion_id": "A02",
+      "domain": "desktop_kernel_qemu_host",
+      "check_name": "AUDIO_VIRTIO + AUDIO_SELF_TEST=PASS & AUDIO_WAV_CHECK=PASS on virtio-sound-pci",
+      "exact_command": "make -C hadeed -f desktop/Makefile virtio-audio-boot",
+      "minEnvironment": "staging",
+      "status": "PASS",
+      "commit_ref": "103c728"
+    },
+    {
+      "assertion_id": "A03",
+      "domain": "desktop_kernel_qemu_host",
+      "check_name": "virtio_snd capture start/stop queue drain (AUDIO_VIRTIO_RX start/stop x2 under QEMU)",
+      "exact_command": "python3 /tmp/hadeed-dalw/run_qemu_e2e.py",
+      "minEnvironment": "staging",
+      "status": "PASS",
+      "commit_ref": "103c728"
+    },
+    {
+      "assertion_id": "A04",
+      "domain": "win32_compatibility",
+      "check_name": "winmm.dll (waveOut* / PlaySoundA/W) routed to kernel/audio_dev.c",
+      "exact_command": "make -C hadeed/compat test && INTEG_NET_GFX=PASS",
+      "minEnvironment": "staging",
+      "status": "PASS",
+      "commit_ref": "103c728"
+    },
+    {
+      "assertion_id": "A05",
+      "domain": "desktop_kernel_qemu_host",
+      "check_name": "Native retrieval unit suite & search benchmark (DALW CLI passed, ALL TESTS PASSED, search-bench)",
+      "exact_command": "make -C retrieval/lowlevel test && make bench-search",
+      "minEnvironment": "fixture",
+      "status": "PASS",
+      "commit_ref": "103c728"
+    },
+    {
+      "assertion_id": "A06",
+      "domain": "desktop_kernel_qemu_host",
+      "check_name": "make check-dalw-offline (intact citation + tamper detection + file audit + isolated network namespace)",
+      "exact_command": "make check-dalw-offline",
+      "minEnvironment": "fixture",
+      "status": "NOT_RUN",
+      "commit_ref": "103c728",
+      "reason": "Intact citation, tamper detection, and file audit passed (failed=0), but 10 network-isolation control checks were skipped because unprivileged network namespaces are unavailable on this host"
+    },
+    {
+      "assertion_id": "A07",
+      "domain": "desktop_kernel_qemu_host",
+      "check_name": "make -C asm verify-nexus & verify-nexus-mutants (scalar, AVX2, AMX)",
+      "exact_command": "make -C asm verify-nexus verify-nexus-mutants",
+      "minEnvironment": "fixture",
+      "status": "NOT_RUN",
+      "commit_ref": "103c728",
+      "reason": "verify-nexus passed all scalar and AVX2 GEMM/QK/Softmax cases bit-exact, but verify-nexus-mutants exited 77 because host CPU lacks AMX"
+    },
+    {
+      "assertion_id": "A08",
+      "domain": "physical_hardware",
+      "check_name": "physical_HDA_audible_audio on Gigabyte H510M-H",
+      "exact_command": "Boot build/uefi/BOOTX64.EFI and verify audible HDA output on Gigabyte H510M-H",
+      "minEnvironment": "device",
+      "status": "NOT_RUN",
+      "commit_ref": "103c728",
+      "reason": "HD Audio controller was detected at commit 08d8309, but audible sound playback has not been verified on physical hardware"
+    }
+  ]
+}

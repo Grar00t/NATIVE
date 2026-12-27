@@ -1,0 +1,36 @@
+{
+  "schema": "Phase2_Negative_Controls_Post_103c728",
+  "baseline_commit": "103c728",
+  "controls": [
+    {
+      "mutation_description": "Flip 1 bit in PE DOS signature of build/compat/fixtures/fx_app.exe (byte 1 XOR 0x01: 'Z' -> '[') and restore immediately after execution",
+      "failing_step": "build/compat/test_pe_modules build/compat/fixtures",
+      "error_type": "COMPAT_MODULES_TEST=FAIL failed=3 checks=23 (rc=2 failed fx_app.exe!)",
+      "expected_exit_code": 1,
+      "observed_exit_code": 1,
+      "match": true,
+      "reverted_clean_exit_code": 0,
+      "reverted_clean_token": "COMPAT_MODULES_TEST=PASS checks=100"
+    },
+    {
+      "mutation_description": "Flip 1 bit in FAT32 boot-sector signature on scratch copy of build/desktop/fat32-d.img (byte 510 XOR 0x01: 0x55 -> 0x54) and remove scratch copy",
+      "failing_step": "build/desktop/fat32-test /tmp/p1_fat32_mut.img",
+      "error_type": "tests/fat32_test.c:99: fat32_mount(&fs, mem_read_sector, &disk, disk.sectors) == FAT32_OK",
+      "expected_exit_code": 1,
+      "observed_exit_code": 1,
+      "match": true,
+      "reverted_clean_exit_code": 0,
+      "reverted_clean_token": "FAT32_HOST_TEST=PASS"
+    },
+    {
+      "mutation_description": "Flip 1 hex nibble in GOLDEN_FRAMES expected hash for ar-light-desktop in hadeed/desktop/check.cpp (0a1a36d4a1f79179 -> 0a1a36d4a1f79178), compile to /tmp/desktop-check-neg, revert hadeed/desktop/check.cpp immediately, and run against hadeed-desktop.img",
+      "failing_step": "QEMU=qemu-system-x86_64 /tmp/desktop-check-neg build/desktop/hadeed-desktop.img --slave build/desktop/fat32-d.img",
+      "error_type": "HADEED_DESKTOP_CHECK=FAIL: golden frames differ: ar-light-desktop: 0a1a36d4a1f79179 expected 0a1a36d4a1f79178",
+      "expected_exit_code": 1,
+      "observed_exit_code": 1,
+      "match": true,
+      "reverted_clean_exit_code": 0,
+      "reverted_clean_token": "HADEED_DESKTOP_CHECK=PASS"
+    }
+  ]
+}

@@ -174,8 +174,12 @@ $(BUILD)/qmp-json.o: ../third_party/yyjson/yyjson.c ../third_party/yyjson/yyjson
 	mkdir -p $(dir $@)
 	$(HOSTCC) -std=c11 -O2 -DYYJSON_DISABLE_FILE=1 -DYYJSON_DISABLE_NON_STANDARD=1 -c $< -o $@
 
-$(BUILD)/desktop-check: desktop/check.cpp $(BUILD)/qmp-json.o
-	$(CXX) -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror -I../third_party/yyjson $^ -o $@
+$(BUILD)/desktop-check-wm.o: desktop/wm.c desktop/wm.h
+	mkdir -p $(dir $@)
+	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -Idesktop -c $< -o $@
+
+$(BUILD)/desktop-check: desktop/check.cpp $(BUILD)/qmp-json.o $(BUILD)/desktop-check-wm.o
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror -Idesktop -I../third_party/yyjson $^ -o $@
 
 $(BUILD)/rtc-test: desktop/rtc_test.c desktop/rtc.h
 	mkdir -p $(dir $@)

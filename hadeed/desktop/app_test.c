@@ -451,7 +451,7 @@ static void layout_test(void)
     CHECK(same_box(layout_build_stamp(SCREEN_W, SCREEN_H, 0), (struct box){812, 702, 200, 16}));
     CHECK(same_box(layout_task_box(TASK_SLOT_COUNT, SCREEN_W, SCREEN_H, 0), (struct box){0, 0, 0, 0}));
 
-    static const struct { int w, h; } sizes[] = {{1024, 768}, {1366, 768}, {1920, 1080}};
+    static const struct { int w, h; } sizes[] = {{1024, 768}, {1280, 720}, {1366, 768}, {1920, 1080}};
     for (unsigned k = 0; k < sizeof sizes / sizeof sizes[0]; ++k) {
         const int fw = sizes[k].w, fh = sizes[k].h;
         const struct box bar = layout_taskbar(fw, fh), work = layout_workspace(fw, fh);
@@ -515,6 +515,40 @@ static void layout_test(void)
                 if (a < 6) CHECK(!overlap(icon, menu));
                 for (int c = a + 1; c < 13; ++c) CHECK(!overlap(icon, layout_icon_tile(c, fw, rtl)));
             }
+        }
+    }
+    /* Narrow 320px viewport check (RTL ar-SA and LTR en): no overlap or overflow. */
+    {
+        const int fw = 320, fh = 480;
+        const struct box bar = layout_taskbar(fw, fh), work = layout_workspace(fw, fh);
+        CHECK(bar.w == 320 && bar.h == TASKBAR_H && work.h == fh - TASKBAR_H);
+        for (int rtl = 0; rtl < 2; ++rtl) {
+            for (int a = 0; a < TASK_SLOT_COUNT; ++a) {
+                const struct box b = layout_task_box(a, fw, fh, rtl);
+                CHECK(inside_box(b, bar));
+                CHECK(same_box(b, box_mirror_rtl(layout_task_box(a, fw, fh, !rtl), fw, 1)));
+                for (int c = a + 1; c < TASK_SLOT_COUNT; ++c)
+                    CHECK(!overlap(b, layout_task_box(c, fw, fh, rtl)));
+            }
+            for (int count = 1; count <= 2; ++count)
+                for (int a = 0; a < count; ++a) {
+                    const struct box b = layout_tab(a, count, fw, fh, rtl);
+                    CHECK(inside_box(b, bar) && b.w > 0);
+                    for (int c = 0; c < TASK_SLOT_COUNT; ++c)
+                        CHECK(!overlap(b, layout_task_box(c, fw, fh, rtl)));
+                    if (a) CHECK(!overlap(b, layout_tab(a - 1, count, fw, fh, rtl)));
+                }
+            const struct box notice = layout_notice(fw, rtl);
+            CHECK(inside_box(notice, work));
+            const struct box menu = layout_launcher_menu(fw, fh, rtl);
+            CHECK(inside_box(menu, work));
+            for (int row = 0; row < LAUNCHER_ROWS; ++row)
+                CHECK(inside_box(layout_launcher_row(row, fw, fh, rtl), menu));
+            const struct box panel = layout_panel(fw, fh, rtl);
+            CHECK(inside_box(panel, work));
+            for (int row = 0; row <= PANEL_WEEKS; ++row)
+                for (int day = 0; day < PANEL_WEEK_DAYS; ++day)
+                    CHECK(inside_box(panel_day_box(panel, day, row, rtl), panel));
         }
     }
     /* At boot no icon lies under a window's first position, in either
@@ -836,6 +870,6 @@ int main(void)
     document_test();
     document_sweep();
     media_test();
-    puts("DESKTOP_APP_TEST=PASS input_decode=3 layout_sizes=3 damaged_pe=20000 edits=60000 damaged_pictures=100000");
+    puts("DESKTOP_APP_TEST=PASS input_decode=3 layout_sizes=5 damaged_pe=20000 edits=60000 damaged_pictures=100000");
     return 0;
 }

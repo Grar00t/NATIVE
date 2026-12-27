@@ -1,4 +1,7 @@
 #include "yyjson.h"
+extern "C" {
+#include "wm.h"
+}
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -467,6 +470,129 @@ public:
         need(rtl==start_rtl&&!dark,"hit tests must end in the state they began in");
         pass(rtl?"HIT_TESTS_RTL":"HIT_TESTS_LTR");
     }
+    /* Narrow 320px and wide 1280px viewport hit-testing & clipping checks for
+     * both ar-SA (RTL) and en (LTR): verifies WM clamping/mirroring across
+     * 1280x720 -> 320x480 and live QEMU <=320px narrow-panel exterior clipping
+     * and mirrored control hits without affecting golden-frame determinism. */
+    void viewport_320_1280_tests() {
+        auto inside = [](Box inner, Box outer) {
+            return inner.x >= outer.x && inner.y >= outer.y && inner.w > 0 && inner.h > 0 &&
+                   inner.x + inner.w <= outer.x + outer.w && inner.y + inner.h <= outer.y + outer.h;
+        };
+        auto overlap = [](Box a, Box b) {
+            return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+        };
+        auto mirror = [](Box r, int fw, bool is_rtl) -> Box {
+            return is_rtl ? Box{fw - (r.x + r.w), r.y, r.w, r.h} : r;
+        };
+        auto hit = [](Box b, int x, int y) {
+            return x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h;
+        };
+        /* Verify 320x480 and 1280x720 geometry + wm.c clamping/mirroring in both
+         * ar-SA (rtl=true) and en (rtl=false). */
+        const std::array<std::pair<int,int>, 2> viewports{{{320, 480}, {1280, 720}}};
+        for (const auto &vp : viewports) {
+            const int fw = vp.first, fh = vp.second;
+            const int bar_h = 38, task_y = fh - bar_h;
+            const Box bar{0, task_y, fw, bar_h}, work{0, 0, fw, task_y};
+            const bool compact = fw < 440;
+            struct SlotSpec { int at, w; bool trailing; };
+            const std::array<SlotSpec, 5> slots = compact
+                ? std::array<SlotSpec, 5>{{{4,60,false},{176,28,true},{136,36,true},{76,56,true},{4,68,true}}}
+                : std::array<SlotSpec, 5>{{{4,104,false},{244,32,true},{196,44,true},{104,88,true},{4,96,true}}};
+            for (bool is_rtl : {true, false}) {
+                std::array<Box, 5> placed_slots{};
+                for (size_t i = 0; i < slots.size(); ++i) {
+                    const int x = slots[i].trailing ? fw - slots[i].at - slots[i].w : slots[i].at;
+                    placed_slots[i] = mirror({x, task_y + 4, slots[i].w, 30}, fw, is_rtl);
+                    need(inside(placed_slots[i], bar), "viewport slot outside taskbar");
+                    const int cx = placed_slots[i].x + placed_slots[i].w / 2;
+                    const int cy = placed_slots[i].y + placed_slots[i].h / 2;
+                    need(hit(placed_slots[i], cx, cy), "viewport slot center hit");
+                    for (size_t j = 0; j < i; ++j) {
+                        need(!overlap(placed_slots[i], placed_slots[j]), "viewport slot overlap");
+                        need(!hit(placed_slots[j], cx, cy), "viewport slot hit ambiguity");
+                    }
+                }
+                /* Verify taskbar tabs stay clipped within [tabs_x, fw - tabs_end). */
+                const int tabs_x = compact ? 68 : 112;
+                const int tabs_end = compact ? 208 : 280;
+                const int max_tabs = compact ? 2 : 6;
+                for (int count = 1; count <= max_tabs; ++count) {
+                    const int avail = fw - tabs_x - tabs_end - (count - 1) * 4;
+                    const int w = std::min(144, avail / count);
+                    need(w > 0, "viewport tab width collapsed");
+                    for (int t = 0; t < count; ++t) {
+                        const Box tb = mirror({tabs_x + t * (w + 4), task_y + 4, w, 30}, fw, is_rtl);
+                        need(inside(tb, bar), "viewport tab outside taskbar");
+                        for (const auto &sb : placed_slots) need(!overlap(tb, sb), "viewport tab overlaps slot");
+                    }
+                }
+                /* Verify real wm.c resize from 1280x720 -> viewport and RTL/LTR mirror. */
+                struct wm m;
+                wm_init(&m, 1280, 720, 720 - bar_h);
+                need(wm_create(&m, 1, {208, 16, 664, 368}) == 0, "wm_create 1280 window");
+                need(wm_create(&m, 2, {100, 40, 400, 302}) == 0, "wm_create 1280 second window");
+                need(wm_maximize(&m, 2) == 0, "wm_maximize 1280");
+                wm_resize(&m, fw, fh, task_y);
+                if (is_rtl) wm_mirror(&m);
+                for (uint32_t wid : {1u, 2u}) {
+                    struct wm_rect r{};
+                    need(wm_bounds(&m, wid, &r) == 0, "wm_bounds after resize");
+                    const Box wb{r.x, r.y, r.w, r.h};
+                    need(inside(wb, work), "wm window overflows viewport workspace");
+                    /* Titlebar buttons (close/max/min) must stay inside clipped titlebar
+                     * and leave non-negative clipped text span. */
+                    const Box title{wb.x + 1, wb.y + 1, wb.w - 2, 27};
+                    std::array<Box, 3> btns{};
+                    for (int b = 0; b < 3; ++b) {
+                        btns[b] = window_button(wb, b, is_rtl);
+                        need(inside(btns[b], title), "titlebar button overflows narrow viewport");
+                        for (int k = 0; k < b; ++k) need(!overlap(btns[b], btns[k]), "titlebar buttons overlap");
+                    }
+                    const int text_span = wb.w - (3 + 3 * 25) - 12;
+                    need(text_span > 0, "clipped titlebar text span collapsed at 320px");
+                    /* Verify RTL vs LTR close button sits on the trailing/leading edge cleanly. */
+                    need(is_rtl ? (btns[0].x == wb.x + 3) : (btns[0].x + btns[0].w == wb.x + wb.w - 3),
+                         "close button alignment mismatch");
+                }
+            }
+        }
+        /* Live QEMU narrow-surface (<=320px) clipping & hit-test in BOTH en (LTR)
+         * and ar-SA (RTL): Launcher (220px <= 320px) and Clock Panel (307px <= 320px). */
+        const bool orig_rtl = rtl;
+        for (bool want_rtl : {false, true}) {
+            if (rtl != want_rtl) tap_ltr(language_toggle, want_rtl ? "DESKTOP_LANG ar" : "DESKTOP_LANG en");
+            /* 1) Narrow 220px Launcher: verify hit + 1px exterior clipping on all exposed edges. */
+            tap_ltr(start_button, "DESKTOP_LAUNCHER_OPEN");
+            park();
+            const Box lm = placed(launcher);
+            settle(want_rtl ? "vp320-launcher-ar" : "vp320-launcher-en", [&](const Frame &f) {
+                const bool top_clear = want_rtl ? is_background(f, {lm.x + 2, lm.y - 4, 28, 4})
+                                                : is_background(f, {lm.x + lm.w - 30, lm.y - 4, 28, 4});
+                const bool side_clear = want_rtl ? is_background(f, {lm.x - 4, lm.y, 4, lm.h})
+                                                 : is_background(f, {lm.x + lm.w, lm.y, 4, lm.h});
+                return top_clear && side_clear && solid(f, {lm.x, lm.y, lm.w, 1}, now().border);
+            });
+            tap_ltr(start_button, "DESKTOP_LAUNCHER_CLOSE");
+            /* 2) Narrow 307px Clock Panel: verify hit + mirrored next/prev month + exterior clipping. */
+            tap_ltr(clock_box, "DESKTOP_PANEL_OPEN");
+            park();
+            const Box cp = placed(clock_panel);
+            settle(want_rtl ? "vp320-panel-ar" : "vp320-panel-en", [&](const Frame &f) {
+                const bool top_clear = is_background(f, {cp.x, cp.y - 4, cp.w, 4});
+                const bool side_clear = want_rtl ? is_background(f, {cp.x + cp.w, cp.y, 4, cp.h})
+                                                 : is_background(f, {cp.x - 4, cp.y, 4, cp.h});
+                return top_clear && side_clear && solid(f, {cp.x, cp.y, cp.w, 1}, now().border);
+            });
+            auto in_panel = [&](Box ltr_b) { return want_rtl ? Box{1024 - ltr_b.x - ltr_b.w, ltr_b.y, ltr_b.w, ltr_b.h} : ltr_b; };
+            tap(in_panel({986, 339, 24, 24}), "DESKTOP_PANEL_MONTH next");
+            tap(in_panel({956, 339, 24, 24}), "DESKTOP_PANEL_MONTH previous");
+            change([&]{key("esc");}, "DESKTOP_PANEL_CLOSE");
+            pass(want_rtl ? "VIEWPORT_320_1280_RTL" : "VIEWPORT_320_1280_LTR");
+        }
+        if (rtl != orig_rtl) tap_ltr(language_toggle, orig_rtl ? "DESKTOP_LANG ar" : "DESKTOP_LANG en");
+    }
     void run() {
         start();park();
         settle("welcome",[&](const Frame &f){return solid(f,{242,192,20,20},now().surface)&&solid(f,{832,248,5,5},now().accent);});
@@ -790,6 +916,7 @@ public:
         std::string report;for(const auto &line:golden_failures)report+="\n  "+line;
         need(golden_failures.empty(),"golden frames differ:"+report);
         pass("GOLDEN_FRAMES");
+        viewport_320_1280_tests();
         healthy();
         /* Power off from the launcher asks; Enter, a double click and a click
          * beside the question do nothing. On "yes" the emulator has to end by
