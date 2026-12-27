@@ -19,6 +19,7 @@ static win32_last_shim_t     g_last_shim;
 #define WIN32_MAX_DISK_DLLS 16U
 typedef struct {
     int               loaded;
+    int               loading;
     uint32_t          ref_count;
     char              name[64];
     char              path[260];
@@ -26,6 +27,32 @@ typedef struct {
 } win32_disk_dll_t;
 
 static win32_disk_dll_t g_disk_dlls[WIN32_MAX_DISK_DLLS];
+static int              g_disk_dll_cycle_detected = 0;
+
+static int win32_apply_image_permissions(const win32_runtime_t *rt, const pe_loaded_image_t *img)
+{
+    if (rt == NULL || rt->hooks == NULL || rt->hooks->protect_memory == NULL ||
+        img == NULL || img->image_base == NULL) {
+        return ERR_OK;
+    }
+    for (uint32_t p = 0U; p < img->permissions.count; ++p) {
+        const uint8_t f = img->permissions.flags[p];
+        uint32_t prot = 0x01U; /* PAGE_NOACCESS */
+        if ((f & PE_PERM_EXEC) != 0U) {
+            prot = ((f & PE_PERM_WRITE) != 0U) ? 0x40U : 0x20U;
+        } else if ((f & PE_PERM_WRITE) != 0U) {
+            prot = 0x04U;
+        } else if ((f & PE_PERM_READ) != 0U) {
+            prot = 0x02U;
+        }
+        if (rt->hooks->protect_memory(rt->hooks->ctx,
+                                      (uint64_t)(uintptr_t)(img->image_base + (size_t)p * PE_PERM_PAGE_SIZE),
+                                      PE_PERM_PAGE_SIZE, prot) != WIN32_ERROR_SUCCESS) {
+            return ERR_PROTECT_FAILED;
+        }
+    }
+    return ERR_OK;
+}
 
 static const char *win32_dll_basename(const char *p)
 {
@@ -76,6 +103,19 @@ static int win32_disk_dll_reader(void *ctx, const char *dll_name, uint8_t *buf, 
     return ERR_MODULE_NOT_FOUND;
 }
 
+static int win32_is_disk_dll_loading(const char *dll_name)
+{
+    if (dll_name == NULL || dll_name[0] == '\0') return 0;
+    const char *base = win32_dll_basename(dll_name);
+    for (uint32_t i = 0U; i < WIN32_MAX_DISK_DLLS; ++i) {
+        if (g_disk_dlls[i].loading &&
+            (w32_strieq(g_disk_dlls[i].name, base) || w32_strieq(g_disk_dlls[i].path, dll_name))) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 uint64_t win32_load_disk_dll(win32_runtime_t *rt, const char *dll_name)
 {
     if (rt == NULL || rt->pool == NULL || rt->hooks == NULL || rt->hooks->file_read == NULL ||
@@ -83,56 +123,59 @@ uint64_t win32_load_disk_dll(win32_runtime_t *rt, const char *dll_name)
         return 0ULL;
     }
     const char *base = win32_dll_basename(dll_name);
+    int any_loading = 0;
     for (uint32_t i = 0U; i < WIN32_MAX_DISK_DLLS; ++i) {
-        if (g_disk_dlls[i].loaded &&
-            (w32_strieq(g_disk_dlls[i].name, base) || w32_strieq(g_disk_dlls[i].path, dll_name))) {
+        if (g_disk_dlls[i].loading) {
+            any_loading = 1;
+            if (w32_strieq(g_disk_dlls[i].name, base) || w32_strieq(g_disk_dlls[i].path, dll_name)) {
+                g_disk_dll_cycle_detected = 1;
+                return 0ULL;
+            }
+        } else if (g_disk_dlls[i].loaded &&
+                   (w32_strieq(g_disk_dlls[i].name, base) || w32_strieq(g_disk_dlls[i].path, dll_name))) {
             ++g_disk_dlls[i].ref_count;
             return (uint64_t)(uintptr_t)g_disk_dlls[i].image.image_base;
         }
     }
+    if (!any_loading) {
+        g_disk_dll_cycle_detected = 0;
+    }
     uint32_t slot = WIN32_MAX_DISK_DLLS;
     for (uint32_t i = 0U; i < WIN32_MAX_DISK_DLLS; ++i) {
-        if (!g_disk_dlls[i].loaded) { slot = i; break; }
+        if (!g_disk_dlls[i].loaded && !g_disk_dlls[i].loading) { slot = i; break; }
     }
     if (slot == WIN32_MAX_DISK_DLLS) return 0ULL;
+
+    win32_disk_dll_t *d = &g_disk_dlls[slot];
+    memset(d, 0, sizeof(*d));
+    d->loading = 1;
+    w32_strlcpy(d->name, base, sizeof(d->name));
+    w32_strlcpy(d->path, dll_name, sizeof(d->path));
 
     pe_loaded_image_t img;
     memset(&img, 0, sizeof(img));
     if (pe_load_dll_on_disk(dll_name, win32_disk_dll_reader, rt, rt->pool,
                             win32_import_resolver, rt, &img) != ERR_OK) {
+        memset(d, 0, sizeof(*d));
+        if (!any_loading) g_disk_dll_cycle_detected = 0;
         return 0ULL;
     }
-    if (rt->hooks->protect_memory != NULL) {
-        for (uint32_t p = 0U; p < img.permissions.count; ++p) {
-            const uint8_t f = img.permissions.flags[p];
-            uint32_t prot = 0x01U; /* PAGE_NOACCESS */
-            if ((f & PE_PERM_EXEC) != 0U) {
-                prot = ((f & PE_PERM_WRITE) != 0U) ? 0x40U : 0x20U;
-            } else if ((f & PE_PERM_WRITE) != 0U) {
-                prot = 0x04U;
-            } else if ((f & PE_PERM_READ) != 0U) {
-                prot = 0x02U;
-            }
-            if (rt->hooks->protect_memory(rt->hooks->ctx,
-                                          (uint64_t)(uintptr_t)(img.image_base + (size_t)p * PE_PERM_PAGE_SIZE),
-                                          PE_PERM_PAGE_SIZE, prot) != WIN32_ERROR_SUCCESS) {
-                return 0ULL;
-            }
-        }
+    if (win32_apply_image_permissions(rt, &img) != ERR_OK) {
+        memset(d, 0, sizeof(*d));
+        if (!any_loading) g_disk_dll_cycle_detected = 0;
+        return 0ULL;
     }
-    win32_disk_dll_t *d = &g_disk_dlls[slot];
-    memset(d, 0, sizeof(*d));
+    d->loading = 0;
     d->loaded = 1;
     d->ref_count = 1U;
     d->image = img;
-    w32_strlcpy(d->name, base, sizeof(d->name));
-    w32_strlcpy(d->path, dll_name, sizeof(d->path));
+    if (!any_loading) g_disk_dll_cycle_detected = 0;
 
     if (img.entry_point_rva != 0U) {
         const void *entry = img.image_base + img.entry_point_rva;
         const uint64_t ok = win32_call_guest(entry, (uint64_t)(uintptr_t)img.image_base, 1ULL, 0ULL, 0ULL);
         if (ok == 0ULL) {
-            d->loaded = 0;
+            memset(d, 0, sizeof(*d));
             return 0ULL;
         }
     }
@@ -664,6 +707,7 @@ int win32_runtime_init(
     memset(g_unresolved_slots, 0, sizeof(g_unresolved_slots));
     memset(&g_last_shim, 0, sizeof(g_last_shim));
     memset(g_disk_dlls, 0, sizeof(g_disk_dlls));
+    g_disk_dll_cycle_detected = 0;
 
     g_active_rt = rt;
     win32_protect_track_reset();
@@ -716,7 +760,16 @@ void *win32_import_resolver(
 
     /* Fall back to loading an on-disk PE32+ .dll and resolving its export table. */
     if (rt->hooks != NULL && rt->hooks->file_read != NULL) {
+        if (win32_is_disk_dll_loading(dll_name)) {
+            g_disk_dll_cycle_detected = 1;
+            *error = 1;
+            return NULL;
+        }
         const uint64_t hmod = win32_load_disk_dll(rt, dll_name);
+        if (g_disk_dll_cycle_detected) {
+            *error = 1;
+            return NULL;
+        }
         if (hmod != 0ULL) {
             void *proc = win32_disk_dll_proc(rt, hmod, func_name, (uint32_t)ordinal);
             if (proc != NULL) {
@@ -871,6 +924,11 @@ int win32_load_pe_image(
         rt->peb->ImageBaseAddress = (uint64_t)(uintptr_t)rt->image.image_base;
     }
     win32_annotate_iat_rvas(&rt->image);
+    const int perm_rc = win32_apply_image_permissions(rt, &rt->image);
+    if (perm_rc != ERR_OK) {
+        memset(&rt->image, 0, sizeof(rt->image));
+        return perm_rc;
+    }
     return ERR_OK;
 }
 
@@ -887,11 +945,13 @@ int win32_run_pe_image(win32_runtime_t *rt, uint64_t *out_exit_code) {
     rt->trapped = 0;
 
 #ifndef PE_FREESTANDING
-    const uintptr_t start = (uintptr_t)rt->image.image_base & ~(uintptr_t)0xFFFULL;
-    const uintptr_t end =
-        ((uintptr_t)rt->image.image_base + rt->image.image_size + 0xFFFULL) & ~(uintptr_t)0xFFFULL;
-    if (host_mprotect((void *)start, (size_t)(end - start), 7) != 0L) {
-        return ERR_INVALID_ARG;
+    if (rt->hooks == NULL || rt->hooks->protect_memory == NULL) {
+        const uintptr_t start = (uintptr_t)rt->image.image_base & ~(uintptr_t)0xFFFULL;
+        const uintptr_t end =
+            ((uintptr_t)rt->image.image_base + rt->image.image_size + 0xFFFULL) & ~(uintptr_t)0xFFFULL;
+        if (host_mprotect((void *)start, (size_t)(end - start), 7) != 0L) {
+            return ERR_INVALID_ARG;
+        }
     }
 #endif
 

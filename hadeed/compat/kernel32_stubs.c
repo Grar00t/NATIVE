@@ -1886,10 +1886,24 @@ static uint64_t k32_GetExitCodeThread(const uint64_t *args) {
 static uint64_t k32_ExitThread(const uint64_t *args) {
     win32_runtime_t *rt = win32_runtime_active();
     const uint32_t code = (uint32_t)args[0];
-    if (rt != NULL && rt->hooks != NULL && rt->hooks->thread_current_id != NULL &&
-        rt->hooks->thread_current_id(rt->hooks->ctx) != 1U) {
-        if (rt->hooks->thread_yield != NULL) rt->hooks->thread_yield(rt->hooks->ctx);
-        return (uint64_t)code;
+    if (rt != NULL && rt->hooks != NULL && rt->hooks->thread_current_id != NULL) {
+        const uint32_t tid = rt->hooks->thread_current_id(rt->hooks->ctx);
+        if (tid != 1U) {
+            for (uint32_t i = 0U; i < K32_MAX_THREADS; ++i) {
+                if (g_threads[i].active && g_threads[i].tid == tid) {
+                    g_threads[i].exit_code = code;
+                    g_threads[i].done = 1U;
+                    break;
+                }
+            }
+            if (rt->hooks->thread_exit != NULL) {
+                rt->hooks->thread_exit(rt->hooks->ctx, code);
+            }
+            if (rt->hooks->thread_yield != NULL) {
+                rt->hooks->thread_yield(rt->hooks->ctx);
+            }
+            return (uint64_t)code;
+        }
     }
     k32_ExitProcess(args);
     return 0ULL;

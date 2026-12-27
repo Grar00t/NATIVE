@@ -171,6 +171,7 @@ typedef struct {
     void (*thread_yield)(void *ctx);
     uint32_t (*thread_current_id)(void *ctx);
     uint32_t (*thread_exit_code)(void *ctx, uint32_t tid, uint32_t *out_code);
+    void (*thread_exit)(void *ctx, uint32_t exit_code);
 } win32_platform_hooks_t;
 
 #define WIN32_OBJ_FILE    1U

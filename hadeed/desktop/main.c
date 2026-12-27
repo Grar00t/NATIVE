@@ -102,6 +102,7 @@ static usize framebuffer_stride;
 static u64 usable_pages;
 static u32 backbuffer_order;
 static u64 back_physical_addr;
+static usize backbuffer_mapped_pages;
 static int wm_ready_flag;
 static struct desktop_input *desktop_state;
 
@@ -291,11 +292,12 @@ static void display_init(void)
     framebuffer = (volatile u32 *)(usize)(FB_VIRTUAL + offset);
     framebuffer_stride = v->pitch / sizeof(u32);
 
-    backbuffer_order = pages_to_order(BACK_BYTES / HADEED_PAGE_SIZE);
+    backbuffer_mapped_pages = BACK_BYTES / HADEED_PAGE_SIZE;
+    backbuffer_order = pages_to_order(backbuffer_mapped_pages);
     back_physical = page_alloc(backbuffer_order);
     if (!back_physical) fail("backbuffer_allocation");
     back_physical_addr = back_physical;
-    if (map_span(back_physical, BACK_VIRTUAL, BACK_BYTES / HADEED_PAGE_SIZE))
+    if (map_span(back_physical, BACK_VIRTUAL, backbuffer_mapped_pages))
         fail("backbuffer_map");
     canvas = olivec_canvas((u32 *)(usize)BACK_VIRTUAL, SCREEN_W, SCREEN_H, SCREEN_W);
 
@@ -313,13 +315,26 @@ static int display_set_resolution(int w, int h)
     if (need_order > backbuffer_order) {
         const u64 fresh = page_alloc(need_order);
         if (!fresh) return -3;
+        if (backbuffer_mapped_pages > 0UL) {
+            unmap_pages_4k(BACK_VIRTUAL, backbuffer_mapped_pages);
+        }
         if (map_span(fresh, BACK_VIRTUAL, need_pages)) {
+            if (back_physical_addr && backbuffer_mapped_pages > 0UL) {
+                (void)map_span(back_physical_addr, BACK_VIRTUAL, backbuffer_mapped_pages);
+            }
             page_free(fresh, need_order);
             return -4;
         }
         if (back_physical_addr) page_free(back_physical_addr, backbuffer_order);
         back_physical_addr = fresh;
         backbuffer_order = need_order;
+        backbuffer_mapped_pages = need_pages;
+    } else if (need_pages > backbuffer_mapped_pages) {
+        if (map_span(back_physical_addr + backbuffer_mapped_pages * HADEED_PAGE_SIZE,
+                     BACK_VIRTUAL + backbuffer_mapped_pages * HADEED_PAGE_SIZE,
+                     need_pages - backbuffer_mapped_pages))
+            return -4;
+        backbuffer_mapped_pages = need_pages;
     }
     if ((uint32_t)w != virtio_gpu_width() || (uint32_t)h != virtio_gpu_height()) {
         if (virtio_gpu_set_mode((uint32_t)w, (uint32_t)h) != 0) return -5;
@@ -2942,9 +2957,12 @@ static u32 *guest_backdrop;
 static void win32_hook_fb_restore(void *ctx, int x, int y, int w, int h)
 {
     (void)ctx;
-    for (int row = y < 0 ? 0 : y; row < y + h && row < (int)SCREEN_H; ++row)
-        for (int col = x < 0 ? 0 : x; col < x + w && col < (int)SCREEN_W; ++col)
-            OLIVEC_PIXEL(canvas, col, row) = guest_backdrop ? guest_backdrop[row * (int)SCREEN_W + col] : 0xFF000000U;
+    if (w <= 0 || h <= 0) return;
+    const int64_t row_end = (int64_t)y + h;
+    const int64_t col_end = (int64_t)x + w;
+    for (int64_t row = y < 0 ? 0 : y; row < row_end && row < (int64_t)SCREEN_H; ++row)
+        for (int64_t col = x < 0 ? 0 : x; col < col_end && col < (int64_t)SCREEN_W; ++col)
+            OLIVEC_PIXEL(canvas, (int)col, (int)row) = guest_backdrop ? guest_backdrop[(usize)row * (usize)SCREEN_W + (usize)col] : 0xFF000000U;
     guest_touch(x, y, w, h);
 }
 
@@ -2956,8 +2974,11 @@ static u32 swap_red_blue(u32 px)
 static void win32_hook_fb_read_row(void *ctx, int x, int y, int w, uint32_t *out)
 {
     (void)ctx;
-    for (int i = 0; i < w; ++i)
-        out[i] = x + i >= 0 && x + i < (int)SCREEN_W && y >= 0 && y < (int)SCREEN_H ? swap_red_blue(OLIVEC_PIXEL(canvas, x + i, y)) : 0U;
+    if (w <= 0 || out == NULL) return;
+    for (int i = 0; i < w; ++i) {
+        const int64_t px_x = (int64_t)x + i;
+        out[i] = px_x >= 0 && px_x < (int64_t)SCREEN_W && y >= 0 && y < (int)SCREEN_H ? swap_red_blue(OLIVEC_PIXEL(canvas, (int)px_x, y)) : 0U;
+    }
 }
 
 static void win32_hook_fill_rect(void *ctx, int x, int y, int w, int h, uint32_t abgr)
@@ -2972,16 +2993,18 @@ static void win32_hook_blit_pixels(void *ctx, int dst_x, int dst_y, int w, int h
                                    int src_stride_px, int src_is_bgra)
 {
     (void)ctx;
+    if (src == NULL || src_x < 0 || src_y < 0 || src_stride_px < 0 || w <= 0 || h <= 0) return;
     guest_touch(dst_x, dst_y, w, h);
     for (int row = 0; row < h; ++row) {
-        const int dy = dst_y + row;
-        if (dy < 0 || dy >= SCREEN_H) continue;
+        const int64_t dy = (int64_t)dst_y + row;
+        if (dy < 0 || dy >= (int64_t)SCREEN_H) continue;
         for (int col = 0; col < w; ++col) {
-            const int dx = dst_x + col;
-            if (dx < 0 || dx >= SCREEN_W) continue;
-            uint32_t px = src[(usize)(src_y + row) * (usize)src_stride_px + (usize)(src_x + col)];
+            const int64_t dx = (int64_t)dst_x + col;
+            if (dx < 0 || dx >= (int64_t)SCREEN_W) continue;
+            const int64_t src_off = ((int64_t)src_y + row) * (int64_t)src_stride_px + ((int64_t)src_x + col);
+            uint32_t px = src[(usize)src_off];
             if (src_is_bgra) px = swap_red_blue(px);
-            OLIVEC_PIXEL(canvas, dx, dy) = px | 0xFF000000U;
+            OLIVEC_PIXEL(canvas, (int)dx, (int)dy) = px | 0xFF000000U;
         }
     }
 }
@@ -3522,6 +3545,12 @@ static uint32_t win32_hook_thread_exit_code(void *ctx, uint32_t tid, uint32_t *o
     return kernel_thread_get_exit_code(tid, out_code) == 0 ? WIN32_ERROR_SUCCESS : WIN32_ERROR_INVALID_HANDLE;
 }
 
+static void win32_hook_thread_exit(void *ctx, uint32_t exit_code)
+{
+    (void)ctx;
+    kernel_thread_exit(exit_code);
+}
+
 static void run_win32_file(const char *name)
 {
     static const win32_platform_hooks_t hooks = {
@@ -3576,6 +3605,7 @@ static void run_win32_file(const char *name)
         .thread_yield = win32_hook_thread_yield,
         .thread_current_id = win32_hook_thread_current_id,
         .thread_exit_code = win32_hook_thread_exit_code,
+        .thread_exit = win32_hook_thread_exit,
     };
     char exe_name[TERM_COLS + 4];
     char path[TERM_COLS + 4];

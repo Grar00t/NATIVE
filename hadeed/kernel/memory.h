@@ -36,6 +36,8 @@ __attribute__((noinline)) int map_page_4k(u64 physical_page, u64 virtual_address
 int map_mmio_pages_4k(u64 physical_page, u64 virtual_address, usize count);
 void memory_enable_wc_pat(void);
 int map_wc_pages_4k(u64 physical_page, u64 virtual_address, usize count);
+/* Unmap existing 4 KiB pages and invalidate their TLB entries. */
+void unmap_pages_4k(u64 virtual_address, usize count);
 /* Change access bits on existing mappings only; splits 2 MiB pages.
    Returns -1 without changing access bits if any page is unmapped or
    non-executable cannot be enforced (no NX support). */

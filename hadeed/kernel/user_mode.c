@@ -1015,6 +1015,17 @@ void kernel_thread_yield(void)
     }
 }
 
+void kernel_thread_exit(uint32_t exit_code)
+{
+    const int slot = kthread_active_slot;
+    if (slot >= 0 && slot < (int)KERNEL_THREAD_MAX) {
+        kthreads[slot].exit_code = exit_code;
+        kthreads[slot].state = KTHREAD_DONE;
+        kthread_active_slot = -1;
+        user_context_resume(&kthread_main_ctx);
+    }
+}
+
 int kernel_thread_join(uint32_t tid, uint32_t timeout_ms, uint32_t *out_exit_code)
 {
     const int slot = kthread_find_slot(tid);

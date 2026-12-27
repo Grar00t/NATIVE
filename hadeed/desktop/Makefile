@@ -279,7 +279,7 @@ $(BUILD)/rtl8168-test: tests/rtl8168_test.c kernel/rtl8168.c kernel/rtl8168.h
 
 .PHONY: rtl8168-test
 rtl8168-test: $(BUILD)/rtl8168-test
-	ASAN_OPTIONS=detect_leaks=0 $(BUILD)/rtl8168-test
+	$(BUILD)/rtl8168-test
 
 .PHONY: acpi-power-test
 acpi-power-test: $(BUILD)/acpi-power-test

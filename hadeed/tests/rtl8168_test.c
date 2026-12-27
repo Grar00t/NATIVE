@@ -18,7 +18,7 @@ struct desc { uint32_t status, extra; uint64_t address; };
 static uint8_t r[256];
 static uint32_t eri[0x1000 / 4], xid;
 static uint16_t mac_ocp[0x8000], phy_ocp[0x8000];
-static int stuck_reset, reset_seen, gate_seen, mac_in_eri, waited, enabled_without_rings;
+static int stuck_reset, stuck_eri_read, stuck_eri_write, reset_seen, gate_seen, mac_in_eri, waited, enabled_without_rings;
 static uint8_t sent[2048];
 static unsigned sent_length, sent_count, tx_at, rx_at;
 
@@ -48,12 +48,16 @@ void rtl_test_write(uint32_t off, uint32_t v, unsigned n)
     if (off == 0x74) {
         const uint32_t a = (v & 0xfffU) / 4, bytes = v >> 12 & 0xfU;
         if (v >> 31) {
-            for (unsigned i = 0; i < 4; ++i)
-                if (bytes >> i & 1U) ((uint8_t *)&eri[a])[i] = r[0x70 + i];
-            put(0x74, v & 0x7fffffffU, 4);
+            if (!stuck_eri_write) {
+                for (unsigned i = 0; i < 4; ++i)
+                    if (bytes >> i & 1U) ((uint8_t *)&eri[a])[i] = r[0x70 + i];
+                put(0x74, v & 0x7fffffffU, 4);
+            }
         } else {
-            put(0x70, eri[a], 4);
-            put(0x74, v | 0x80000000U, 4);
+            if (!stuck_eri_read) {
+                put(0x70, eri[a], 4);
+                put(0x74, v | 0x80000000U, 4);
+            }
         }
     }
     if (off == 0xb0 || off == 0xb8) {
@@ -131,7 +135,7 @@ static void power_on(void)
     memset(eri, 0, sizeof eri);
     xid = 0x541;
     tx_at = rx_at = 0;
-    stuck_reset = reset_seen = gate_seen = enabled_without_rings = 0;
+    stuck_reset = stuck_eri_read = stuck_eri_write = reset_seen = gate_seen = enabled_without_rings = 0;
     put(0xd3, 0x80, 1);         /* the management firmware owns the chip */
     put(0x56, 0x01, 1); put(0x53, 0x80, 1);
     if (mac_in_eri) { eri[0xe0 / 4] = 0x7ed35ed8U; eri[0xe4 / 4] = 0xe324U; }
@@ -154,6 +158,32 @@ int main(void)
     CHECK(rtl8168_init(&card, mac) == -4);
     power_on(); put(0, 0, 4); put(4, 0, 4);
     CHECK(rtl8168_init(&card, mac) == -5);
+
+    /* Negative control: stuck ERI read times out without hanging or clobbering
+     * ERI registers (fails MAC read when MAC is only in ERI; falls back to MMIO
+     * MAC and skips blind eri_change writes when MMIO MAC is present). */
+    mac_in_eri = 1;
+    power_on();
+    stuck_eri_read = 1;
+    waited = 0;
+    CHECK(rtl8168_init(&card, mac) == -5 && waited >= 40 && waited <= 100);
+
+    mac_in_eri = 0;
+    power_on();
+    eri[0xdc / 4] = 0x12345678U;
+    eri[0x1a8 / 4] = 0x11223344U;
+    stuck_eri_read = 1;
+    waited = 0;
+    CHECK(rtl8168_init(&card, mac) == 0 && !memcmp(mac, want, 6) && waited >= 40);
+    CHECK(eri[0xdc / 4] == 0x12345678U && eri[0x1a8 / 4] == 0x11223344U);
+
+    /* Negative control: stuck ERI write times out cleanly without hanging. */
+    mac_in_eri = 0;
+    power_on();
+    stuck_eri_write = 1;
+    waited = 0;
+    CHECK(rtl8168_init(&card, mac) == 0 && !memcmp(mac, want, 6) && waited >= 20);
+    CHECK(eri[0xc8 / 4] == 0U);
 
     for (mac_in_eri = 0; mac_in_eri < 2; ++mac_in_eri) {
         power_on();

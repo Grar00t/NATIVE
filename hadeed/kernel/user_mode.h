@@ -117,6 +117,7 @@ int kernel_thread_spawn(kernel_thread_fn_t trampoline, uint64_t entry, uint64_t 
                         void *stack_base, size_t stack_bytes, uint32_t *out_tid);
 int kernel_thread_join(uint32_t tid, uint32_t timeout_ms, uint32_t *out_exit_code);
 void kernel_thread_yield(void);
+void kernel_thread_exit(uint32_t exit_code);
 uint32_t kernel_thread_current_id(void);
 int kernel_thread_get_exit_code(uint32_t tid, uint32_t *out_code);
 

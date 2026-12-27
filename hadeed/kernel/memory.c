@@ -495,3 +495,22 @@ int memory_protect_4k(u64 virtual_address, usize count,
     }
     return 0;
 }
+
+void unmap_pages_4k(u64 virtual_address, usize count)
+{
+    const u64 top = virtual_address >> 47;
+    usize i;
+
+    if (count == 0UL || (virtual_address & (HADEED_PAGE_SIZE - 1UL)) != 0UL ||
+        (top != 0UL && top != 0x1ffffUL) ||
+        count - 1UL > (~(u64)0 - virtual_address) / HADEED_PAGE_SIZE) return;
+
+    for (i = 0UL; i < count; ++i) {
+        const u64 va = virtual_address + i * HADEED_PAGE_SIZE;
+        u64 *leaf = 0;
+        if (memory_walk_leaf(va, 0, 0, &leaf) == 0 && (*leaf & PTE_PRESENT) != 0UL) {
+            *leaf = 0UL;
+            memory_invlpg(va);
+        }
+    }
+}
