@@ -107,4 +107,17 @@ const char *user_state_name(user_state_t s);
  * line per program through print. 0 when all match. */
 int user_self_test(void (*print)(const char *line));
 
+/* Cooperative/context-switched threads layered onto user_mode's context
+ * switcher (used by Win32 CreateThread / WaitForSingleObject). */
+#define KERNEL_THREAD_MAX 16U
+typedef uint32_t (*kernel_thread_fn_t)(uint64_t entry, uint64_t param);
+
+void kernel_thread_reset(void);
+int kernel_thread_spawn(kernel_thread_fn_t trampoline, uint64_t entry, uint64_t param,
+                        void *stack_base, size_t stack_bytes, uint32_t *out_tid);
+int kernel_thread_join(uint32_t tid, uint32_t timeout_ms, uint32_t *out_exit_code);
+void kernel_thread_yield(void);
+uint32_t kernel_thread_current_id(void);
+int kernel_thread_get_exit_code(uint32_t tid, uint32_t *out_code);
+
 #endif

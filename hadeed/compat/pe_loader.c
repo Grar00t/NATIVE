@@ -702,6 +702,57 @@ int pe_load_image(
     return rc;
 }
 
+#define PE_DISK_DLL_SCRATCH_CAP (2U * 1024U * 1024U)
+
+int pe_load_dll_on_disk(
+    const char            *dll_name,
+    pe_disk_read_fn        read_fn,
+    void                  *read_ctx,
+    mem_pool_t            *pool,
+    pe_import_resolver_fn  resolver,
+    void                  *resolver_ctx,
+    pe_loaded_image_t     *out_image
+) {
+    if (out_image != NULL) {
+        memset(out_image, 0, sizeof(*out_image));
+    }
+    if (dll_name == NULL || dll_name[0] == '\0' || read_fn == NULL ||
+        pool == NULL || out_image == NULL) {
+        return ERR_INVALID_ARG;
+    }
+    const size_t mark = mem_pool_mark(pool);
+    const size_t avail = (pool->capacity > mark) ? (pool->capacity - mark) : 0U;
+    size_t scratch_cap = PE_DISK_DLL_SCRATCH_CAP;
+    if (scratch_cap > avail / 2U) {
+        scratch_cap = avail / 2U;
+    }
+    if (scratch_cap < 4096U) {
+        return ERR_POOL_EXHAUSTED;
+    }
+    void *raw_mem = NULL;
+    int rc = mem_pool_alloc(pool, scratch_cap, 16U, &raw_mem);
+    if (rc != ERR_OK) {
+        return rc;
+    }
+    size_t file_size = 0U;
+    rc = read_fn(read_ctx, dll_name, (uint8_t *)raw_mem, scratch_cap, &file_size);
+    if (rc != ERR_OK || file_size == 0U || file_size > scratch_cap) {
+        mem_pool_rollback(pool, mark);
+        return (rc != ERR_OK) ? rc : ERR_TOO_SMALL;
+    }
+    rc = pe_load_image((const uint8_t *)raw_mem, file_size, pool, resolver, resolver_ctx, out_image);
+    if (rc != ERR_OK) {
+        mem_pool_rollback(pool, mark);
+        return rc;
+    }
+    if ((out_image->coff.characteristics & IMAGE_FILE_DLL) == 0U) {
+        mem_pool_rollback(pool, mark);
+        memset(out_image, 0, sizeof(*out_image));
+        return ERR_BAD_PE_SIG;
+    }
+    return ERR_OK;
+}
+
 image_data_directory_t pe_data_directory(const pe_loaded_image_t *image, uint32_t index) {
     image_data_directory_t none = { 0U, 0U };
     if (image == NULL || index >= PE_DATA_DIR_COUNT) {

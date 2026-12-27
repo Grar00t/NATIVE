@@ -1,10 +1,15 @@
 /* Copyright (c) 2026 Sulaiman Alshammari. MIT; see ../LICENSE. */
 #include "win32_internal.h"
+#include "user32_internal.h"
 
 #define K32_MAX_HANDLES      64U
 #define K32_MAX_VALLOCS      32U
 #define K32_MAX_HEAP_BLOCKS  128U
-#define K32_MAX_FILE_BYTES   65536U
+#define K32_MAX_THREADS      16U
+#define K32_THREAD_STACK_SZ  65536U
+/* Fallback RAM ceiling used ONLY when a host unit test supplies no streaming
+ * file_read_at hook. On real FAT32 (file_read_at != NULL) there is no cap. */
+#define K32_FALLBACK_MAX_FILE_BYTES (16U * 1024U * 1024U)
 
 typedef enum {
     HND_NONE = 0,
@@ -13,7 +18,8 @@ typedef enum {
     HND_CONSOLE_ERR,
     HND_FILE,
     HND_MUTEX,
-    HND_EVENT
+    HND_EVENT,
+    HND_THREAD
 } k32_handle_kind_t;
 
 #define K32_MAX_PATH_BYTES   260U
@@ -27,18 +33,30 @@ typedef struct {
     uint8_t           inherit;
     uint32_t          sync_idx;       /* g_sync index when kind is HND_MUTEX or HND_EVENT */
     uint32_t          file_idx;       /* g_files index when kind is HND_FILE */
+    uint32_t          thread_idx;     /* g_threads index when kind is HND_THREAD */
+    uint32_t          native_obj_id;  /* kernel/native_object.c object id */
 } k32_handle_entry_t;
 
-/* An open file. Handles whose paths k32_path_equal calls the same share one,
- * each with its own position. data holds the file's size bytes; every write
- * goes to the file_write hook first and then here. */
+/* An open file. When streaming == 1 (real FAT32 via file_read_at), ReadFile
+ * and WriteFile stream directly to/from FAT32 with zero RAM file cache. */
 typedef struct {
     uint8_t *data;
     size_t   size;
     size_t   cap;
     uint32_t refs;
+    uint8_t  streaming;
     char     path[K32_MAX_PATH_BYTES];
 } k32_file_t;
+
+typedef struct {
+    uint8_t  active;
+    uint8_t  done;
+    uint8_t  kernel_backed;
+    uint32_t tid;
+    uint32_t exit_code;
+    uint64_t entry;
+    uint64_t param;
+} k32_thread_t;
 
 /* Mutex and event objects. A handle points at one through sync_idx and the
  * object counts its handles; named objects are found again by name. There is
@@ -78,6 +96,8 @@ typedef struct {
 static k32_handle_entry_t g_handles[K32_MAX_HANDLES];
 static k32_file_t g_files[K32_MAX_HANDLES]; /* each has a handle, so a free handle means a free file */
 static k32_sync_t g_sync[K32_MAX_SYNC];
+static k32_thread_t g_threads[K32_MAX_THREADS];
+static uint32_t g_next_host_tid = 2U;
 #define K32_CONSOLE_PENDING_BYTES 1024U
 static char   g_console_pending[K32_CONSOLE_PENDING_BYTES];
 static size_t g_console_pending_len;
@@ -124,12 +144,20 @@ uint32_t win32_kernel32_handle_file_type(win32_handle_t h) {
 }
 
 void win32_kernel32_reset(win32_runtime_t *rt) {
-    (void)rt;
+    if (rt != NULL && rt->hooks != NULL && rt->hooks->obj_close != NULL) {
+        for (uint32_t i = 0U; i < K32_MAX_HANDLES; ++i) {
+            if (g_handles[i].native_obj_id != 0U) {
+                rt->hooks->obj_close(rt->hooks->ctx, g_handles[i].native_obj_id);
+            }
+        }
+    }
     memset(g_handles, 0, sizeof(g_handles));
     memset(g_files, 0, sizeof(g_files));
     memset(g_sync, 0, sizeof(g_sync));
+    memset(g_threads, 0, sizeof(g_threads));
     memset(g_vallocs, 0, sizeof(g_vallocs));
     memset(g_heap_blocks, 0, sizeof(g_heap_blocks));
+    g_next_host_tid = 2U;
     g_console_pending_len = 0U;
     g_console_pending_pos = 0U;
     for (uint32_t i = 0U; i < K32_MAX_HANDLES; ++i) {
@@ -138,6 +166,11 @@ void win32_kernel32_reset(win32_runtime_t *rt) {
     g_handles[0].kind = HND_CONSOLE_IN;
     g_handles[1].kind = HND_CONSOLE_OUT;
     g_handles[2].kind = HND_CONSOLE_ERR;
+    if (rt != NULL && rt->hooks != NULL && rt->hooks->obj_open != NULL) {
+        g_handles[0].native_obj_id = rt->hooks->obj_open(rt->hooks->ctx, WIN32_OBJ_CONSOLE, "stdin", 0ULL);
+        g_handles[1].native_obj_id = rt->hooks->obj_open(rt->hooks->ctx, WIN32_OBJ_CONSOLE, "stdout", 1ULL);
+        g_handles[2].native_obj_id = rt->hooks->obj_open(rt->hooks->ctx, WIN32_OBJ_CONSOLE, "stderr", 2ULL);
+    }
 }
 
 static uint64_t k32_GetLastError(const uint64_t *args) {
@@ -843,18 +876,75 @@ static uint32_t k32_file_dispose(win32_runtime_t *rt, const char *path, uint32_t
     return rt->hooks->file_write(rt->hooks->ctx, path, 0ULL, NULL, 0U, flags, &done);
 }
 
-/* Reads path into file, or creates it when missing and creation allows. */
+/* Reads path into file, or opens in direct-streaming mode when file_read_at
+ * is supplied (no RAM file cache, no 64 KiB cap). */
 static uint32_t k32_file_load(win32_runtime_t *rt, k32_file_t *file, const char *path,
                               uint32_t creation, int writes, int plain, int *existed)
 {
+    if (rt->hooks->file_read_at != NULL) {
+        win32_path_info_t info;
+        uint32_t err = WIN32_ERROR_FILE_NOT_FOUND;
+        if (rt->hooks->path_info != NULL) {
+            err = rt->hooks->path_info(rt->hooks->ctx, path, &info);
+            if (err == WIN32_ERROR_SUCCESS && (info.attributes & 0x10U) != 0U) {
+                return WIN32_ERROR_ACCESS_DENIED;
+            }
+        }
+        *existed = (err == WIN32_ERROR_SUCCESS);
+        size_t size = (*existed) ? (size_t)info.size : 0U;
+        if (err == WIN32_ERROR_FILE_NOT_FOUND && creation != WIN32_OPEN_EXISTING) {
+            size = 0U;
+            if (!writes && rt->hooks->file_create == NULL) {
+                err = WIN32_ERROR_ACCESS_DENIED;
+            } else if (!plain) {
+                err = WIN32_ERROR_NOT_SUPPORTED;
+            } else if (writes) {
+                err = k32_file_dispose(rt, path, WIN32_HOOK_WRITE_CREATE | WIN32_HOOK_WRITE_EXCL);
+            } else {
+                err = rt->hooks->file_create(rt->hooks->ctx, path);
+            }
+        } else if (err == WIN32_ERROR_SUCCESS && creation == WIN32_CREATE_NEW) {
+            err = WIN32_ERROR_FILE_EXISTS;
+        }
+        if (err != WIN32_ERROR_SUCCESS) {
+            return err;
+        }
+        file->data = NULL;
+        file->size = size;
+        file->cap = 0U;
+        file->streaming = 1U;
+        return WIN32_ERROR_SUCCESS;
+    }
+
     const size_t mark = mem_pool_mark(rt->pool);
+    const size_t aligned_mark = (mark + 15U) & ~(size_t)15U;
+    size_t read_cap = K32_FALLBACK_MAX_FILE_BYTES;
+    if (rt->hooks->path_info != NULL) {
+        win32_path_info_t info;
+        if (rt->hooks->path_info(rt->hooks->ctx, path, &info) == WIN32_ERROR_SUCCESS) {
+            if (info.size >= (uint64_t)K32_FALLBACK_MAX_FILE_BYTES) {
+                return WIN32_ERROR_NOT_ENOUGH_MEMORY;
+            }
+            read_cap = (size_t)info.size + 1U;
+        } else {
+            read_cap = 4096U;
+        }
+    }
+    const size_t pool_avail = (rt->pool->capacity > aligned_mark)
+                            ? (rt->pool->capacity - aligned_mark) : 0U;
+    if (read_cap > pool_avail) {
+        read_cap = pool_avail;
+    }
+    if (read_cap == 0U) {
+        return WIN32_ERROR_NOT_ENOUGH_MEMORY;
+    }
     void *buf = NULL;
-    if (mem_pool_alloc(rt->pool, K32_MAX_FILE_BYTES, 16U, &buf) != ERR_OK) {
+    if (mem_pool_alloc(rt->pool, read_cap, 16U, &buf) != ERR_OK) {
         return WIN32_ERROR_NOT_ENOUGH_MEMORY;
     }
     size_t size = 0U;
     uint32_t err = rt->hooks->file_read(
-        rt->hooks->ctx, path, (uint8_t *)buf, K32_MAX_FILE_BYTES, &size);
+        rt->hooks->ctx, path, (uint8_t *)buf, read_cap, &size);
     *existed = (err == WIN32_ERROR_SUCCESS);
     if (err == WIN32_ERROR_FILE_NOT_FOUND && creation != WIN32_OPEN_EXISTING) {
         size = 0U;
@@ -869,21 +959,19 @@ static uint32_t k32_file_load(win32_runtime_t *rt, k32_file_t *file, const char 
         }
     } else if (err == WIN32_ERROR_SUCCESS && creation == WIN32_CREATE_NEW) {
         err = WIN32_ERROR_FILE_EXISTS;
-    } else if (err == WIN32_ERROR_SUCCESS && size > K32_MAX_FILE_BYTES) {
+    } else if (err == WIN32_ERROR_SUCCESS && size > read_cap) {
         err = WIN32_ERROR_NOT_ENOUGH_MEMORY;
     }
     if (err != WIN32_ERROR_SUCCESS) {
         (void)mem_pool_rollback(rt->pool, mark);
         return err;
     }
-    /* Shrink the arena reservation from the 64 KiB cap to the actual size;
-     * the buffer is the latest allocation. */
-    const size_t aligned_mark = (mark + 15U) & ~(size_t)15U;
     const size_t kept = (((size != 0U) ? size : 1U) + 15U) & ~(size_t)15U;
     (void)mem_pool_rollback(rt->pool, aligned_mark + kept);
     file->data = (uint8_t *)buf;
     file->size = size;
     file->cap = kept;
+    file->streaming = 0U;
     return WIN32_ERROR_SUCCESS;
 }
 
@@ -1004,6 +1092,11 @@ static uint64_t k32_CreateFileA(const uint64_t *args) {
         }
         if (err == WIN32_ERROR_SUCCESS) {
             file->size = 0U;
+            if (rt->hooks->file_read_at != NULL) {
+                file->streaming = 1U;
+                file->data = NULL;
+                file->cap = 0U;
+            }
         }
     } else if (!existed) {
         err = k32_file_load(rt, file, path, creation, writes, plain, &existed);
@@ -1024,6 +1117,9 @@ static uint64_t k32_CreateFileA(const uint64_t *args) {
     g_handles[slot].granted_access = granted;
     g_handles[slot].share_mode = share_mode;
     g_handles[slot].inherit = inherit;
+    g_handles[slot].native_obj_id = (rt->hooks->obj_open != NULL)
+        ? rt->hooks->obj_open(rt->hooks->ctx, WIN32_OBJ_FILE, path, (uint64_t)file->size)
+        : 0U;
     win32_set_last_error(rt, (existed && (creation == WIN32_OPEN_ALWAYS ||
                                           creation == WIN32_CREATE_ALWAYS))
                                  ? WIN32_ERROR_ALREADY_EXISTS
@@ -1129,6 +1225,21 @@ static uint64_t k32_ReadFile(const uint64_t *args) {
     }
 
     const k32_file_t *file = &g_files[ent->file_idx];
+    if (file->streaming && rt != NULL && rt->hooks != NULL && rt->hooks->file_read_at != NULL) {
+        size_t got = 0U;
+        const uint32_t err = rt->hooks->file_read_at(
+            rt->hooks->ctx, file->path, (uint64_t)ent->pos, buf, (size_t)to_read, &got);
+        if (err != WIN32_ERROR_SUCCESS) {
+            win32_set_last_error(rt, err);
+            return WIN32_FALSE;
+        }
+        ent->pos += got;
+        if (out_read != NULL) {
+            *out_read = (uint32_t)got;
+        }
+        win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+        return WIN32_TRUE;
+    }
     const size_t avail = (ent->pos < file->size) ? (file->size - ent->pos) : 0U;
     const size_t take = ((size_t)to_read < avail) ? (size_t)to_read : avail;
     if (take > 0U) {
@@ -1219,13 +1330,25 @@ static uint32_t k32_file_write(win32_runtime_t *rt, k32_handle_entry_t *ent,
     if (rt->hooks == NULL || rt->hooks->file_write == NULL) {
         return WIN32_ERROR_NOT_SUPPORTED;
     }
-    if (at >= K32_MAX_FILE_BYTES) {
+    if (file->streaming) {
+        size_t done = 0U;
+        const uint32_t err = rt->hooks->file_write(
+            rt->hooks->ctx, file->path, (uint64_t)at, buf, size,
+            append ? WIN32_HOOK_WRITE_APPEND : 0U, &done);
+        if (done > size) done = size;
+        if (done > 0U) {
+            if (at + done > file->size) file->size = at + done;
+            ent->pos = at + done;
+        }
+        *out_written = done;
+        return err;
+    }
+    if (at >= K32_FALLBACK_MAX_FILE_BYTES) {
         return WIN32_ERROR_DISK_FULL;
     }
-    /* What fits is written, and the caller is told that the rest was not. */
-    const int cut = size > K32_MAX_FILE_BYTES - at;
+    const int cut = size > K32_FALLBACK_MAX_FILE_BYTES - at;
     if (cut) {
-        size = K32_MAX_FILE_BYTES - at;
+        size = K32_FALLBACK_MAX_FILE_BYTES - at;
     }
     if (!k32_file_reserve(rt, file, at + size)) {
         return WIN32_ERROR_NOT_ENOUGH_MEMORY;
@@ -1333,6 +1456,12 @@ static uint64_t k32_CloseHandle(const uint64_t *args) {
     if (ent->kind == HND_FILE && --g_files[ent->file_idx].refs == 0U) {
         memset(&g_files[ent->file_idx], 0, sizeof(g_files[ent->file_idx]));
     }
+    if (ent->kind == HND_THREAD && ent->thread_idx < K32_MAX_THREADS) {
+        g_threads[ent->thread_idx].active = 0U;
+    }
+    if (ent->native_obj_id != 0U && rt != NULL && rt->hooks != NULL && rt->hooks->obj_close != NULL) {
+        rt->hooks->obj_close(rt->hooks->ctx, ent->native_obj_id);
+    }
     ent->kind = HND_NONE;
     ent->pos = 0U;
     ent->granted_access = 0U;
@@ -1340,6 +1469,8 @@ static uint64_t k32_CloseHandle(const uint64_t *args) {
     ent->inherit = 0U;
     ent->sync_idx = 0U;
     ent->file_idx = 0U;
+    ent->thread_idx = 0U;
+    ent->native_obj_id = 0U;
     ++ent->gen;
     win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
     return WIN32_TRUE;
@@ -1382,6 +1513,25 @@ static uint64_t k32_DeleteFileA(const uint64_t *args) {
     }
     win32_set_last_error(rt, err);
     return (err == WIN32_ERROR_SUCCESS) ? WIN32_TRUE : WIN32_FALSE;
+}
+
+static uint64_t k32_DeleteFileW(const uint64_t *args) {
+    char path[K32_MAX_PATH_BYTES * 3U + 1U];
+    const uint16_t *wide = (const uint16_t *)(uintptr_t)args[0];
+    win32_runtime_t *rt = win32_runtime_active();
+    if (wide == NULL || wide[0] == 0U) {
+        win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
+        return WIN32_FALSE;
+    }
+    size_t n = 0U;
+    while (n < K32_MAX_PATH_BYTES && wide[n] != 0U) ++n;
+    if (n >= K32_MAX_PATH_BYTES) {
+        win32_set_last_error(rt, WIN32_ERROR_FILENAME_EXCED_RANGE);
+        return WIN32_FALSE;
+    }
+    (void)u32_text_in(args[0], 1, -1, path, sizeof(path));
+    const uint64_t a[1] = { (uint64_t)(uintptr_t)path };
+    return k32_DeleteFileA(a);
 }
 
 /* ---- Mutex and event objects ------------------------------------------ */
@@ -1643,6 +1793,118 @@ static uint64_t k32_ResetEvent(const uint64_t *args) {
  * taken at once, and an unsignaled one can only time out. A finite timeout
  * passes the time on the guest clock; an infinite one would hang forever, so
  * it fails instead of pretending to time out. */
+static uint64_t k32_CreateThread(const uint64_t *args) {
+    win32_runtime_t *rt = win32_runtime_active();
+    const size_t req_stack = (size_t)args[1];
+    const uint64_t start_addr = args[2];
+    const uint64_t param = args[3];
+    uint32_t *out_tid = (uint32_t *)(uintptr_t)args[5];
+
+    if (rt == NULL || rt->pool == NULL || start_addr == 0ULL) {
+        win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
+        return 0ULL;
+    }
+    uint32_t hslot = K32_MAX_HANDLES;
+    for (uint32_t i = 3U; i < K32_MAX_HANDLES; ++i) {
+        if (g_handles[i].kind == HND_NONE) { hslot = i; break; }
+    }
+    uint32_t tslot = K32_MAX_THREADS;
+    for (uint32_t i = 0U; i < K32_MAX_THREADS; ++i) {
+        if (!g_threads[i].active) { tslot = i; break; }
+    }
+    if (hslot == K32_MAX_HANDLES || tslot == K32_MAX_THREADS) {
+        win32_set_last_error(rt, WIN32_ERROR_NOT_ENOUGH_MEMORY);
+        return 0ULL;
+    }
+
+    k32_thread_t *t = &g_threads[tslot];
+    memset(t, 0, sizeof(*t));
+    t->active = 1U;
+    t->entry = start_addr;
+    t->param = param;
+
+    if (rt->hooks != NULL && rt->hooks->thread_create != NULL) {
+        size_t stack_sz = req_stack >= 16384U ? req_stack : K32_THREAD_STACK_SZ;
+        if (stack_sz > 262144U) stack_sz = 262144U;
+        void *stack_mem = NULL;
+        if (mem_pool_alloc_zero(rt->pool, stack_sz, 16U, &stack_mem) != ERR_OK) {
+            t->active = 0U;
+            win32_set_last_error(rt, WIN32_ERROR_NOT_ENOUGH_MEMORY);
+            return 0ULL;
+        }
+        uint32_t tid = 0U;
+        const uint32_t err = rt->hooks->thread_create(
+            rt->hooks->ctx, start_addr, param, stack_mem, stack_sz, &tid);
+        if (err != WIN32_ERROR_SUCCESS) {
+            t->active = 0U;
+            win32_set_last_error(rt, err);
+            return 0ULL;
+        }
+        t->tid = tid;
+        t->kernel_backed = 1U;
+    } else {
+        /* Host fallback without kernel scheduler: assign TID and run on WaitForSingleObject. */
+        t->tid = g_next_host_tid++;
+        t->kernel_backed = 0U;
+    }
+
+    g_handles[hslot].kind = HND_THREAD;
+    g_handles[hslot].thread_idx = tslot;
+    g_handles[hslot].granted_access = WIN32_SYNCHRONIZE | 0x0040U;
+    g_handles[hslot].native_obj_id = (rt->hooks != NULL && rt->hooks->obj_open != NULL)
+        ? rt->hooks->obj_open(rt->hooks->ctx, WIN32_OBJ_THREAD, "thread", (uint64_t)t->tid)
+        : 0U;
+    if (out_tid != NULL) {
+        *out_tid = t->tid;
+    }
+    win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+    return encode_handle(hslot, g_handles[hslot].gen);
+}
+
+static uint64_t k32_GetExitCodeThread(const uint64_t *args) {
+    win32_runtime_t *rt = win32_runtime_active();
+    const k32_handle_entry_t *ent = resolve_handle(args[0]);
+    uint32_t *out = (uint32_t *)(uintptr_t)args[1];
+    if (ent == NULL || ent->kind != HND_THREAD || ent->thread_idx >= K32_MAX_THREADS || out == NULL) {
+        win32_set_last_error(rt, WIN32_ERROR_INVALID_HANDLE);
+        return WIN32_FALSE;
+    }
+    const k32_thread_t *t = &g_threads[ent->thread_idx];
+    if (t->kernel_backed && !t->done && rt != NULL && rt->hooks != NULL && rt->hooks->thread_exit_code != NULL) {
+        uint32_t code = 259U;
+        if (rt->hooks->thread_exit_code(rt->hooks->ctx, t->tid, &code) == WIN32_ERROR_SUCCESS) {
+            *out = code;
+            win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+            return WIN32_TRUE;
+        }
+    }
+    *out = t->done ? t->exit_code : 259U; /* STILL_ACTIVE */
+    win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+    return WIN32_TRUE;
+}
+
+static uint64_t k32_ExitThread(const uint64_t *args) {
+    win32_runtime_t *rt = win32_runtime_active();
+    const uint32_t code = (uint32_t)args[0];
+    if (rt != NULL && rt->hooks != NULL && rt->hooks->thread_current_id != NULL &&
+        rt->hooks->thread_current_id(rt->hooks->ctx) != 1U) {
+        if (rt->hooks->thread_yield != NULL) rt->hooks->thread_yield(rt->hooks->ctx);
+        return (uint64_t)code;
+    }
+    k32_ExitProcess(args);
+    return 0ULL;
+}
+
+static uint64_t k32_SwitchToThread(const uint64_t *args) {
+    (void)args;
+    win32_runtime_t *rt = win32_runtime_active();
+    if (rt != NULL && rt->hooks != NULL && rt->hooks->thread_yield != NULL) {
+        rt->hooks->thread_yield(rt->hooks->ctx);
+        return WIN32_TRUE;
+    }
+    return WIN32_FALSE;
+}
+
 static uint64_t k32_WaitForSingleObject(const uint64_t *args) {
     win32_runtime_t *rt = win32_runtime_active();
     k32_handle_entry_t *ent = resolve_handle(args[0]);
@@ -1651,6 +1913,36 @@ static uint64_t k32_WaitForSingleObject(const uint64_t *args) {
     if (ent == NULL) {
         win32_set_last_error(rt, WIN32_ERROR_INVALID_HANDLE);
         return WIN32_WAIT_FAILED;
+    }
+    if (ent->kind == HND_THREAD) {
+        if (ent->thread_idx >= K32_MAX_THREADS || !g_threads[ent->thread_idx].active) {
+            win32_set_last_error(rt, WIN32_ERROR_INVALID_HANDLE);
+            return WIN32_WAIT_FAILED;
+        }
+        k32_thread_t *t = &g_threads[ent->thread_idx];
+        if (!t->done) {
+            if (t->kernel_backed && rt != NULL && rt->hooks != NULL && rt->hooks->thread_wait != NULL) {
+                uint32_t code = 0U;
+                const uint32_t err = rt->hooks->thread_wait(rt->hooks->ctx, t->tid, timeout_ms, &code);
+                if (err == WIN32_WAIT_TIMEOUT) {
+                    win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+                    return WIN32_WAIT_TIMEOUT;
+                }
+                if (err != WIN32_ERROR_SUCCESS) {
+                    win32_set_last_error(rt, err);
+                    return WIN32_WAIT_FAILED;
+                }
+                t->exit_code = code;
+                t->done = 1U;
+            } else {
+                const uint64_t r = win32_call_guest((const void *)(uintptr_t)t->entry,
+                                                    t->param, 0ULL, 0ULL, 0ULL);
+                t->exit_code = (uint32_t)r;
+                t->done = 1U;
+            }
+        }
+        win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+        return WIN32_WAIT_OBJECT_0;
     }
     if (ent->kind != HND_MUTEX && ent->kind != HND_EVENT) {
         win32_set_last_error(rt, WIN32_ERROR_NOT_SUPPORTED);
@@ -1692,6 +1984,26 @@ static uint64_t k32_WaitForSingleObject(const uint64_t *args) {
     return WIN32_WAIT_TIMEOUT;
 }
 
+static uint64_t k32_WaitForMultipleObjects(const uint64_t *args) {
+    win32_runtime_t *rt = win32_runtime_active();
+    const uint32_t count = (uint32_t)args[0];
+    const uint64_t *handles = (const uint64_t *)(uintptr_t)args[1];
+    const uint32_t wait_all = (uint32_t)args[2];
+    const uint32_t timeout_ms = (uint32_t)args[3];
+    if (count == 0U || count > 64U || handles == NULL) {
+        win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
+        return WIN32_WAIT_FAILED;
+    }
+    for (uint32_t i = 0U; i < count; ++i) {
+        const uint64_t sub[2] = { handles[i], (uint64_t)timeout_ms };
+        const uint64_t r = k32_WaitForSingleObject(sub);
+        if (r == WIN32_WAIT_FAILED) return WIN32_WAIT_FAILED;
+        if (!wait_all && r == WIN32_WAIT_OBJECT_0) return WIN32_WAIT_OBJECT_0 + (uint64_t)i;
+        if (wait_all && r != WIN32_WAIT_OBJECT_0) return r;
+    }
+    return WIN32_WAIT_OBJECT_0;
+}
+
 static const win32_export_entry_t g_kernel32_exports[] = {
     { "kernel32.dll", "GetLastError",     0U, 0U, k32_GetLastError },
     { "kernel32.dll", "SetLastError",     0U, 1U, k32_SetLastError },
@@ -1715,6 +2027,7 @@ static const win32_export_entry_t g_kernel32_exports[] = {
     { "kernel32.dll", "SetFilePointer",   0U, 4U, k32_SetFilePointer },
     { "kernel32.dll", "SetFilePointerEx", 0U, 4U, k32_SetFilePointerEx },
     { "kernel32.dll", "DeleteFileA",      0U, 1U, k32_DeleteFileA },
+    { "kernel32.dll", "DeleteFileW",      0U, 1U, k32_DeleteFileW },
     { "kernel32.dll", "CreateMutexA",     0U, 3U, k32_CreateMutexA },
     { "kernel32.dll", "CreateMutexW",     0U, 3U, k32_CreateMutexW },
     { "kernel32.dll", "CreateEventA",     0U, 4U, k32_CreateEventA },
@@ -1722,7 +2035,12 @@ static const win32_export_entry_t g_kernel32_exports[] = {
     { "kernel32.dll", "ReleaseMutex",     0U, 1U, k32_ReleaseMutex },
     { "kernel32.dll", "SetEvent",         0U, 1U, k32_SetEvent },
     { "kernel32.dll", "ResetEvent",       0U, 1U, k32_ResetEvent },
-    { "kernel32.dll", "WaitForSingleObject", 0U, 2U, k32_WaitForSingleObject }
+    { "kernel32.dll", "WaitForSingleObject",    0U, 2U, k32_WaitForSingleObject },
+    { "kernel32.dll", "WaitForMultipleObjects", 0U, 4U, k32_WaitForMultipleObjects },
+    { "kernel32.dll", "CreateThread",           0U, 6U, k32_CreateThread },
+    { "kernel32.dll", "ExitThread",             0U, 1U, k32_ExitThread },
+    { "kernel32.dll", "GetExitCodeThread",      0U, 2U, k32_GetExitCodeThread },
+    { "kernel32.dll", "SwitchToThread",         0U, 0U, k32_SwitchToThread }
 };
 
 const win32_export_entry_t *win32_kernel32_exports(size_t *out_count) {

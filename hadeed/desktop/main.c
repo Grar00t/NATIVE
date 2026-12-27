@@ -7,6 +7,7 @@
 #include "theme.h"
 #include "layout.h"
 #include "codecs.h"
+#include "stb_ttf.h"
 #include "llm.h"
 #include "ai_guard.h"
 /* The screen size is the one the loader hands over (display_init), not the
@@ -51,7 +52,10 @@ static int screen_w = 1024, screen_h = 768;
 #include "win32_dispatch.h"
 #include "win32_input.h"
 #include "net_dev.h"
+#include "native_object.h"
 #include "audio_dev.h"
+#include "apic.h"
+#include "virtio_gpu.h"
 #include "fw_cfg.h"
 #include "virtual_map.h"
 #include "saved_settings.h"
@@ -97,6 +101,9 @@ static volatile u32 *framebuffer;
 static usize framebuffer_stride;
 static u64 usable_pages;
 static u32 backbuffer_order;
+static u64 back_physical_addr;
+static int wm_ready_flag;
+static struct desktop_input *desktop_state;
 
 enum window_id {
     WIN_MEMORY, WIN_TERMINAL, WIN_DOCUMENT, WIN_SETTINGS, WIN_FILES,
@@ -287,10 +294,44 @@ static void display_init(void)
     backbuffer_order = pages_to_order(BACK_BYTES / HADEED_PAGE_SIZE);
     back_physical = page_alloc(backbuffer_order);
     if (!back_physical) fail("backbuffer_allocation");
+    back_physical_addr = back_physical;
     if (map_span(back_physical, BACK_VIRTUAL, BACK_BYTES / HADEED_PAGE_SIZE))
         fail("backbuffer_map");
     canvas = olivec_canvas((u32 *)(usize)BACK_VIRTUAL, SCREEN_W, SCREEN_H, SCREEN_W);
 
+}
+
+static int display_set_resolution(int w, int h)
+{
+    if (!virtio_gpu_active()) return -1;
+    if (w < (int)MIN_SCREEN_W || w > (int)MAX_SCREEN_W ||
+        h < (int)MIN_SCREEN_H || h > (int)MAX_SCREEN_H)
+        return -2;
+    const usize need_bytes = (usize)w * (usize)h * sizeof(u32);
+    const usize need_pages = (need_bytes + HADEED_PAGE_SIZE - 1UL) / HADEED_PAGE_SIZE;
+    const u32 need_order = pages_to_order(need_pages);
+    if (need_order > backbuffer_order) {
+        const u64 fresh = page_alloc(need_order);
+        if (!fresh) return -3;
+        if (map_span(fresh, BACK_VIRTUAL, need_pages)) {
+            page_free(fresh, need_order);
+            return -4;
+        }
+        if (back_physical_addr) page_free(back_physical_addr, backbuffer_order);
+        back_physical_addr = fresh;
+        backbuffer_order = need_order;
+    }
+    if ((uint32_t)w != virtio_gpu_width() || (uint32_t)h != virtio_gpu_height()) {
+        if (virtio_gpu_set_mode((uint32_t)w, (uint32_t)h) != 0) return -5;
+    }
+    screen_w = w;
+    screen_h = h;
+    framebuffer = (volatile u32 *)virtio_gpu_framebuffer();
+    framebuffer_stride = virtio_gpu_pitch() / sizeof(u32);
+    canvas = olivec_canvas((u32 *)(usize)BACK_VIRTUAL, SCREEN_W, SCREEN_H, SCREEN_W);
+    if (wm_ready_flag) wm_resize(&shell_wm, SCREEN_W, SCREEN_H, TASK_Y);
+    if (desktop_state) desktop_input_set_bounds(desktop_state, (unsigned)SCREEN_W, (unsigned)SCREEN_H);
+    return 0;
 }
 
 /* The Viewer's decoders work in pages of their own. Without them the desktop
@@ -546,7 +587,9 @@ static const char *after_word(const char *line, const char *word)
 {
     while (*word) if (*line++ != *word++) return 0;
     if (*line == '\0') return line;
-    return *line == ' ' ? line + 1 : 0;
+    if (*line != ' ') return 0;
+    while (*line == ' ') ++line;
+    return line;
 }
 
 static int term_is_ascii(const char *s)
@@ -631,23 +674,23 @@ static void term_print(const char *text)
 
 static u64 free_page_count(void);
 
-/* Native Object Shell: bounded, allocation-free terminal output. */
+/* Native Object Shell: bounded, allocation-free output backed by kernel/native_object.c. */
 
 typedef enum {
-    NATIVE_OBJECT_MEMORY = 1,
-    NATIVE_OBJECT_VOLUME = 2,
-    NATIVE_OBJECT_FILE = 3
-} native_object_type_t;
+    SHELL_OBJ_MEMORY = 1,
+    SHELL_OBJ_VOLUME = 2,
+    SHELL_OBJ_FILE = 3
+} shell_object_type_t;
 
 typedef struct {
-    native_object_type_t type;
+    shell_object_type_t type;
     u64 id;
     u64 value;
     u32 flags;
     const char *name;
-} native_object_t;
+} shell_object_row_t;
 
-static void native_object_print(const native_object_t *obj)
+static void shell_object_print(const shell_object_row_t *obj)
 {
     char out[160];
     usize n = 0;
@@ -665,58 +708,61 @@ static void native_object_print(const native_object_t *obj)
 
 static void native_get_memory(void)
 {
-    native_object_t obj;
+    shell_object_row_t obj;
 
     term_print("TYPE | ID | VALUE");
 
-    obj.type = NATIVE_OBJECT_MEMORY;
+    obj.type = SHELL_OBJ_MEMORY;
     obj.id = 0;
     obj.flags = 0;
 
     obj.name = "usable_pages";
     obj.value = usable_pages;
-    native_object_print(&obj);
+    shell_object_print(&obj);
 
     obj.name = "free_pages";
     obj.value = free_page_count();
-    native_object_print(&obj);
+    shell_object_print(&obj);
 
     obj.name = "used_pages";
     obj.value = usable_pages >= obj.value
               ? usable_pages - obj.value : 0;
-    native_object_print(&obj);
+    shell_object_print(&obj);
+}
+
+static void native_print_volume(const char *label, const struct fat32_fs *fs, u64 id)
+{
+    shell_object_row_t obj;
+    term_print(label);
+    obj.type = SHELL_OBJ_VOLUME;
+    obj.flags = 0;
+    obj.id = id;
+
+    obj.name = "total_sectors";
+    obj.value = fs->total_sectors;
+    shell_object_print(&obj);
+
+    obj.name = "sector_bytes";
+    obj.value = FAT32_SECTOR_SIZE;
+    shell_object_print(&obj);
+
+    obj.name = "cluster_sectors";
+    obj.value = fs->sectors_per_cluster;
+    shell_object_print(&obj);
+
+    obj.name = "total_clusters";
+    obj.value = fs->total_clusters;
+    shell_object_print(&obj);
 }
 
 static void native_get_volume(void)
 {
-    native_object_t obj;
-
-    if (!disk_ready) {
-        term_print("D: no mounted FAT32 volume");
+    if (!disk_ready && !disk_c_ready) {
+        term_print("no mounted FAT32 volume");
         return;
     }
-
-    term_print("VOLUME D: FAT32");
-
-    obj.type = NATIVE_OBJECT_VOLUME;
-    obj.flags = 0;
-    obj.id = 0;
-
-    obj.name = "total_sectors";
-    obj.value = disk.total_sectors;
-    native_object_print(&obj);
-
-    obj.name = "sector_bytes";
-    obj.value = FAT32_SECTOR_SIZE;
-    native_object_print(&obj);
-
-    obj.name = "cluster_sectors";
-    obj.value = disk.sectors_per_cluster;
-    native_object_print(&obj);
-
-    obj.name = "total_clusters";
-    obj.value = disk.total_clusters;
-    native_object_print(&obj);
+    if (disk_c_ready) native_print_volume("VOLUME C: FAT32", &disk_c, 0);
+    if (disk_ready) native_print_volume("VOLUME D: FAT32", &disk, 1);
 }
 
 typedef struct {
@@ -730,52 +776,40 @@ static int native_directory_callback(
 {
     native_directory_context_t *ctx =
         (native_directory_context_t *)user;
-
-    native_object_t obj;
+    char out[TERM_COLS + 16];
+    usize n = 0;
 
     if (!entry || !ctx) return 1;
+    ++ctx->count;
 
-    obj.type = NATIVE_OBJECT_FILE;
-    obj.id = ctx->count++;
-    obj.value = entry->size;
-    obj.flags = entry->attr;
-    obj.name = entry->name;
-
-    term_print(
-        (entry->attr & FAT32_ATTR_DIRECTORY)
-        ? "[DIR]"
-        : "[FILE]"
-    );
-
-    native_object_print(&obj);
-
+    n = append(out, n, sizeof out,
+               (entry->attr & FAT32_ATTR_DIRECTORY) ? "[DIR]  " : "[FILE] ");
+    n = append(out, n, sizeof out, entry->name);
+    n = append(out, n, sizeof out, " | size=");
+    n = append_number(out, n, sizeof out, entry->size);
+    n = append(out, n, sizeof out, " | attr=0x");
+    append_hex(out, n, sizeof out, entry->attr, 2U);
+    term_print(out);
     return 0;
 }
+
+static const struct fat32_fs *drive_path(const char *arg, char *path, usize size);
 
 static void native_get_child_item(const char *path)
 {
     native_directory_context_t ctx = {0};
-    const char *target = path;
+    char resolved[TERM_COLS + 4];
+    const struct fat32_fs *fs = drive_path((path && *path) ? path : "D:\\", resolved, sizeof resolved);
 
-    if (!target || !*target)
-        target = "D:\\";
-
-    const struct fat32_fs *fs = target[1] == ':' ? volume_of(target[0]) : 0;
     if (!fs) {
-        term_print("Get-ChildItem: give C:\\ or D:\\ with a mounted volume");
+        term_print("Get-ChildItem: that drive has no mounted FAT32 volume");
         return;
     }
 
-    const int rc = fat32_list_dir(
-        fs,
-        target,
-        native_directory_callback,
-        &ctx
-    );
-
+    const int rc = fat32_list_dir(fs, resolved, native_directory_callback, &ctx);
     if (rc != FAT32_OK) {
         char out[TERM_COLS + 16];
-        usize used = append(out, 0, sizeof out, target);
+        usize used = append(out, 0, sizeof out, resolved);
         used = append(out, used, sizeof out, ": ");
         append(out, used, sizeof out, fat32_reason(rc));
         term_print(out);
@@ -784,6 +818,156 @@ static void native_get_child_item(const char *path)
 
     if (ctx.count == 0)
         term_print("Directory is empty");
+}
+
+static uint32_t vol_object_id[2]; /* 0 = D:, 1 = C: */
+
+static void sync_one_volume_object(int slot, char letter, int ready, const struct fat32_fs *fs)
+{
+    const char name[3] = {letter, ':', '\0'};
+    native_object_t *obj = vol_object_id[slot] ? native_object_get_by_id(vol_object_id[slot]) : NULL;
+    if (!ready) {
+        if (obj) (void)native_object_free(obj);
+        vol_object_id[slot] = 0U;
+        return;
+    }
+    if (!obj) {
+        obj = native_object_alloc(NATIVE_OBJ_KIND_FILE, name);
+        if (!obj) return;
+        vol_object_id[slot] = obj->id;
+    }
+    obj->attr.file.size_bytes = fs->total_sectors * FAT32_SECTOR_SIZE;
+    obj->attr.file.first_cluster = fs->root_cluster;
+    obj->attr.file.drive_letter = (uint8_t)letter;
+    obj->attr.file.is_directory = true;
+    obj->attr.file.read_only = (fs->write_sector == NULL);
+}
+
+static void sync_volume_objects(void)
+{
+    sync_one_volume_object(0, 'D', disk_ready, &disk);
+    sync_one_volume_object(1, 'C', disk_c_ready, &disk_c);
+}
+
+static void register_pci_objects(void)
+{
+    static struct pci_device devs[64];
+    const int n = pci_scan(pci_cfg_read32, 0, devs, 64);
+    for (int i = 0; i < n && i < 64; ++i) {
+        const struct pci_device *d = &devs[i];
+        const char *label = pci_kind_name(pci_kind_of(d));
+        if (d->class_code == 0x0D && d->subclass == 0x11) label = "bluetooth";
+        else if (d->class_code == 0x0D && (d->subclass == 0x20 || d->subclass == 0x21 || d->subclass == 0x80))
+            label = "wifi";
+        else if (d->class_code == 0x04 && d->subclass == 0x03) label = "hda";
+        else if (d->vendor == 0x1af4U && d->device == 0x1059U) label = "virtio-snd";
+        native_object_t *obj = native_object_alloc(NATIVE_OBJ_KIND_DEVICE, label);
+        if (!obj) break;
+        uint64_t mmio = 0ULL;
+        const unsigned bar_idx = (pci_kind_of(d) == PCI_AHCI) ? 5U : 0U;
+        (void)pci_bar_mmio(d, bar_idx, &mmio);
+        obj->attr.device.mmio_base = mmio;
+        obj->attr.device.vendor_id = d->vendor;
+        obj->attr.device.pci_device = d->device;
+        obj->attr.device.class_code = d->class_code;
+        obj->attr.device.subclass_code = d->subclass;
+        obj->attr.device.prog_if = d->prog_if;
+        obj->attr.device.bus = d->bus;
+        obj->attr.device.slot = d->dev;
+        obj->attr.device.function = d->fn;
+    }
+}
+
+static void record_win32_error_object(u32 code)
+{
+    native_object_t *obj = native_object_alloc(NATIVE_OBJ_KIND_ERROR, "win32_trap");
+    if (!obj) return;
+    obj->attr.error.code = (int32_t)code;
+    obj->attr.error.source_object_id = 0U;
+    (void)append(obj->attr.error.subsystem, 0, sizeof obj->attr.error.subsystem, "win32");
+}
+
+static const char *native_kind_name(native_obj_kind_t k)
+{
+    switch (k) {
+    case NATIVE_OBJ_KIND_FILE: return "file";
+    case NATIVE_OBJ_KIND_DEVICE: return "device";
+    case NATIVE_OBJ_KIND_WINDOW: return "window";
+    case NATIVE_OBJ_KIND_NET_ADAPTER: return "net";
+    case NATIVE_OBJ_KIND_ERROR: return "error";
+    case NATIVE_OBJ_KIND_CONSOLE: return "console";
+    case NATIVE_OBJ_KIND_SOCKET: return "socket";
+    case NATIVE_OBJ_KIND_THREAD: return "thread";
+    default: return "free";
+    }
+}
+
+static usize append_ipv4(char *out, usize used, usize size, u32 ip);
+
+static void term_objects(const char *arg)
+{
+    char out[TERM_COLS + 32];
+    native_obj_kind_t filter = NATIVE_OBJ_KIND_FREE;
+    if (*arg && !str_eq(arg, "all")) {
+        if (str_eq(arg, "device") || str_eq(arg, "dev")) filter = NATIVE_OBJ_KIND_DEVICE;
+        else if (str_eq(arg, "net")) filter = NATIVE_OBJ_KIND_NET_ADAPTER;
+        else if (str_eq(arg, "file") || str_eq(arg, "volume") || str_eq(arg, "vol"))
+            filter = NATIVE_OBJ_KIND_FILE;
+        else if (str_eq(arg, "window") || str_eq(arg, "win")) filter = NATIVE_OBJ_KIND_WINDOW;
+        else if (str_eq(arg, "error") || str_eq(arg, "err")) filter = NATIVE_OBJ_KIND_ERROR;
+        else {
+            term_print("usage: objects [all|device|net|volume|window|error]");
+            return;
+        }
+    }
+    u32 shown = 0;
+    for (uint32_t i = 0; i < NATIVE_OBJ_POOL_SIZE; ++i) {
+        const native_object_t *obj = native_object_at(i);
+        if (!obj) continue;
+        if (filter != NATIVE_OBJ_KIND_FREE && obj->kind != filter) continue;
+        usize n = append(out, 0, sizeof out, "[");
+        n = append(out, n, sizeof out, native_kind_name(obj->kind));
+        n = append(out, n, sizeof out, "] ");
+        n = append(out, n, sizeof out, obj->name);
+        n = append(out, n, sizeof out, " id=");
+        n = append_number(out, n, sizeof out, obj->id);
+        if (obj->kind == NATIVE_OBJ_KIND_DEVICE) {
+            n = append(out, n, sizeof out, " ");
+            n = append_hex(out, n, sizeof out, obj->attr.device.vendor_id, 4U);
+            n = append(out, n, sizeof out, ":");
+            n = append_hex(out, n, sizeof out, obj->attr.device.pci_device, 4U);
+            n = append(out, n, sizeof out, " cls=");
+            n = append_hex(out, n, sizeof out, obj->attr.device.class_code, 2U);
+            n = append(out, n, sizeof out, "/");
+            n = append_hex(out, n, sizeof out, obj->attr.device.subclass_code, 2U);
+        } else if (obj->kind == NATIVE_OBJ_KIND_NET_ADAPTER) {
+            n = append(out, n, sizeof out, obj->attr.net.link_up ? " up " : " down ");
+            n = append_ipv4(out, n, sizeof out, obj->attr.net.ipv4_address);
+            n = append(out, n, sizeof out, " rx=");
+            n = append_number(out, n, sizeof out, obj->attr.net.rx_packets);
+            n = append(out, n, sizeof out, " tx=");
+            n = append_number(out, n, sizeof out, obj->attr.net.tx_packets);
+        } else if (obj->kind == NATIVE_OBJ_KIND_FILE) {
+            n = append(out, n, sizeof out, " bytes=");
+            n = append_number(out, n, sizeof out, obj->attr.file.size_bytes);
+            n = append(out, n, sizeof out, obj->attr.file.read_only ? " ro" : " rw");
+        } else if (obj->kind == NATIVE_OBJ_KIND_ERROR) {
+            n = append(out, n, sizeof out, " sub=");
+            n = append(out, n, sizeof out, obj->attr.error.subsystem);
+            n = append(out, n, sizeof out, " code=");
+            n = append_number(out, n, sizeof out, (u64)(u32)obj->attr.error.code);
+        }
+        term_print(out);
+        ++shown;
+    }
+    if (!shown) term_print("objects: none matching filter");
+    else if (!captured.on) {
+        usize n = append_number(out, 0, sizeof out, shown);
+        n = append(out, n, sizeof out, " shown, ");
+        n = append_number(out, n, sizeof out, native_object_live_count());
+        append(out, n, sizeof out, " live");
+        term_print(out);
+    }
 }
 
 /* Builds a full path from a terminal argument: "NAME" is on D:, "C:\NAME"
@@ -1141,12 +1325,39 @@ static int net_ready(const char *command)
     return 1;
 }
 
-/* net: the card, the address and the protocol counters. */
+static void term_wireless_status(void)
+{
+    char out[TERM_COLS + 16];
+    usize used;
+    if (wifi_found) {
+        used = append(out, 0, sizeof out, "wifi ");
+        used = append_hex(out, used, sizeof out, wifi_adapter.vendor, 4U);
+        used = append(out, used, sizeof out, ":");
+        used = append_hex(out, used, sizeof out, wifi_adapter.device, 4U);
+        append(out, used, sizeof out, " (no driver in Hadeed)");
+        term_print(out);
+    } else {
+        term_print("wifi: no PCI Wi-Fi adapter found (USB not scanned; no driver)");
+    }
+    if (bluetooth_found) {
+        used = append(out, 0, sizeof out, "bluetooth ");
+        used = append_hex(out, used, sizeof out, bluetooth_adapter.vendor, 4U);
+        used = append(out, used, sizeof out, ":");
+        used = append_hex(out, used, sizeof out, bluetooth_adapter.device, 4U);
+        append(out, used, sizeof out, " (no driver in Hadeed)");
+        term_print(out);
+    }
+}
+
+/* net: the card, the address, the protocol counters, and wireless status. */
 static void term_net(void)
 {
     char out[TERM_COLS + 16];
     usize used;
-    if (!net_ready("net")) return;
+    if (!net_ready("net")) {
+        term_wireless_status();
+        return;
+    }
     const net_iface_t *nif = net_dev_iface();
     const dhcp_client_t *dc = net_dev_dhcp_client();
     const tcp_stack_t *tcp = net_dev_tcp();
@@ -1195,6 +1406,7 @@ static void term_net(void)
     used = append(out, used, sizeof out, " resent ");
     append_number(out, used, sizeof out, tcp->retransmits);
     term_print(out);
+    term_wireless_status();
 }
 
 /* dhcp [release]: lease an address, or give it back. */
@@ -1309,7 +1521,11 @@ static void term_ping(const char *arg)
             ++answered;
         }
         term_print(out);
-        while (seq < count && (u32)g_ticks - started < PING_INTERVAL_TICKS) net_dev_poll();
+        while (seq < count && (u32)g_ticks - started < PING_INTERVAL_TICKS) {
+            net_dev_poll();
+            audio_dev_pump();
+            __asm__ volatile ("sti; hlt" ::: "memory");
+        }
     }
     usize used = append_number(out, 0, sizeof out, answered);
     used = append(out, used, sizeof out, " of ");
@@ -1319,71 +1535,211 @@ static void term_ping(const char *arg)
     debug_value("DESKTOP_PING answered=", answered);
 }
 
-/* fetch HOST[:PORT] [PATH]: an HTTP/1.0 GET; prints the status and the
- * start of the body. Plain HTTP only. */
+/* fetch [http://|https://]HOST[:PORT][/PATH] [PATH]: HTTP/1.0 or BearSSL
+ * TLS 1.2 HTTPS GET; prints the status and the start of the body. browse
+ * saves the page to D:\PAGE.HTM (or C:\PAGE.HTM) and opens it in the Viewer
+ * (Lexbor HTML). */
 #define FETCH_BODY_BYTES 16384U
 #define FETCH_PRINT_LINES 8U
-static void term_fetch(const char *arg)
+static void term_fetch_impl(const char *arg, int open_viewer)
 {
     static u8 body[FETCH_BODY_BYTES];
-    char target[DNS_NAME_MAX + 8], host[DNS_NAME_MAX + 1], out[TERM_COLS + 16];
-    const char *path = first_word(arg, target, sizeof target);
+    char target[DNS_NAME_MAX + TERM_COLS + 16], host[DNS_NAME_MAX + 1], out[TERM_COLS + 16];
+    const char *cmd = open_viewer ? "browse" : "fetch";
+    const char *rest = first_word(arg, target, sizeof target);
+    char path_buf[TERM_COLS + 1];
+    const char *path = "/";
     u32 ip, port = HTTP_PORT;
+    int use_https = 0;
     usize n = 0, used;
-    if (!target[0] || !path) { term_print("usage: fetch <host>[:port] [/path]"); return; }
-    while (target[n] && target[n] != ':' && n < DNS_NAME_MAX) { host[n] = target[n]; ++n; }
+    if (!target[0] || !rest) {
+        term_print(open_viewer ? "usage: browse [https://]<host>[:port] [/path]"
+                               : "usage: fetch [https://]<host>[:port] [/path]");
+        return;
+    }
+    const char *t = target;
+    if (t[0] == 'h' && t[1] == 't' && t[2] == 't' && t[3] == 'p' &&
+        t[4] == 's' && t[5] == ':' && t[6] == '/' && t[7] == '/') {
+        use_https = 1;
+        port = 443U;
+        t += 8;
+    } else if (t[0] == 'h' && t[1] == 't' && t[2] == 't' && t[3] == 'p' &&
+               t[4] == ':' && t[5] == '/' && t[6] == '/') {
+        t += 7;
+    }
+    if (*rest) {
+        const char *extra = first_word(rest, path_buf, sizeof path_buf);
+        if (!extra || *extra) {
+            term_print(open_viewer ? "usage: browse [https://]<host>[:port] [/path]"
+                                   : "usage: fetch [https://]<host>[:port] [/path]");
+            return;
+        }
+        path = path_buf;
+    }
+    while (t[n] && t[n] != ':' && t[n] != '/' && n < DNS_NAME_MAX) { host[n] = t[n]; ++n; }
     host[n] = '\0';
-    if (target[n] == ':') {
+    if (t[n] == ':') {
         port = 0;
-        const char *p = target + n + 1;
-        if (!*p) port = 0x10000U;
-        for (; *p; ++p) {
+        const char *p = t + n + 1;
+        if (!*p || *p == '/') port = 0x10000U;
+        for (; *p && *p != '/'; ++p) {
             if (*p < '0' || *p > '9' || port > 0xffffU) { port = 0x10000U; break; }
             port = port * 10U + (u32)(*p - '0');
         }
-    } else if (target[n]) {
+        if (*p == '/' && !*rest) {
+            usize pi = 0;
+            while (p[pi] && pi < TERM_COLS) { path_buf[pi] = p[pi]; ++pi; }
+            path_buf[pi] = '\0';
+            path = path_buf;
+        }
+    } else if (t[n] == '/') {
+        if (!*rest) {
+            usize pi = 0;
+            while (t[n + pi] && pi < TERM_COLS) { path_buf[pi] = t[n + pi]; ++pi; }
+            path_buf[pi] = '\0';
+            path = path_buf;
+        }
+    } else if (t[n]) {
         port = 0x10000U;
     }
-    if (!*path) path = "/";
+    if (port == 443U) use_https = 1;
     if (!host[0] || port == 0 || port > 0xffffU || path[0] != '/') {
-        term_print("usage: fetch <host>[:port] [/path]");
+        term_print(open_viewer ? "usage: browse [https://]<host>[:port] [/path]"
+                               : "usage: fetch [https://]<host>[:port] [/path]");
         return;
     }
-    if (!net_ready("fetch")) return;
-    if (!net_dev_iface()->ip) { term_print("fetch: no address; run dhcp"); return; }
-    if (!term_lookup("fetch", host, &ip)) return;
-    const http_response_t *r = NULL;
-    const http_failure_t why = net_dev_fetch(ip, (u16)port, host, path, body, sizeof body, &r);
-    if (why != HTTP_FAIL_NONE) {
-        used = append(out, 0, sizeof out, "fetch: ");
-        append(out, used, sizeof out, http_failure_text(why));
-        term_print(out);
-        debug_value("DESKTOP_FETCH_ERROR ", (u64)why);
+    if (!net_ready(cmd)) return;
+    if (!net_dev_iface()->ip) {
+        term_print(open_viewer ? "browse: no address; run dhcp" : "fetch: no address; run dhcp");
         return;
     }
-    used = append(out, 0, sizeof out, "HTTP ");
-    used = append_number(out, used, sizeof out, (u64)r->status);
+    if (!term_lookup(cmd, host, &ip)) return;
+    u32 status_code = 0U;
+    const char *reason_str = "";
+    usize body_len = 0U;
+    usize body_seen = 0U;
+    int body_truncated = 0;
+    if (use_https) {
+        size_t got = 0U;
+        uint32_t st = 0U;
+        const int hrc = net_dev_https_get(ip, (u16)port, host, path, body, sizeof body, &got, &st);
+        if (hrc != 0) {
+            used = append(out, 0, sizeof out, cmd);
+            used = append(out, used, sizeof out, ": TLS/HTTPS failed (code ");
+            used = append_number(out, used, sizeof out, (u64)(hrc < 0 ? -hrc : hrc));
+            append(out, used, sizeof out, ")");
+            term_print(out);
+            debug_value("DESKTOP_FETCH_ERROR ", (u64)(hrc < 0 ? -hrc : hrc));
+            return;
+        }
+        status_code = st;
+        reason_str = (st >= 200U && st < 300U) ? "OK" : "TLS";
+        body_len = (usize)got;
+        body_seen = (usize)got;
+        body_truncated = (got == sizeof body) ? 1 : 0;
+    } else {
+        const http_response_t *r = NULL;
+        const http_failure_t why = net_dev_fetch(ip, (u16)port, host, path, body, sizeof body, &r);
+        if (why != HTTP_FAIL_NONE) {
+            used = append(out, 0, sizeof out, cmd);
+            used = append(out, used, sizeof out, ": ");
+            append(out, used, sizeof out, http_failure_text(why));
+            term_print(out);
+            debug_value("DESKTOP_FETCH_ERROR ", (u64)why);
+            return;
+        }
+        status_code = (u32)r->status;
+        reason_str = r->reason;
+        body_len = r->body_len;
+        body_seen = r->body_seen;
+        body_truncated = r->body_truncated ? 1 : 0;
+    }
+    used = append(out, 0, sizeof out, use_https ? "HTTPS " : "HTTP ");
+    used = append_number(out, used, sizeof out, (u64)status_code);
     used = append(out, used, sizeof out, " ");
-    used = append(out, used, sizeof out, r->reason);
+    used = append(out, used, sizeof out, reason_str);
     used = append(out, used, sizeof out, ", ");
-    used = append_number(out, used, sizeof out, r->body_seen);
+    used = append_number(out, used, sizeof out, body_seen);
     used = append(out, used, sizeof out, " bytes");
-    append(out, used, sizeof out, r->body_truncated ? " (first 16 KiB kept)" : "");
+    append(out, used, sizeof out, body_truncated ? " (first 16 KiB kept)" : "");
     term_print(out);
+    if (open_viewer) {
+        const struct fat32_fs *fs = (disk_ready && disk.write_sector) ? &disk
+                                  : (disk_c_ready && disk_c.write_sector) ? &disk_c : NULL;
+        const char *save_path = (fs == &disk) ? "D:\\PAGE.HTM" : "C:\\PAGE.HTM";
+        if (!fs) {
+            term_print("browse: no writable FAT32 volume to save PAGE.HTM");
+            return;
+        }
+        const int wrc = fat32_write_file(fs, save_path, 0U, body, body_len,
+                                         FAT32_WRITE_CREATE | FAT32_WRITE_TRUNC);
+        if (wrc != FAT32_OK) {
+            used = append(out, 0, sizeof out, "browse: ");
+            append(out, used, sizeof out, fat32_reason(wrc));
+            term_print(out);
+            return;
+        }
+        set_ui(WIN_VIEWER, 1);
+        ui_view(save_path);
+        debug_value("DESKTOP_BROWSE status=", (u64)status_code);
+        return;
+    }
     /* The start of the body, with control bytes shown as dots. */
     usize at = 0;
-    for (unsigned line = 0; line < FETCH_PRINT_LINES && at < r->body_len; ++line) {
+    for (unsigned line = 0; line < FETCH_PRINT_LINES && at < body_len; ++line) {
         used = 0;
-        while (at < r->body_len && body[at] != '\n' && used < TERM_COLS) {
+        while (at < body_len && body[at] != '\n' && used < TERM_COLS) {
             const u8 c = body[at++];
             out[used++] = c >= ' ' && c < 0x7f ? (char)c : (c == '\r' ? ' ' : '.');
         }
         out[used] = '\0';
-        if (at < r->body_len && body[at] == '\n') ++at;
+        if (at < body_len && body[at] == '\n') ++at;
         term_print(out);
     }
-    debug_value("DESKTOP_FETCH status=", (u64)r->status);
+    debug_value("DESKTOP_FETCH status=", (u64)status_code);
 }
+
+static void term_res(const char *arg)
+{
+    char out[96];
+    if (!*arg) {
+        usize n = append(out, 0, sizeof out, "display: ");
+        n = append_number(out, n, sizeof out, (u64)SCREEN_W);
+        n = append(out, n, sizeof out, "x");
+        n = append_number(out, n, sizeof out, (u64)SCREEN_H);
+        n = append(out, n, sizeof out, virtio_gpu_active() ? " (virtio-gpu)" : " (vbe/gop)");
+        term_print(out);
+        return;
+    }
+    char ws[16], hs[16];
+    const char *rest = first_word(arg, ws, sizeof ws);
+    if (!rest || !*ws) { term_print("usage: res [width height]"); return; }
+    const char *tail = first_word(rest, hs, sizeof hs);
+    if (!tail || *tail || !*hs) { term_print("usage: res [width height]"); return; }
+    int w = 0, h = 0;
+    for (usize i = 0; ws[i]; ++i) {
+        if (ws[i] < '0' || ws[i] > '9' || w > 9999) { term_print("res: bad width"); return; }
+        w = w * 10 + (ws[i] - '0');
+    }
+    for (usize i = 0; hs[i]; ++i) {
+        if (hs[i] < '0' || hs[i] > '9' || h > 9999) { term_print("res: bad height"); return; }
+        h = h * 10 + (hs[i] - '0');
+    }
+    const int rc = display_set_resolution(w, h);
+    if (rc != 0) {
+        term_print(rc == -1 ? "res: dynamic resize requires virtio-gpu"
+                            : "res: unsupported resolution (1024x768..1920x1080)");
+        return;
+    }
+    usize n = append(out, 0, sizeof out, "display resized to ");
+    n = append_number(out, n, sizeof out, (u64)SCREEN_W);
+    n = append(out, n, sizeof out, "x");
+    append_number(out, n, sizeof out, (u64)SCREEN_H);
+    term_print(out);
+}
+
+static void term_fetch(const char *arg) { term_fetch_impl(arg, 0); }
+static void term_browse(const char *arg) { term_fetch_impl(arg, 1); }
 
 /* ring3: runs the built-in ring 3 programs and shows how each ended. */
 static void term_ring3_line(const char *line)
@@ -1477,13 +1833,13 @@ static void term_mic_status(void)
 
 /* The commands Tab completes; the short name where there are several. */
 static const char *const term_commands[] = {
-    "about", "ai", "append", "audio", "calc", "cat", "clear", "cls", "date", "devices", "dhcp", "dir", "echo", "fetch",
+    "about", "ai", "append", "audio", "browse", "calc", "cat", "clear", "cls", "date", "devices", "dhcp", "dir", "echo", "fetch",
     "files", "free", "Get-ChildItem", "Get-Content", "Get-Date", "Get-Help", "Get-Memory",
-    "Get-Uptime", "Get-Volume", "help", "ifconfig", "ip", "ipconfig", "lang", "ls", "mem", "memwin", "mic",
-    "mkdir", "mkfile", "net", "nslookup", "open", "peinfo", "ping", "poweroff", "reboot",
-    "repair", "resolve", "Resolve-DnsName", "Restart-Computer", "ring3", "rm", "settings", "sheet",
+    "Get-Object", "Get-Uptime", "Get-Volume", "help", "ifconfig", "ip", "ipconfig", "lang", "ls", "mem", "memwin", "mic",
+    "mkdir", "mkfile", "net", "nslookup", "objects", "open", "peinfo", "ping", "poweroff", "reboot",
+    "repair", "res", "resolve", "Resolve-DnsName", "Restart-Computer", "ring3", "rm", "settings", "sheet",
     "shutdown", "Stop-Computer", "sync", "Test-Connection", "theme", "tone", "type", "tz",
-    "uname", "uptime", "usb", "ver", "volume", "win32", "write", "Write-Output",
+    "uname", "uptime", "usb", "ver", "volume", "wifi", "win32", "write", "Write-Output",
 };
 
 static void term_run(const char *cmd)
@@ -1519,14 +1875,17 @@ static void term_run(const char *cmd)
                    "calc     calculator\n"
                    "sheet    spreadsheet, saved as CSV\n"
                    "devices  what the drivers found\n"
+                   "objects  live kernel objects: objects [device|net|volume|error]\n"
                    "settings open settings: theme, language, network, devices\n"
                    "repair   check the volumes and the network, mend what it can\n"
                    "ring3    run the ring 3 test programs\n"
                    "net      network card, address and counters (ip, ipconfig)\n"
+                   "wifi     detected PCI Wi-Fi/Bluetooth adapters and driver state\n"
                    "dhcp     lease an address (dhcp release: give it back)\n"
                    "ping H   ICMP echo to host H (ping H N: N times)\n"
                    "resolve N  IPv4 address of DNS name N\n"
-                   "fetch H[:P] [/path]  HTTP GET, plain HTTP only\n"
+                   "fetch [https://]H[:P] [/path]  HTTP/HTTPS (TLS 1.2) GET\n"
+                   "browse [https://]H[:P] [/path] HTTP/HTTPS GET into Viewer\n"
                    "audio    sound: audio | volume N|mute|unmute | tone\n"
                    "mic      mic [on|off|mon on|mon off]\n"
                    "clear    clear the screen (cls, Clear-Host)\n"
@@ -1546,6 +1905,10 @@ static void term_run(const char *cmd)
     } else if (str_eq(cmd, "Get-Volume") ||
                str_eq(cmd, "get-volume")) {
         native_get_volume();
+    } else if ((arg = after_word(cmd, "objects")) ||
+               (arg = after_word(cmd, "Get-Object")) ||
+               (arg = after_word(cmd, "get-object"))) {
+        term_objects(arg);
     } else if ((arg = after_word(cmd, "Get-ChildItem")) ||
                (arg = after_word(cmd, "get-childitem")) ||
                (arg = after_word(cmd, "dir"))) {
@@ -1629,7 +1992,12 @@ static void term_run(const char *cmd)
                      (arg[0] != 'C' && arg[0] != 'c' && arg[0] != 'D' && arg[0] != 'd'))) {
             term_print("usage: files [C:|D:]");
         } else if (*arg) {
-            files_open_drive(arg[0] >= 'a' ? (char)(arg[0] - 'a' + 'A') : arg[0]);
+            const char letter = arg[0] >= 'a' ? (char)(arg[0] - 'a' + 'A') : arg[0];
+            if (!volume_of(letter)) {
+                term_print("files: that drive has no mounted FAT32 volume");
+                return;
+            }
+            files_open_drive(letter);
             if (!window_open(WIN_FILES)) set_files(1);
         } else set_files(1);
     } else if (str_eq(cmd, "calc")) {
@@ -1654,12 +2022,17 @@ static void term_run(const char *cmd)
                (arg = after_word(cmd, "ifconfig"))) {
         if (*arg) term_print("usage: net, ip or ipconfig, with no arguments");
         else term_net();
+    } else if ((arg = after_word(cmd, "wifi")) || (arg = after_word(cmd, "wlan"))) {
+        if (*arg) term_print("usage: wifi");
+        else term_wireless_status();
     } else if ((arg = after_word(cmd, "dhcp"))) {
         term_dhcp(arg);
     } else if ((arg = after_word(cmd, "ping")) ||
                (arg = after_word(cmd, "Test-Connection")) ||
                (arg = after_word(cmd, "test-connection"))) {
         term_ping(arg);
+    } else if ((arg = after_word(cmd, "res"))) {
+        term_res(arg);
     } else if ((arg = after_word(cmd, "resolve")) ||
                (arg = after_word(cmd, "nslookup")) ||
                (arg = after_word(cmd, "Resolve-DnsName")) ||
@@ -1667,6 +2040,8 @@ static void term_run(const char *cmd)
         term_resolve(arg);
     } else if ((arg = after_word(cmd, "fetch"))) {
         term_fetch(arg);
+    } else if ((arg = after_word(cmd, "browse"))) {
+        term_browse(arg);
     } else if ((arg = after_word(cmd, "cat")) || (arg = after_word(cmd, "type")) ||
                (arg = after_word(cmd, "gc")) || (arg = after_word(cmd, "Get-Content")) ||
                (arg = after_word(cmd, "get-content"))) {
@@ -2254,10 +2629,11 @@ static void win32_hook_console(void *ctx, int is_stderr, const char *data, size_
     if (guest_output && g_ticks - guest_output_tick >= GUEST_OUTPUT_TICKS) guest_output_show();
 }
 
-/* The volume a Win32 path names: its drive letter's, else D:. */
+/* The volume a Win32 path names: its drive letter's, else the guest's launch drive. */
+static char guest_drive = 'D';
 static const struct fat32_fs *win32_path_volume(const char *path)
 {
-    return path[0] && path[1] == ':' ? volume_of(path[0]) : volume_of('D');
+    return path[0] && path[1] == ':' ? volume_of(path[0]) : volume_of(guest_drive ? guest_drive : 'D');
 }
 
 static uint32_t win32_fat32_error(int rc)
@@ -2268,6 +2644,7 @@ static uint32_t win32_fat32_error(int rc)
     if (rc == FAT32_ERR_TOO_LARGE) return WIN32_ERROR_NOT_ENOUGH_MEMORY;
     if (rc == FAT32_ERR_EXISTS) return WIN32_ERROR_FILE_EXISTS;
     if (rc == FAT32_ERR_NO_SPACE) return WIN32_ERROR_DISK_FULL;
+    if (rc == FAT32_ERR_NOT_EMPTY) return 145U; /* ERROR_DIR_NOT_EMPTY */
     /* IS_DIR, READ_ONLY, and IO/BAD_FS/CORRUPT_FAT with no closer Win32 code wired. */
     return WIN32_ERROR_ACCESS_DENIED;
 }
@@ -2356,6 +2733,132 @@ static uint32_t win32_hook_dir_create(void *ctx, const char *path)
     if (!fs) return WIN32_ERROR_NOT_READY;
     const int rc = fat32_mkdir(fs, path);
     return rc == FAT32_ERR_NOT_FOUND ? WIN32_ERROR_PATH_NOT_FOUND : win32_fat32_error(rc);
+}
+
+static uint32_t win32_hook_dir_remove(void *ctx, const char *path)
+{
+    (void)ctx;
+    const struct fat32_fs *fs = win32_path_volume(path);
+    if (!fs) return WIN32_ERROR_NOT_READY;
+    return win32_fat32_error(fat32_rmdir(fs, path));
+}
+
+static uint32_t win32_hook_file_move(void *ctx, const char *old_path, const char *new_path)
+{
+    (void)ctx;
+    const struct fat32_fs *src_fs = win32_path_volume(old_path);
+    const struct fat32_fs *dst_fs = win32_path_volume(new_path);
+    if (!src_fs || !dst_fs) return WIN32_ERROR_NOT_READY;
+    if (src_fs != dst_fs) return WIN32_ERROR_NOT_SUPPORTED;
+    return win32_fat32_error(fat32_rename(src_fs, old_path, new_path));
+}
+
+static uint32_t win32_hook_net_resolve(void *ctx, const char *name, uint32_t *out_ipv4)
+{
+    (void)ctx;
+    return net_dev_resolve(name, false, out_ipv4) == DNS_FAIL_NONE
+               ? WIN32_ERROR_SUCCESS : WIN32_ERROR_FILE_NOT_FOUND;
+}
+
+static uint32_t win32_hook_net_tcp_open(void *ctx, uint32_t ipv4, uint16_t port, int *out_handle)
+{
+    (void)ctx;
+    tcp_stack_t *tcp = net_dev_tcp();
+    if (!tcp || !out_handle) return WIN32_ERROR_NOT_READY;
+    const int id = tcp_open(tcp, ipv4, port, clock_ms());
+    if (id < 0) return WIN32_ERROR_ACCESS_DENIED;
+    const uint32_t start = clock_ms();
+    while (tcp->conn[id].state == TCP_SYN_SENT && (clock_ms() - start) < 8000U) {
+        net_dev_poll();
+        audio_dev_pump();
+        __asm__ volatile ("sti; hlt" : : : "memory");
+    }
+    if (tcp->conn[id].state != TCP_ESTABLISHED) {
+        tcp_close(tcp, id);
+        return WIN32_ERROR_ACCESS_DENIED;
+    }
+    *out_handle = id;
+    return WIN32_ERROR_SUCCESS;
+}
+
+static uint32_t win32_hook_net_tcp_send(void *ctx, int handle, const uint8_t *data, size_t len, size_t *out_sent)
+{
+    (void)ctx;
+    tcp_stack_t *tcp = net_dev_tcp();
+    if (!tcp || handle < 0 || handle >= (int)TCP_CONNS) return WIN32_ERROR_INVALID_HANDLE;
+    const size_t sent = tcp_write(tcp, handle, data, len);
+    net_dev_poll();
+    if (out_sent) *out_sent = sent;
+    return WIN32_ERROR_SUCCESS;
+}
+
+static uint32_t win32_hook_net_tcp_recv(void *ctx, int handle, uint8_t *buf, size_t cap,
+                                        uint32_t timeout_ms, size_t *out_got)
+{
+    (void)ctx;
+    tcp_stack_t *tcp = net_dev_tcp();
+    if (!tcp || handle < 0 || handle >= (int)TCP_CONNS) return WIN32_ERROR_INVALID_HANDLE;
+    const uint32_t start = clock_ms();
+    size_t got = 0U;
+    while ((got = tcp_read(tcp, handle, buf, cap)) == 0U &&
+           tcp->conn[handle].state == TCP_ESTABLISHED &&
+           (clock_ms() - start) < timeout_ms) {
+        net_dev_poll();
+        audio_dev_pump();
+        __asm__ volatile ("sti; hlt" : : : "memory");
+    }
+    if (out_got) *out_got = got;
+    return WIN32_ERROR_SUCCESS;
+}
+
+static void win32_hook_net_tcp_close(void *ctx, int handle)
+{
+    (void)ctx;
+    tcp_stack_t *tcp = net_dev_tcp();
+    if (tcp && handle >= 0 && handle < (int)TCP_CONNS) tcp_close(tcp, handle);
+}
+
+static void win32_hook_net_poll(void *ctx)
+{
+    (void)ctx;
+    net_dev_poll();
+}
+
+static uint32_t win32_hook_http_get(void *ctx, uint32_t ipv4, uint16_t port, const char *host,
+                                    const char *path, uint8_t *body, size_t cap,
+                                    size_t *out_len, uint32_t *out_status)
+{
+    (void)ctx;
+    const http_response_t *resp = NULL;
+    const http_failure_t hf = net_dev_fetch(ipv4, port, host, path, body, cap, &resp);
+    if (hf != HTTP_FAIL_NONE || !resp) return WIN32_ERROR_ACCESS_DENIED;
+    if (out_len) *out_len = resp->body_len;
+    if (out_status) *out_status = (uint32_t)resp->status;
+    return WIN32_ERROR_SUCCESS;
+}
+
+static uint32_t win32_hook_audio_write(void *ctx, const int16_t *pcm_stereo,
+                                       uint32_t frames, uint32_t *out_written)
+{
+    (void)ctx;
+    audio_ring_t *ring = audio_dev_ring();
+    if (!ring) return WIN32_ERROR_NOT_SUPPORTED;
+    const uint32_t n = audio_ring_write(ring, pcm_stereo, frames);
+    audio_dev_pump();
+    if (out_written) *out_written = n;
+    return WIN32_ERROR_SUCCESS;
+}
+
+static void win32_hook_audio_set_volume(void *ctx, uint32_t percent)
+{
+    (void)ctx;
+    (void)audio_dev_set_volume(percent);
+}
+
+static uint32_t win32_hook_audio_get_volume(void *ctx)
+{
+    (void)ctx;
+    return (uint32_t)audio_dev_volume();
 }
 
 _Static_assert(WIN32_HOOK_WRITE_CREATE == FAT32_WRITE_CREATE, "file_write CREATE flag");
@@ -2596,7 +3099,7 @@ static void win32_hook_sleep_ms(void *ctx, uint32_t ms)
 /* Input while a Win32 guest runs: one pointer and keyboard state shared by
  * its console reads and its message queue. */
 static struct desktop_input guest;
-static struct desktop_input *desktop_state; /* the desktop's own, once it is set up */
+/* desktop_state is declared above display_set_resolution(). */
 static int guest_ready;
 
 static void win32_guest_input_ready(void)
@@ -2651,6 +3154,7 @@ static void ai_byte(char c)
         /* The word cut off starts the next line; it is still in the buffer. */
         for (usize i = space; space && i < end; ++i) guest_line[guest_line_len++] = guest_line[i];
     }
+    if (guest_line_len >= TERM_COLS) return;
     guest_line[guest_line_len++] = c;
 }
 
@@ -2879,6 +3383,7 @@ static uint32_t win32_hook_console_read(void *ctx, char *buf, size_t cap, size_t
                 }
                 buf[n++] = '\n';
                 term_print(term_edit.text);
+                shell_line_remember(&term_edit);
                 shell_line_clear(&term_edit);
                 draw(&guest);
                 *out_len = n;
@@ -2888,8 +3393,20 @@ static uint32_t win32_hook_console_read(void *ctx, char *buf, size_t cap, size_t
             }
         }
         if (changed) draw(&guest);
+        net_dev_poll();
+        audio_dev_pump();
         __asm__ volatile ("sti; hlt" ::: "memory");
     }
+}
+
+static int guest_protected_memory;
+
+static int cpu_sse_enabled(void)
+{
+    u64 cr0, cr4;
+    __asm__ volatile ("mov %%cr0, %0" : "=r"(cr0));
+    __asm__ volatile ("mov %%cr4, %0" : "=r"(cr4));
+    return (cr0 & (1UL << 2)) == 0UL && (cr4 & (1UL << 9)) != 0UL;
 }
 
 static uint32_t win32_hook_protect_memory(void *ctx, uint64_t addr,
@@ -2906,34 +3423,178 @@ static uint32_t win32_hook_protect_memory(void *ctx, uint64_t addr,
     default: return 50U; /* write-copy/execute-only/modifiers: not enforced */
     }
     if ((size & 0xFFFULL) != 0ULL) return 87U;
-    return memory_protect_4k(addr, (usize)(size >> 12),
-                             writable, executable, present) == 0 ? 0U : 487U;
+    if (memory_protect_4k(addr, (usize)(size >> 12),
+                          writable, executable, present) != 0)
+        return 487U;
+    guest_protected_memory = 1;
+    return 0U;
+}
+
+static uint32_t win32_hook_drive_mask(void *ctx)
+{
+    (void)ctx;
+    uint32_t mask = 0U;
+    if (disk_c_ready) mask |= (1U << 2);
+    if (disk_ready) mask |= (1U << 3);
+    return mask;
+}
+
+static void win32_hook_mem_info(void *ctx, uint64_t *total_bytes, uint64_t *avail_bytes)
+{
+    (void)ctx;
+    if (total_bytes) *total_bytes = usable_pages * HADEED_PAGE_SIZE;
+    if (avail_bytes) *avail_bytes = free_page_count() * HADEED_PAGE_SIZE;
+}
+
+static uint32_t win32_hook_https_get(void *ctx, uint32_t ipv4, uint16_t port, const char *host, const char *path,
+                                     uint8_t *body, size_t cap, size_t *out_len, uint32_t *out_status)
+{
+    (void)ctx;
+    if (net_dev_https_get(ipv4, port ? port : 443U, host, path, body, cap, out_len, out_status) != 0)
+        return WIN32_ERROR_NOT_READY;
+    return WIN32_ERROR_SUCCESS;
+}
+
+static uint32_t win32_hook_file_read_at(void *ctx, const char *path, uint64_t offset,
+                                        uint8_t *buf, size_t max_bytes, size_t *out_read)
+{
+    const struct fat32_fs *fs = win32_path_volume(path);
+    (void)ctx;
+    if (out_read) *out_read = 0U;
+    if (!fs) return WIN32_ERROR_FILE_NOT_FOUND;
+    const int rc = fat32_read_file_at(fs, path, offset, buf, max_bytes, out_read);
+    return win32_fat32_error(rc);
+}
+
+static uint32_t win32_hook_obj_open(void *ctx, uint32_t kind, const char *name, uint64_t meta)
+{
+    (void)ctx;
+    native_obj_kind_t nk = NATIVE_OBJ_KIND_FILE;
+    if (kind == WIN32_OBJ_DEVICE) nk = NATIVE_OBJ_KIND_DEVICE;
+    else if (kind == WIN32_OBJ_CONSOLE) nk = NATIVE_OBJ_KIND_CONSOLE;
+    else if (kind == WIN32_OBJ_SOCKET) nk = NATIVE_OBJ_KIND_SOCKET;
+    else if (kind == WIN32_OBJ_THREAD) nk = NATIVE_OBJ_KIND_THREAD;
+    native_object_t *obj = native_object_alloc(nk, name ? name : "handle");
+    if (!obj) return 0U;
+    if (nk == NATIVE_OBJ_KIND_FILE) obj->attr.file.size_bytes = meta;
+    else if (nk == NATIVE_OBJ_KIND_CONSOLE) obj->attr.console.stream_id = (uint32_t)meta;
+    else if (nk == NATIVE_OBJ_KIND_THREAD) obj->attr.thread.tid = (uint32_t)meta;
+    return obj->id;
+}
+
+static void win32_hook_obj_close(void *ctx, uint32_t obj_id)
+{
+    (void)ctx;
+    if (obj_id == 0U) return;
+    native_object_t *obj = native_object_get_by_id(obj_id);
+    if (obj) (void)native_object_free(obj);
+}
+
+static uint32_t win32_kernel_thread_trampoline(uint64_t entry, uint64_t param)
+{
+    return (uint32_t)win32_call_guest((const void *)(uintptr_t)entry, param, 0ULL, 0ULL, 0ULL);
+}
+
+static uint32_t win32_hook_thread_create(void *ctx, uint64_t entry, uint64_t param,
+                                         void *stack_base, size_t stack_bytes, uint32_t *out_tid)
+{
+    (void)ctx;
+    const int rc = kernel_thread_spawn(win32_kernel_thread_trampoline, entry, param,
+                                       stack_base, stack_bytes, out_tid);
+    return rc == 0 ? WIN32_ERROR_SUCCESS : WIN32_ERROR_NOT_ENOUGH_MEMORY;
+}
+
+static uint32_t win32_hook_thread_wait(void *ctx, uint32_t tid, uint32_t timeout_ms, uint32_t *out_exit_code)
+{
+    (void)ctx;
+    const int rc = kernel_thread_join(tid, timeout_ms, out_exit_code);
+    if (rc == 0) return WIN32_ERROR_SUCCESS;
+    if (rc == 1) return WIN32_WAIT_TIMEOUT;
+    return WIN32_ERROR_INVALID_HANDLE;
+}
+
+static void win32_hook_thread_yield(void *ctx) { (void)ctx; kernel_thread_yield(); }
+static uint32_t win32_hook_thread_current_id(void *ctx) { (void)ctx; return kernel_thread_current_id(); }
+
+static uint32_t win32_hook_thread_exit_code(void *ctx, uint32_t tid, uint32_t *out_code)
+{
+    (void)ctx;
+    return kernel_thread_get_exit_code(tid, out_code) == 0 ? WIN32_ERROR_SUCCESS : WIN32_ERROR_INVALID_HANDLE;
 }
 
 static void run_win32_file(const char *name)
 {
     static const win32_platform_hooks_t hooks = {
-        0, win32_hook_log, win32_hook_console, win32_hook_file_read,
-        win32_hook_fill_rect, win32_hook_blit_pixels, win32_hook_text_out,
-        win32_hook_fb_w, win32_hook_fb_h, win32_hook_poll_input, 0,
-        win32_hook_tick_ms, win32_hook_unix_ms, win32_hook_sleep_ms,
-        win32_hook_console_read, win32_hook_protect_memory, win32_hook_wait_input,
-        win32_hook_file_create, win32_hook_file_sync, win32_hook_file_delete,
-        win32_hook_file_write, win32_hook_text_measure, win32_hook_mem_text_out,
-        win32_hook_fb_restore, win32_hook_fb_read_row, win32_hook_wait_input_for,
-        win32_hook_zone_minutes, win32_hook_path_info, win32_hook_dir_entry,
-        win32_hook_dir_create
+        .log_text = win32_hook_log,
+        .console_write = win32_hook_console,
+        .file_read = win32_hook_file_read,
+        .fb_fill_rect = win32_hook_fill_rect,
+        .fb_blit_pixels = win32_hook_blit_pixels,
+        .fb_text_out = win32_hook_text_out,
+        .fb_width = win32_hook_fb_w,
+        .fb_height = win32_hook_fb_h,
+        .poll_input = win32_hook_poll_input,
+        .tick_ms = win32_hook_tick_ms,
+        .unix_ms = win32_hook_unix_ms,
+        .sleep_ms = win32_hook_sleep_ms,
+        .console_read = win32_hook_console_read,
+        .protect_memory = win32_hook_protect_memory,
+        .wait_input = win32_hook_wait_input,
+        .file_create = win32_hook_file_create,
+        .file_sync = win32_hook_file_sync,
+        .file_delete = win32_hook_file_delete,
+        .file_write = win32_hook_file_write,
+        .text_measure = win32_hook_text_measure,
+        .mem_text_out = win32_hook_mem_text_out,
+        .fb_restore = win32_hook_fb_restore,
+        .fb_read_row = win32_hook_fb_read_row,
+        .wait_input_for = win32_hook_wait_input_for,
+        .zone_minutes = win32_hook_zone_minutes,
+        .path_info = win32_hook_path_info,
+        .dir_entry = win32_hook_dir_entry,
+        .dir_create = win32_hook_dir_create,
+        .drive_mask = win32_hook_drive_mask,
+        .mem_info = win32_hook_mem_info,
+        .dir_remove = win32_hook_dir_remove,
+        .file_move = win32_hook_file_move,
+        .net_resolve = win32_hook_net_resolve,
+        .net_tcp_open = win32_hook_net_tcp_open,
+        .net_tcp_send = win32_hook_net_tcp_send,
+        .net_tcp_recv = win32_hook_net_tcp_recv,
+        .net_tcp_close = win32_hook_net_tcp_close,
+        .net_poll = win32_hook_net_poll,
+        .http_get = win32_hook_http_get,
+        .https_get = win32_hook_https_get,
+        .audio_write = win32_hook_audio_write,
+        .audio_set_volume = win32_hook_audio_set_volume,
+        .audio_get_volume = win32_hook_audio_get_volume,
+        .file_read_at = win32_hook_file_read_at,
+        .obj_open = win32_hook_obj_open,
+        .obj_close = win32_hook_obj_close,
+        .thread_create = win32_hook_thread_create,
+        .thread_wait = win32_hook_thread_wait,
+        .thread_yield = win32_hook_thread_yield,
+        .thread_current_id = win32_hook_thread_current_id,
+        .thread_exit_code = win32_hook_thread_exit_code,
     };
+    char exe_name[TERM_COLS + 4];
     char path[TERM_COLS + 4];
     size_t size = 0U;
     guest_msg_state.have_position = 0;
     guest_msg_count = guest_msg_next = 0U;
-    const struct fat32_fs *fs = drive_path(name, path, sizeof path);
+    if (!first_word(name, exe_name, sizeof exe_name) || !exe_name[0]) {
+        term_print("usage: win32 <file.exe> [args]");
+        return;
+    }
+    const struct fat32_fs *fs = drive_path(exe_name, path, sizeof path);
     if (!fs) { term_print("that drive has no mounted FAT32 volume"); return; }
+    guest_drive = (path[0] && path[1] == ':') ? path[0] : 'D';
+    guest_protected_memory = 0;
+    kernel_thread_reset();
 
     /* The program file, and the memory its image, heap, stack and bitmaps
-     * come from: 4 and 16 MiB, or less on a small machine. */
-    unsigned exe_order = 10U, pool_order = 12U;
+     * come from: up to 32 and 128 MiB, stepping down on smaller machines. */
+    unsigned exe_order = 13U, pool_order = 15U;
     u64 exe_phys = 0UL, pool_phys = 0UL;
     while (!(pool_phys = page_alloc(pool_order)) && pool_order > 7U) --pool_order;
     while (!(exe_phys = page_alloc(exe_order)) && exe_order > 4U) --exe_order;
@@ -2953,7 +3614,7 @@ static void run_win32_file(const char *name)
         if (read != FAT32_OK) {
             term_print(read == FAT32_ERR_TOO_LARGE ? "win32: the program is too large" : "win32: cannot read PE32+ image");
         } else if (mem_pool_init(&pool, (u8 *)(usize)pool_phys, 4096UL << pool_order) != ERR_OK ||
-                   win32_runtime_init(&rt, &pool, &hooks, name, name, 0) != ERR_OK ||
+                   win32_runtime_init(&rt, &pool, &hooks, exe_name, name, cpu_sse_enabled()) != ERR_OK ||
                    win32_load_pe_image(&rt, exe_bytes, size) != ERR_OK) {
             term_print("win32: PE32+ load failed");
         } else {
@@ -2973,11 +3634,22 @@ static void run_win32_file(const char *name)
         }
     }
     if (backdrop_phys) page_free(backdrop_phys, backdrop_order);
+    else draw(&guest);
     guest_backdrop = NULL;
-    if (pool_phys) page_free(pool_phys, pool_order);
+    if (pool_phys) {
+        if (guest_protected_memory)
+            (void)memory_protect_4k(pool_phys, 1UL << pool_order, 1, 1, 1);
+        page_free(pool_phys, pool_order);
+    }
+    guest_protected_memory = 0;
+    kernel_thread_reset();
+    guest_drive = 'D';
     if (exe_phys) page_free(exe_phys, exe_order);
     if (!ran) return;
-    if (rc != ERR_OK) ++guest_traps;
+    if (rc != ERR_OK) {
+        ++guest_traps;
+        record_win32_error_object((u32)exit_code);
+    }
     blit_rect(0, 0, SCREEN_W, SCREEN_H);
     char msg[64];
     usize u = append(msg, 0, sizeof msg, rc == ERR_OK ? "win32 exit=" : "win32 trap=");
@@ -3569,6 +4241,7 @@ static void repair_system(void)
     repaired.dropped = volume_lost(&disk, "D:\\", &disk_ready) + volume_lost(&disk_c, "C:\\", &disk_c_ready);
     const int before = disk_ready + disk_c_ready;
     mount_volumes();
+    sync_volume_objects();
     repaired.volumes = disk_ready + disk_c_ready;
     repaired.added = repaired.volumes - before;
     repaired.unwritten = !sync_volumes();
@@ -3962,48 +4635,71 @@ static void draw_background(void)
     }
 }
 
-/* The mark of a titlebar button, drawn from lines: a cross comes from the
- * font, a square is maximize, two are restore and a line is minimize. */
-static void draw_window_button(int id, int button, struct box b, int hover)
+/* The mark of a titlebar button, drawn with crisp integer pixels:
+ * diagonal X for close, bottom bar for minimize, framed titlebar square
+ * for maximize, and overlapping twin squares for restore. */
+static void draw_window_button(int id, int button, struct box b, int active, int hover)
 {
     const struct box square = {b.x + 6, b.y + 6, 10, 10};
-    const u32 ink = button == WINDOW_CLOSE && hover ? PAL->accent_text : PAL->text_primary;
+    const u32 ink = button == WINDOW_CLOSE && hover ? THEME_RGB(255U, 255U, 255U)
+                  : active ? PAL->text_primary : PAL->text_muted;
     if (button == WINDOW_CLOSE) {
-        text_centered(b, b.y + CLOSE_BASELINE, "\xc3\x97", ink);
+        for (int i = 0; i < 8; ++i) {
+            fill(canvas, (struct box){b.x + 7 + i, b.y + 7 + i, 2, 1}, ink);
+            fill(canvas, (struct box){b.x + 14 - i, b.y + 7 + i, 2, 1}, ink);
+        }
     } else if (button == WINDOW_MINIMIZE) {
         fill(canvas, (struct box){square.x, square.y + 8, 10, 2}, ink);
     } else if (window_mode(id) == WM_MAXIMIZED) {
         frame(canvas, (struct box){square.x + 2, square.y, 8, 8}, ink);
+        fill(canvas, (struct box){square.x + 2, square.y, 8, 2}, ink);
         frame(canvas, (struct box){square.x, square.y + 2, 8, 8}, ink);
+        fill(canvas, (struct box){square.x, square.y + 2, 8, 2}, ink);
     } else {
         frame(canvas, square, ink);
+        fill(canvas, (struct box){square.x, square.y, 10, 2}, ink);
     }
 }
 
 static void draw_window_frame(int id, const char *title, const struct desktop_input *input)
 {
     const struct box r = windows[id].r;
+    const struct box title_bar = window_title_box(r);
     const int active = top_window() == id;
     const int act = window_action(id);
+    const u32 title_bg = active ? PAL->accent : PAL->bg_panel;
+    const u32 title_ink = active ? PAL->accent_text : PAL->text_muted;
+    const u32 close_hover = THEME_RGB(196U, 43U, 28U);
     fill(canvas, r, PAL->bg_surface);
-    fill(canvas, (struct box){r.x, r.y, r.w, TITLE_H}, active ? PAL->bg_surface : PAL->bg_panel);
-    fill(canvas, (struct box){r.x, r.y + TITLE_H - 1, r.w, 1}, PAL->border_subtle);
     frame(canvas, r, PAL->border_control);
-    if (active) fill(canvas, (struct box){r.x, r.y, r.w, ACCENT_STRIP_H}, PAL->accent);
+    fill(canvas, title_bar, title_bg);
+    if (!active)
+        fill(canvas, (struct box){r.x + 1, r.y + TITLE_H - 1, r.w - 2, 1}, PAL->border_subtle);
     for (int button = 0; button < WINDOW_BUTTONS; ++button) {
         const struct box b = window_button_box(r, button, ui.rtl);
         const int hover = box_has(b, input->x, input->y);
-        if (hover) fill(canvas, b, button == WINDOW_CLOSE ? PAL->accent : PAL->border_subtle);
-        frame(canvas, b, button == WINDOW_CLOSE && hover ? PAL->accent : PAL->border_control);
-        draw_window_button(id, button, b, hover);
+        if (button == WINDOW_CLOSE && hover) {
+            fill(canvas, b, close_hover);
+            frame(canvas, b, close_hover);
+        } else {
+            fill(canvas, b, hover ? PAL->bg_surface : PAL->bg_panel);
+            frame(canvas, b, PAL->border_control);
+            if (hover)
+                bevel_sunken(canvas, (struct box){b.x + 1, b.y + 1, b.w - 2, b.h - 2},
+                             PAL->border_subtle, PAL->bg_surface);
+            else
+                bevel_raised(canvas, (struct box){b.x + 1, b.y + 1, b.w - 2, b.h - 2},
+                             PAL->bg_surface, PAL->border_subtle);
+        }
+        draw_window_button(id, button, b, active, hover);
     }
     if (act >= 0) {
         const int ix = ui.rtl ? r.x + r.w - TEXT_INSET - TITLE_ICON : r.x + TEXT_INSET;
-        const int iy = r.y + (TITLE_H - TITLE_ICON) / 2 + (active ? 1 : 0);
-        icon_draw_at(canvas, act, ix, iy, TITLE_ICON, active ? PAL->accent : PAL->text_muted);
+        const int iy = r.y + (TITLE_H - TITLE_ICON) / 2;
+        icon_draw_at(canvas, act, ix, iy, TITLE_ICON, title_ink);
     }
     text_leading(r, act >= 0 ? TEXT_INSET + TITLE_ICON + 6 : TEXT_INSET,
-                 r.y + UI_BASELINE + 1, title, PAL->text_primary);
+                 r.y + UI_BASELINE, title, title_ink);
 }
 
 static int mono_width(const char *ascii)
@@ -4255,11 +4951,18 @@ static int memory_row(unsigned row, struct hal_row *out)
 static void draw_task_item(const struct desktop_input *input, struct box b, const char *label,
                            int active)
 {
-    fill(canvas, b, box_has(b, input->x, input->y) ? PAL->bg_panel : PAL->bg_surface);
+    const int hover = box_has(b, input->x, input->y);
+    fill(canvas, b, active ? PAL->bg_surface : (hover ? PAL->bg_surface : PAL->bg_panel));
     frame(canvas, b, PAL->border_control);
-    if (active)
-        fill(canvas, (struct box){b.x, b.y + b.h - TAB_INDICATOR_H, b.w, TAB_INDICATOR_H},
+    if (active) {
+        bevel_sunken(canvas, (struct box){b.x + 1, b.y + 1, b.w - 2, b.h - 2},
+                     PAL->border_subtle, PAL->bg_panel);
+        fill(canvas, (struct box){b.x + 1, b.y + b.h - TAB_INDICATOR_H, b.w - 2, TAB_INDICATOR_H},
              PAL->accent);
+    } else {
+        bevel_raised(canvas, (struct box){b.x + 1, b.y + 1, b.w - 2, b.h - 2},
+                     PAL->bg_surface, PAL->border_subtle);
+    }
     /* Many tabs are narrow: a long name stops at the tab's edge. */
     const int x0 = theme_clip.x0, y0 = theme_clip.y0, x1 = theme_clip.x1, y1 = theme_clip.y1;
     theme_clip.x0 = b.x + 1 > x0 ? b.x + 1 : x0;
@@ -4311,10 +5014,14 @@ static void draw_mic_button(const struct desktop_input *input, struct box b)
 
 static void draw_taskbar(const struct desktop_input *input)
 {
-    fill(canvas, layout_taskbar(SCREEN_W, SCREEN_H), PAL->bg_surface);
+    fill(canvas, layout_taskbar(SCREEN_W, SCREEN_H), PAL->bg_panel);
     fill(canvas, (struct box){0, TASK_Y, SCREEN_W, 1}, PAL->border_control);
+    fill(canvas, (struct box){0, TASK_Y + 1, SCREEN_W, 1}, PAL->bg_surface);
     const struct box start = task_box(TASK_START, ui.rtl);
     fill(canvas, start, PAL->accent);
+    frame(canvas, start, PAL->border_control);
+    bevel_raised(canvas, (struct box){start.x + 1, start.y + 1, start.w - 2, start.h - 2},
+                 PAL->accent_text, PAL->border_control);
     {
         /* Small 2x2 window emblem on the leading side of the Start button. */
         const int gx = ui.rtl ? start.x + start.w - 18 : start.x + 8;
@@ -4335,7 +5042,11 @@ static void draw_taskbar(const struct desktop_input *input)
     char clock[RTC_TIME_CHARS] = "--:--:--";
     struct rtc_time now;
     if (local_time(&now)) rtc_format_time(&now, clock);
-    const struct box tray = task_box(TASK_CLOCK, ui.rtl);
+    const struct box tray = layout_tray_box(SCREEN_W, SCREEN_H, ui.rtl);
+    fill(canvas, tray, PAL->bg_surface);
+    frame(canvas, tray, PAL->border_control);
+    bevel_sunken(canvas, (struct box){tray.x + 1, tray.y + 1, tray.w - 2, tray.h - 2},
+                 PAL->border_subtle, PAL->bg_panel);
     write_text_in(&face_ui, tray.x + tray.w / 2, tray.y + UI_BASELINE, ALIGN_CENTER, TEXT_LTR,
                   clock, PAL->text_primary);
 }
@@ -4343,14 +5054,18 @@ static void draw_taskbar(const struct desktop_input *input)
 static void draw_launcher(const struct desktop_input *input)
 {
     const struct box menu = layout_launcher_menu(SCREEN_W, SCREEN_H, ui.rtl);
+    const struct box header = layout_launcher_header(SCREEN_W, SCREEN_H, ui.rtl);
     fill(canvas, menu, PAL->bg_surface);
     frame(canvas, menu, PAL->border_control);
+    fill(canvas, header, PAL->accent);
+    text_leading(header, TEXT_INSET, header.y + 19, tr("HADEED Desktop", "سطح مكتب حديد"),
+                 PAL->accent_text);
     const int active = launcher_active_row();
     if (launcher_query_len) {
         const struct box search = layout_launcher_search(SCREEN_W, SCREEN_H, ui.rtl);
         fill(canvas, search, PAL->bg_surface);
         frame(canvas, search, PAL->accent);
-        write_text_in(&face_mono, search.x + TEXT_INSET, search.y + LAUNCHER_BASELINE, ALIGN_LEFT,
+        write_text_in(&face_mono, search.x + TEXT_INSET, search.y + 21, ALIGN_LEFT,
                       TEXT_LTR, launcher_query, PAL->text_primary);
     }
     for (int row = 0; row < LAUNCHER_ROWS; ++row) {
@@ -4358,23 +5073,21 @@ static void draw_launcher(const struct desktop_input *input)
         const int action = launcher_actions[row];
         const int usable = launcher_usable(row);
         const int hot = row == active || box_has(b, input->x, input->y);
-        if (hot) {
-            fill(canvas, b, PAL->bg_panel);
-            fill(canvas, (struct box){ui.rtl ? b.x + b.w - 2 : b.x, b.y + 4, 2, b.h - 8},
-                 PAL->accent);
-        }
-        if (action == ACTION_RESTART)
+        if (hot) fill(canvas, b, PAL->accent);
+        if (action == ACTION_RESTART && !hot)
             fill(canvas, (struct box){b.x, b.y, b.w, 1}, PAL->border_subtle);
         const int command = action == ACTION_THEME || action == ACTION_LANGUAGE ||
                             action == ACTION_RESTART || action == ACTION_POWER_OFF;
         const int ix = ui.rtl ? b.x + b.w - 8 - LAUNCHER_ICON : b.x + 8;
         const int iy = b.y + (b.h - LAUNCHER_ICON) / 2;
-        const u32 icon_ink = !usable ? PAL->text_muted
-                           : (!command || hot) ? PAL->accent : PAL->text_primary;
+        const u32 icon_ink = hot ? PAL->accent_text
+                           : !usable ? PAL->text_muted
+                           : !command ? PAL->accent : PAL->text_primary;
+        const u32 text_ink = hot ? PAL->accent_text
+                           : usable ? PAL->text_primary : PAL->text_muted;
         icon_draw_at(canvas, action, ix, iy, LAUNCHER_ICON, icon_ink);
-        text_leading(b, TEXT_INSET + LAUNCHER_MARK + LAUNCHER_MARK_GAP, b.y + LAUNCHER_BASELINE,
-                     launcher_labels[row][ui.rtl],
-                     usable ? PAL->text_primary : PAL->text_muted);
+        text_leading(b, TEXT_INSET + LAUNCHER_MARK + LAUNCHER_MARK_GAP, b.y + 21,
+                     launcher_labels[row][ui.rtl], text_ink);
     }
 }
 
@@ -4390,9 +5103,10 @@ static void draw_tab_menu(const struct desktop_input *input)
     for (int row = 0; row < TAB_MENU_ROWS; ++row) {
         const struct box b = tab_menu_row_box(menu, row);
         const int usable = tab_menu_usable(row);
-        if (usable && box_has(b, input->x, input->y)) fill(canvas, b, PAL->bg_panel);
-        text_leading(b, TEXT_INSET, b.y + LAUNCHER_BASELINE, labels[row],
-                     usable ? PAL->text_primary : PAL->text_muted);
+        const int hot = usable && box_has(b, input->x, input->y);
+        if (hot) fill(canvas, b, PAL->accent);
+        text_leading(b, TEXT_INSET, b.y + 21, labels[row],
+                     hot ? PAL->accent_text : (usable ? PAL->text_primary : PAL->text_muted));
     }
 }
 
@@ -4526,10 +5240,30 @@ static void draw_notice(void)
     text_leading(b, TEXT_INSET, b.y + 25, notice, PAL->text_primary);
 }
 
-static u32 to_xrgb(u32 color)
+static inline u32 to_xrgb(u32 color)
 {
-    /* Olive ABGR -> the boot-validated VBE XRGB8888 layout: swap red and blue. */
-    return THEME_RGBA(channel(color, 2U), channel(color, 1U), channel(color, 0U), 0U);
+    /* Olive ABGR -> XRGB8888: swap red and blue in 3 ops. */
+    return (color & 0x0000FF00U) | ((color & 0x00FF0000U) >> 16) | ((color & 0x000000FFU) << 16);
+}
+
+static inline u64 to_xrgb_pair(u64 pair)
+{
+    return (pair & 0x0000FF000000FF00ULL) |
+           ((pair & 0x00FF000000FF0000ULL) >> 16) |
+           ((pair & 0x000000FF000000FFULL) << 16);
+}
+
+static void fast_blit_span(volatile u32 *dst, const u32 *src, int count)
+{
+    int x = 0;
+    if (count > 0 && ((((usize)dst) | ((usize)src)) & 7UL) == 0UL) {
+        volatile u64 *d64 = (volatile u64 *)(volatile void *)dst;
+        const u64 *s64 = (const u64 *)(const void *)src;
+        const int pairs = count >> 1;
+        for (int i = 0; i < pairs; ++i) d64[i] = to_xrgb_pair(s64[i]);
+        x = pairs << 1;
+    }
+    for (; x < count; ++x) dst[x] = to_xrgb(src[x]);
 }
 
 enum { CURSOR_EDGE_ROLE = 1, CURSOR_FILL_ROLE = 2 };
@@ -4551,12 +5285,27 @@ static u32 composed_pixel(int x, int y)
  * pointer never disappears while a frame is being copied. */
 static void blit_rect(int x0, int y0, int w, int h)
 {
-    for (int y = y0 < 0 ? 0 : y0; y < y0 + h && y < (int)SCREEN_H; ++y) {
-        const int plain = y < cursor_y || y >= cursor_y + icon_cursor.height;
-        for (int x = x0 < 0 ? 0 : x0; x < x0 + w && x < (int)SCREEN_W; ++x)
-            framebuffer[y * framebuffer_stride + x] =
-                plain ? to_xrgb(canvas.pixels[y * canvas.stride + x]) : composed_pixel(x, y);
+    const int bx0 = x0 < 0 ? 0 : x0;
+    const int by0 = y0 < 0 ? 0 : y0;
+    const int bx1 = (x0 + w) > (int)SCREEN_W ? (int)SCREEN_W : (x0 + w);
+    const int by1 = (y0 + h) > (int)SCREEN_H ? (int)SCREEN_H : (y0 + h);
+    if (bx1 <= bx0 || by1 <= by0 || !framebuffer || !framebuffer_stride) return;
+    const int cx0 = cursor_x > bx0 ? cursor_x : bx0;
+    const int cx1 = (cursor_x + icon_cursor.width) < bx1 ? (cursor_x + icon_cursor.width) : bx1;
+    for (int y = by0; y < by1; ++y) {
+        volatile u32 *drow = framebuffer + (usize)y * framebuffer_stride;
+        const u32 *srow = canvas.pixels + (usize)y * canvas.stride;
+        if (y < cursor_y || y >= cursor_y + icon_cursor.height || cx1 <= cx0) {
+            fast_blit_span(drow + bx0, srow + bx0, bx1 - bx0);
+        } else {
+            if (cx0 > bx0) fast_blit_span(drow + bx0, srow + bx0, cx0 - bx0);
+            for (int x = cx0; x < cx1; ++x) drow[x] = composed_pixel(x, y);
+            if (bx1 > cx1) fast_blit_span(drow + cx1, srow + cx1, bx1 - cx1);
+        }
     }
+    if (virtio_gpu_active())
+        (void)virtio_gpu_flush_rect((uint32_t)bx0, (uint32_t)by0,
+                                    (uint32_t)(bx1 - bx0), (uint32_t)(by1 - by0));
 }
 
 static void cursor_move(int cx, int cy)
@@ -5168,6 +5917,8 @@ static void check_storage_fat32(void)
             fail("fat32_negative");
         }
         disk_ready = 1;
+        volume_dev[0] = &disk_device;
+        volume_first[0] = 0U;
         debug_text("FAT32_SLAVE_TEST=PASS\n");
     }
     debug_value("DISK_READY_AFTER_SLAVE ", (u64)(u32)disk_ready);
@@ -5280,12 +6031,12 @@ static void mount_volumes(void)
  * A USB adapter is not on PCI and is not seen here. */
 static void scan_wireless(void)
 {
-    static struct pci_device devs[32];
-    const int n = pci_scan(pci_cfg_read32, 0, devs, 32);
-    for (int i = 0; i < n && i < 32; ++i) {
+    static struct pci_device devs[64];
+    const int n = pci_scan(pci_cfg_read32, 0, devs, 64);
+    for (int i = 0; i < n && i < 64; ++i) {
         const struct pci_device *d = &devs[i];
         if (!wifi_found && (pci_kind_of(d) == PCI_WIFI ||
-                            (d->class_code == 0x0D && (d->subclass == 0x20 || d->subclass == 0x21)))) {
+                            (d->class_code == 0x0D && (d->subclass == 0x20 || d->subclass == 0x21 || d->subclass == 0x80)))) {
             wifi_adapter = *d;
             wifi_found = 1;
         }
@@ -5342,11 +6093,22 @@ void kmain(void)
     (void)virtio_blk_probe_debug();
     boot_stage_mark(10);
     usb_probe = xhci_probe_debug();
+    if (virtio_gpu_probe() == 0) {
+        /* Dynamically adopt VirtIO-GPU mode when it fits our screen limits;
+         * otherwise keep VBE/UEFI GOP fallback. */
+        const int gw = (int)virtio_gpu_width();
+        const int gh = (int)virtio_gpu_height();
+        if (virtio_gpu_framebuffer() != NULL &&
+            display_set_resolution(gw, gh) == 0) {
+            debug_text("DISPLAY_BACKEND=virtio-gpu\n");
+        }
+    }
     power_init();
     boot_stage_mark(11);
     if (self_test && compat_self_test(debug_text) != 0) fail("compat_pe_test");
     if (self_test && run_baremetal_exclusive_harness() != 0U) fail("exclusive_harness");
     boot_stage_mark(12);
+    native_object_system_init();
     net_dev_set_clock(clock_ms);
     if (net_dev_probe() == 0 && fw_cfg_has_file("opt/hadeed/net-test") &&
         net_dev_self_test() != 0)
@@ -5364,8 +6126,11 @@ void kmain(void)
     if (!disk_ready) debug_text("DISK_D none: no FAT32 volume\n");
     load_settings();
     scan_wireless();
+    register_pci_objects();
+    sync_volume_objects();
     boot_stage_mark(14);
     wm_init(&shell_wm, SCREEN_W, SCREEN_H, TASK_Y);
+    wm_ready_flag = 1;
     boot_substage_mark(1);
     start_ui();
     /* Windows start closed; show_window creates each in the WM on first open. */
@@ -5386,6 +6151,12 @@ void kmain(void)
     boot_substage_mark(6);
     pit_init_100hz();
     boot_substage_mark(7);
+    {
+        uint32_t eax = 1U, ebx = 0U, ecx = 0U, edx = 0U;
+        __asm__ volatile ("cpuid" : "+a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx));
+        if ((edx & (1U << 9)) != 0U && apic_init() == 0)
+            debug_text("APIC_MAPPED (IOAPIC masked; IRQ routing on PIC+PIT pending MADT)\n");
+    }
     const int ring3_status = user_init();
     boot_substage_mark(8);
     if (ring3_status != 0) debug_value("RING3_INIT_FAILED ", (u64)(-ring3_status));

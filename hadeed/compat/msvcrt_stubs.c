@@ -95,17 +95,19 @@ static int32_t g_errno_value = 0;
 static char g_strerror_buf[64];
 
 #define MSV_VFS_FILES   8U
-#define MSV_VFS_NAME_CAP 128U
-#define MSV_VFS_DATA_CAP 65536U
+#define MSV_VFS_NAME_CAP 260U
+#define MSV_VFS_DATA_CAP (16U * 1024U * 1024U)
 #define MSV_MAX_OPEN    8U
 #define MSV_ALLOC_MAGIC 0x4E49594100000000ULL
 
 typedef struct {
     char     name[MSV_VFS_NAME_CAP];
-    uint8_t  data[MSV_VFS_DATA_CAP];
+    uint8_t *data;
+    size_t   cap;
     size_t   size;
     int      used;
     int      dirty;   /* changed since it was last on the disk */
+    int      streaming; /* 1 when backed directly by file_read_at + file_write */
 } msv_vfile_t;
 
 typedef struct {
@@ -119,6 +121,7 @@ typedef struct {
     int        err;
     int32_t    pushback;
     int        open;
+    uint32_t   native_obj_id;
 } msv_open_t;
 
 /* The files that streams have open, whole, in memory. On a platform with a
@@ -1154,9 +1157,16 @@ static uint64_t msv_strerror(const uint64_t *args)
     case 0:  msg = "No error"; break;
     case 1:  msg = "Operation not permitted"; break;
     case 2:  msg = "No such file or directory"; break;
+    case 5:  msg = "Input/output error"; break;
     case 9:  msg = "Bad file descriptor"; break;
     case 12: msg = "Cannot allocate memory"; break;
+    case 13: msg = "Permission denied"; break;
+    case 17: msg = "File exists"; break;
     case 22: msg = "Invalid argument"; break;
+    case 24: msg = "Too many open files"; break;
+    case 27: msg = "File too large"; break;
+    case 28: msg = "No space left on device"; break;
+    case 34: msg = "Result too large"; break;
     default: msg = "Unknown error"; break;
     }
     w32_strlcpy(g_strerror_buf, msg, sizeof(g_strerror_buf));
@@ -2037,10 +2047,12 @@ static int msv_vfile_store(msv_vfile_t *vf)
 {
     const win32_platform_hooks_t *disk = msv_disk();
     size_t done = 0U;
-    if (!vf->dirty || disk == NULL) {
+    if (vf->streaming || !vf->dirty || disk == NULL) {
         return 1;
     }
-    const uint32_t err = disk->file_write(disk->ctx, vf->name, 0ULL, vf->data, vf->size,
+    static const uint8_t empty = 0U;
+    const uint8_t *src = (vf->data != NULL) ? vf->data : &empty;
+    const uint32_t err = disk->file_write(disk->ctx, vf->name, 0ULL, src, vf->size,
                                           WIN32_HOOK_WRITE_CREATE | WIN32_HOOK_WRITE_TRUNC, &done);
     if (err != WIN32_ERROR_SUCCESS || done != vf->size) {
         g_errno_value = (err != WIN32_ERROR_SUCCESS) ? msv_errno_of(err) : 28;
@@ -2083,6 +2095,40 @@ static msv_open_t *msv_open_from_ptr(uint64_t stream)
     return NULL;
 }
 
+static int msv_vfile_reserve(msv_vfile_t *vf, size_t need)
+{
+    if (need <= vf->cap) {
+        return 1;
+    }
+    if (need > MSV_VFS_DATA_CAP) {
+        return 0;
+    }
+    win32_runtime_t *rt = win32_runtime_active();
+    if (rt == NULL || rt->pool == NULL) {
+        return 0;
+    }
+    size_t cap = vf->cap ? vf->cap : 4096U;
+    while (cap < need) {
+        cap = (cap <= MSV_VFS_DATA_CAP / 2U) ? (cap * 2U) : MSV_VFS_DATA_CAP;
+    }
+    void *buf = NULL;
+    if (mem_pool_alloc(rt->pool, cap, 16U, &buf) != ERR_OK) {
+        if (cap == need) {
+            return 0;
+        }
+        if (mem_pool_alloc(rt->pool, need, 16U, &buf) != ERR_OK) {
+            return 0;
+        }
+        cap = need;
+    }
+    if (vf->size > 0U && vf->data != NULL) {
+        memcpy(buf, vf->data, vf->size);
+    }
+    vf->data = (uint8_t *)buf;
+    vf->cap = cap;
+    return 1;
+}
+
 static int msv_file_write_byte(uint64_t stream, unsigned char ch)
 {
     msv_open_t *o = msv_open_from_ptr(stream);
@@ -2097,7 +2143,21 @@ static int msv_file_write_byte(uint64_t stream, unsigned char ch)
     if (o->append) {
         o->pos = vf->size;
     }
-    if (o->pos >= MSV_VFS_DATA_CAP) {
+    if (vf->streaming) {
+        const win32_platform_hooks_t *disk = msv_disk();
+        size_t done = 0U;
+        if (disk == NULL || disk->file_write(disk->ctx, vf->name, (uint64_t)o->pos, &ch, 1U,
+                                             o->append ? WIN32_HOOK_WRITE_APPEND : 0U, &done) != WIN32_ERROR_SUCCESS ||
+            done != 1U) {
+            o->err = 1;
+            g_errno_value = 28;
+            return -1;
+        }
+        o->pos += 1U;
+        if (o->pos > vf->size) vf->size = o->pos;
+        return 1;
+    }
+    if (o->pos >= MSV_VFS_DATA_CAP || !msv_vfile_reserve(vf, o->pos + 1U)) {
         o->err = 1;
         g_errno_value = 28;
         return -1;
@@ -2152,13 +2212,50 @@ static uint64_t msv_fopen(const uint64_t *args)
         return 0ULL;
     }
     uint32_t err = WIN32_ERROR_SUCCESS;
-    if (!found && (kind == 'r' || (kind == 'a' && disk != NULL))) {
+    const int can_stream = (rt != NULL && rt->hooks != NULL && rt->hooks->file_read_at != NULL);
+    if (can_stream) {
+        vf->streaming = 1;
+        vf->data = NULL;
+        vf->cap = 0U;
+        if (!found && (kind == 'r' || kind == 'a')) {
+            win32_path_info_t info;
+            if (rt->hooks->path_info != NULL) {
+                err = rt->hooks->path_info(rt->hooks->ctx, path, &info);
+                vf->size = (err == WIN32_ERROR_SUCCESS) ? (size_t)info.size : 0U;
+            } else {
+                uint8_t probe = 0U;
+                size_t got = 0U;
+                err = rt->hooks->file_read_at(rt->hooks->ctx, path, 0ULL, &probe, 0U, &got);
+                vf->size = 0U;
+            }
+        }
+    } else if (!found && (kind == 'r' || (kind == 'a' && disk != NULL))) {
         size_t got = 0U;
-        err = (rt != NULL && rt->hooks != NULL && rt->hooks->file_read != NULL)
-            ? rt->hooks->file_read(rt->hooks->ctx, path, vf->data, MSV_VFS_DATA_CAP, &got)
-            : WIN32_ERROR_FILE_NOT_FOUND;
-        if (err == WIN32_ERROR_SUCCESS && got > MSV_VFS_DATA_CAP) {
+        size_t read_cap = 65536U;
+        if (rt != NULL && rt->hooks != NULL && rt->hooks->path_info != NULL) {
+            win32_path_info_t info;
+            if (rt->hooks->path_info(rt->hooks->ctx, path, &info) == WIN32_ERROR_SUCCESS) {
+                read_cap = (info.size < (uint64_t)MSV_VFS_DATA_CAP)
+                         ? ((size_t)info.size + 1U) : (MSV_VFS_DATA_CAP + 1U);
+            }
+        }
+        const size_t mark = (rt != NULL && rt->pool != NULL) ? mem_pool_mark(rt->pool) : 0U;
+        if (read_cap > MSV_VFS_DATA_CAP) {
             err = WIN32_ERROR_NOT_ENOUGH_MEMORY;
+        } else if (!msv_vfile_reserve(vf, read_cap)) {
+            err = WIN32_ERROR_NOT_ENOUGH_MEMORY;
+        } else {
+            err = (rt != NULL && rt->hooks != NULL && rt->hooks->file_read != NULL)
+                ? rt->hooks->file_read(rt->hooks->ctx, path, vf->data, read_cap, &got)
+                : WIN32_ERROR_FILE_NOT_FOUND;
+            if (err == WIN32_ERROR_SUCCESS && got > read_cap) {
+                err = WIN32_ERROR_NOT_ENOUGH_MEMORY;
+            }
+        }
+        if (err != WIN32_ERROR_SUCCESS && rt != NULL && rt->pool != NULL) {
+            (void)mem_pool_rollback(rt->pool, mark);
+            vf->data = NULL;
+            vf->cap = 0U;
         }
         vf->size = (err == WIN32_ERROR_SUCCESS) ? got : 0U;
     }
@@ -2167,7 +2264,9 @@ static uint64_t msv_fopen(const uint64_t *args)
     } else if (disk != NULL && (kind == 'w' || (kind == 'a' && err == WIN32_ERROR_FILE_NOT_FOUND))) {
         /* The file is there, and empty, as soon as it is opened. */
         size_t done = 0U;
-        err = disk->file_write(disk->ctx, path, 0ULL, vf->data, 0U,
+        static const uint8_t empty = 0U;
+        const uint8_t *src = (vf->data != NULL) ? vf->data : &empty;
+        err = disk->file_write(disk->ctx, path, 0ULL, src, 0U,
                                WIN32_HOOK_WRITE_CREATE | (kind == 'w' ? WIN32_HOOK_WRITE_TRUNC : 0U) |
                                    (excl ? WIN32_HOOK_WRITE_EXCL : 0U), &done);
     }
@@ -2193,6 +2292,9 @@ static uint64_t msv_fopen(const uint64_t *args)
             o->pos = (kind == 'a') ? vf->size : 0U;
             o->pushback = -1;
             o->open = 1;
+            o->native_obj_id = (rt != NULL && rt->hooks != NULL && rt->hooks->obj_open != NULL)
+                ? rt->hooks->obj_open(rt->hooks->ctx, WIN32_OBJ_FILE, path, (uint64_t)vf->size)
+                : 0U;
             msv_wr_i32(o->file.bytes + MSV_IOB_FD_OFF, (int32_t)(3U + i));
             return (uint64_t)(uintptr_t)&o->file;
         }
@@ -2210,6 +2312,11 @@ static uint64_t msv_fclose(const uint64_t *args)
     }
     msv_vfile_t *vf = &g_vfiles[o->vfile];
     const int good = !o->writable || msv_vfile_store(vf);
+    const win32_runtime_t *rt = win32_runtime_active();
+    if (o->native_obj_id != 0U && rt != NULL && rt->hooks != NULL && rt->hooks->obj_close != NULL) {
+        rt->hooks->obj_close(rt->hooks->ctx, o->native_obj_id);
+        o->native_obj_id = 0U;
+    }
     o->open = 0;
     if (msv_disk() != NULL && !msv_vfile_open(vf)) {
         vf->used = 0;
@@ -2228,6 +2335,19 @@ static int32_t msv_read_byte(msv_open_t *o)
         return c;
     }
     msv_vfile_t *vf = &g_vfiles[o->vfile];
+    if (vf->streaming) {
+        const win32_runtime_t *rt = win32_runtime_active();
+        uint8_t ch = 0U;
+        size_t got = 0U;
+        if (rt == NULL || rt->hooks == NULL || rt->hooks->file_read_at == NULL ||
+            rt->hooks->file_read_at(rt->hooks->ctx, vf->name, (uint64_t)o->pos, &ch, 1U, &got) != WIN32_ERROR_SUCCESS ||
+            got == 0U) {
+            o->eof = 1;
+            return -1;
+        }
+        o->pos += 1U;
+        return (int32_t)ch;
+    }
     if (o->pos >= vf->size) {
         o->eof = 1;
         return -1;
@@ -2270,6 +2390,27 @@ static uint64_t msv_fread(const uint64_t *args)
     }
     const size_t want = size * nmemb;
     size_t got = 0U;
+    msv_vfile_t *vf = &g_vfiles[o->vfile];
+    if (vf->streaming) {
+        const win32_runtime_t *rt = win32_runtime_active();
+        if (o->pushback >= 0 && got < want) {
+            dst[got++] = (uint8_t)o->pushback;
+            o->pushback = -1;
+        }
+        if (got < want && rt != NULL && rt->hooks != NULL && rt->hooks->file_read_at != NULL) {
+            size_t chunk = 0U;
+            const uint32_t err = rt->hooks->file_read_at(
+                rt->hooks->ctx, vf->name, (uint64_t)o->pos, dst + got, want - got, &chunk);
+            if (err != WIN32_ERROR_SUCCESS) {
+                o->err = 1;
+            } else {
+                o->pos += chunk;
+                got += chunk;
+                if (got < want) o->eof = 1;
+            }
+        }
+        return (uint64_t)(got / size);
+    }
     while (got < want) {
         const int32_t b = msv_read_byte(o);
         if (b < 0) {
@@ -2315,6 +2456,22 @@ static uint64_t msv_fwrite(const uint64_t *args)
         o->pos = vf->size;
     }
     size_t want = size * nmemb;
+    if (vf->streaming) {
+        const win32_platform_hooks_t *disk = msv_disk();
+        size_t done = 0U;
+        const uint32_t err = (disk != NULL)
+            ? disk->file_write(disk->ctx, vf->name, (uint64_t)o->pos, src, want,
+                               o->append ? WIN32_HOOK_WRITE_APPEND : 0U, &done)
+            : WIN32_ERROR_NOT_SUPPORTED;
+        if (done > want) done = want;
+        o->pos += done;
+        if (o->pos > vf->size) vf->size = o->pos;
+        if (err != WIN32_ERROR_SUCCESS || done < want) {
+            o->err = 1;
+            g_errno_value = (err != WIN32_ERROR_SUCCESS) ? msv_errno_of(err) : 28;
+        }
+        return (uint64_t)(done / size);
+    }
     const size_t room = (o->pos < MSV_VFS_DATA_CAP)
         ? MSV_VFS_DATA_CAP - o->pos : 0U;
     if (want > room) {
@@ -2323,6 +2480,11 @@ static uint64_t msv_fwrite(const uint64_t *args)
         g_errno_value = 28;
     }
     if (want == 0U) {
+        return 0ULL;
+    }
+    if (!msv_vfile_reserve(vf, o->pos + want)) {
+        o->err = 1;
+        g_errno_value = 12;
         return 0ULL;
     }
     if (o->pos > vf->size) {
@@ -2347,6 +2509,22 @@ static uint64_t msv_fputs(const uint64_t *args)
         return (uint64_t)(int64_t)-1;
     }
     const size_t len = w32_strlen(s);
+    if (len == 0U) {
+        msv_open_t *o = msv_open_from_ptr(args[1]);
+        if (o != NULL) {
+            if (!o->writable) {
+                g_errno_value = 9;
+                return (uint64_t)(int64_t)-1;
+            }
+            return 0ULL;
+        }
+        const int32_t fd = msv_stream_fd(args[1]);
+        if (fd != 1 && fd != 2) {
+            g_errno_value = 9;
+            return (uint64_t)(int64_t)-1;
+        }
+        return 0ULL;
+    }
     for (size_t i = 0U; i < len; ++i) {
         const int rc = msv_file_write_byte(args[1], (unsigned char)s[i]);
         if (rc < 0) {
@@ -3009,6 +3187,169 @@ static uint64_t msv_vsscanf(const uint64_t *args)
     return (uint64_t)(int64_t)msv_scan_core(&src, (const char *)(uintptr_t)args[1], &va);
 }
 
+static size_t msv_utf16_to_utf8(const uint16_t *src, char *dst, size_t cap)
+{
+    if (dst == NULL || cap == 0U) return 0U;
+    size_t out = 0U;
+    if (src != NULL) {
+        for (size_t i = 0U; src[i] != 0U; ++i) {
+            uint32_t cp = src[i];
+            if (cp >= 0xD800U && cp <= 0xDBFFU && src[i + 1U] >= 0xDC00U && src[i + 1U] <= 0xDFFFU) {
+                cp = 0x10000U + (((cp - 0xD800U) << 10) | ((uint32_t)src[i + 1U] - 0xDC00U));
+                ++i;
+            }
+            if (cp < 0x80U) {
+                if (out + 1U >= cap) break;
+                dst[out++] = (char)cp;
+            } else if (cp < 0x800U) {
+                if (out + 2U >= cap) break;
+                dst[out++] = (char)(0xC0U | (cp >> 6));
+                dst[out++] = (char)(0x80U | (cp & 0x3FU));
+            } else if (cp < 0x10000U) {
+                if (out + 3U >= cap) break;
+                dst[out++] = (char)(0xE0U | (cp >> 12));
+                dst[out++] = (char)(0x80U | ((cp >> 6) & 0x3FU));
+                dst[out++] = (char)(0x80U | (cp & 0x3FU));
+            } else {
+                if (out + 4U >= cap) break;
+                dst[out++] = (char)(0xF0U | (cp >> 18));
+                dst[out++] = (char)(0x80U | ((cp >> 12) & 0x3FU));
+                dst[out++] = (char)(0x80U | ((cp >> 6) & 0x3FU));
+                dst[out++] = (char)(0x80U | (cp & 0x3FU));
+            }
+        }
+    }
+    dst[out] = '\0';
+    return out;
+}
+
+static uint64_t msv_memchr(const uint64_t *args)
+{
+    const uint8_t *p = (const uint8_t *)(uintptr_t)args[0];
+    const uint8_t c = (uint8_t)(args[1] & 0xFFULL);
+    const size_t n = (size_t)args[2];
+    if (p == NULL) return 0ULL;
+    for (size_t i = 0U; i < n; ++i) {
+        if (p[i] == c) return (uint64_t)(uintptr_t)(p + i);
+    }
+    return 0ULL;
+}
+
+static uint64_t msv_wfopen(const uint64_t *args)
+{
+    const uint16_t *wpath = (const uint16_t *)(uintptr_t)args[0];
+    const uint16_t *wmode = (const uint16_t *)(uintptr_t)args[1];
+    if (wpath == NULL || wmode == NULL) { g_errno_value = 22; return 0ULL; }
+    char path[MSV_VFS_NAME_CAP];
+    char mode[16];
+    (void)msv_utf16_to_utf8(wpath, path, sizeof(path));
+    (void)msv_utf16_to_utf8(wmode, mode, sizeof(mode));
+    const uint64_t a[2] = { (uint64_t)(uintptr_t)path, (uint64_t)(uintptr_t)mode };
+    return msv_fopen(a);
+}
+
+static uint64_t msv_wremove(const uint64_t *args)
+{
+    const uint16_t *wpath = (const uint16_t *)(uintptr_t)args[0];
+    if (wpath == NULL) { g_errno_value = 22; return (uint64_t)(int64_t)-1; }
+    char path[MSV_VFS_NAME_CAP];
+    (void)msv_utf16_to_utf8(wpath, path, sizeof(path));
+    const uint64_t a[1] = { (uint64_t)(uintptr_t)path };
+    return msv_remove(a);
+}
+
+static uint64_t msv_wopen(const uint64_t *args)
+{
+    const uint16_t *wpath = (const uint16_t *)(uintptr_t)args[0];
+    const uint32_t oflag = (uint32_t)args[1];
+    if (wpath == NULL) { g_errno_value = 22; return (uint64_t)(int64_t)-1; }
+    char path[MSV_VFS_NAME_CAP];
+    (void)msv_utf16_to_utf8(wpath, path, sizeof(path));
+    char mode[8];
+    size_t m = 0U;
+    const uint32_t acc = oflag & 3U; /* _O_RDONLY=0, _O_WRONLY=1, _O_RDWR=2 */
+    if ((oflag & 0x0008U) != 0U) { /* _O_APPEND */
+        mode[m++] = 'a';
+    } else if (acc == 0U) {
+        mode[m++] = 'r';
+    } else if ((oflag & 0x0100U) != 0U || (oflag & 0x0200U) != 0U) { /* _O_CREAT | _O_TRUNC */
+        mode[m++] = 'w';
+    } else {
+        mode[m++] = 'r';
+    }
+    mode[m++] = 'b';
+    if (acc == 2U) mode[m++] = '+';
+    if ((oflag & 0x0400U) != 0U) mode[m++] = 'x'; /* _O_EXCL */
+    mode[m] = '\0';
+    const uint64_t a[2] = { (uint64_t)(uintptr_t)path, (uint64_t)(uintptr_t)mode };
+    const uint64_t fp = msv_fopen(a);
+    if (fp == 0ULL) return (uint64_t)(int64_t)-1;
+    msv_open_t *o = msv_open_from_ptr(fp);
+    if (o != NULL) return (uint64_t)(int64_t)(3 + (int32_t)(o - g_open_files));
+    return (uint64_t)(int64_t)msv_stream_fd(fp);
+}
+
+static uint64_t msv_fdopen(const uint64_t *args)
+{
+    const int32_t fd = (int32_t)args[0];
+    if (fd >= 0 && fd <= 2) return (uint64_t)(uintptr_t)&g_iob[fd];
+    if (fd >= 3 && (uint32_t)(fd - 3) < MSV_MAX_OPEN && g_open_files[fd - 3].open) {
+        return (uint64_t)(uintptr_t)&g_open_files[fd - 3].file;
+    }
+    g_errno_value = 9;
+    return 0ULL;
+}
+
+static uint64_t msv_close(const uint64_t *args)
+{
+    const int32_t fd = (int32_t)args[0];
+    if (fd >= 3 && (uint32_t)(fd - 3) < MSV_MAX_OPEN && g_open_files[fd - 3].open) {
+        const uint64_t a[1] = { (uint64_t)(uintptr_t)&g_open_files[fd - 3].file };
+        return msv_fclose(a);
+    }
+    g_errno_value = 9;
+    return (uint64_t)(int64_t)-1;
+}
+
+static uint64_t msv_fileno(const uint64_t *args)
+{
+    msv_open_t *o = msv_open_from_ptr(args[0]);
+    if (o != NULL) return (uint64_t)(int64_t)(3 + (int32_t)(o - g_open_files));
+    const int32_t fd = msv_stream_fd(args[0]);
+    if (fd < 0) { g_errno_value = 9; return (uint64_t)(int64_t)-1; }
+    return (uint64_t)(int64_t)fd;
+}
+
+static uint64_t msv_filelengthi64(const uint64_t *args)
+{
+    const int32_t fd = (int32_t)args[0];
+    if (fd >= 3 && (uint32_t)(fd - 3) < MSV_MAX_OPEN && g_open_files[fd - 3].open) {
+        return (uint64_t)g_vfiles[g_open_files[fd - 3].vfile].size;
+    }
+    g_errno_value = 9;
+    return (uint64_t)(int64_t)-1;
+}
+
+static uint64_t msv_fgetpos(const uint64_t *args)
+{
+    msv_open_t *o = msv_open_from_ptr(args[0]);
+    int64_t *pos = (int64_t *)(uintptr_t)args[1];
+    if (o == NULL || pos == NULL) { g_errno_value = (pos == NULL) ? 22 : 9; return (uint64_t)(int64_t)-1; }
+    *pos = (int64_t)(o->pos - ((o->pushback >= 0) ? 1U : 0U));
+    return 0ULL;
+}
+
+static uint64_t msv_fsetpos(const uint64_t *args)
+{
+    msv_open_t *o = msv_open_from_ptr(args[0]);
+    const int64_t *pos = (const int64_t *)(uintptr_t)args[1];
+    if (o == NULL || pos == NULL || *pos < 0) { g_errno_value = 22; return (uint64_t)(int64_t)-1; }
+    o->pos = (size_t)*pos;
+    o->pushback = -1;
+    o->eof = 0;
+    return 0ULL;
+}
+
 static const win32_export_entry_t g_msvcrt_exports[] = {
     { "msvcrt.dll", "__C_specific_handler", 0U, 4U, msv_C_specific_handler },
     { "msvcrt.dll", "___lc_codepage_func",  0U, 0U, msv_lc_codepage_func },
@@ -3019,11 +3360,18 @@ static const win32_export_entry_t g_msvcrt_exports[] = {
     { "msvcrt.dll", "__setusermatherr",     0U, 1U, msv_setusermatherr },
     { "msvcrt.dll", "_amsg_exit",           0U, 1U, msv_amsg_exit },
     { "msvcrt.dll", "_cexit",               0U, 0U, msv_cexit },
+    { "msvcrt.dll", "_close",               0U, 1U, msv_close },
     { "msvcrt.dll", "_errno",               0U, 0U, msv_errno },
+    { "msvcrt.dll", "_fdopen",              0U, 2U, msv_fdopen },
+    { "msvcrt.dll", "_filelengthi64",       0U, 1U, msv_filelengthi64 },
+    { "msvcrt.dll", "_fileno",              0U, 1U, msv_fileno },
     { "msvcrt.dll", "_initterm",            0U, 2U, msv_initterm },
     { "msvcrt.dll", "_strtoi64",            0U, 3U, msv_strtoi64 },
     { "msvcrt.dll", "_strtoui64",           0U, 3U, msv_strtoui64 },
     { "msvcrt.dll", "_time64",              0U, 1U, msv_time64 },
+    { "msvcrt.dll", "_wfopen",              0U, 2U, msv_wfopen },
+    { "msvcrt.dll", "_wopen",               0U, 3U, msv_wopen },
+    { "msvcrt.dll", "_wremove",             0U, 1U, msv_wremove },
     { "msvcrt.dll", "_lock",                0U, 1U, msv_lock },
     { "msvcrt.dll", "_unlock",              0U, 1U, msv_unlock },
     { "msvcrt.dll", "abort",                0U, 0U, msv_abort },
@@ -3040,6 +3388,7 @@ static const win32_export_entry_t g_msvcrt_exports[] = {
     { "msvcrt.dll", "ferror",               0U, 1U, msv_ferror },
     { "msvcrt.dll", "fflush",               0U, 1U, msv_fflush },
     { "msvcrt.dll", "fgetc",                0U, 1U, msv_fgetc },
+    { "msvcrt.dll", "fgetpos",              0U, 2U, msv_fgetpos },
     { "msvcrt.dll", "fgets",                0U, 3U, msv_fgets },
     { "msvcrt.dll", "fopen",                0U, 2U, msv_fopen },
     { "msvcrt.dll", "fprintf",              0U, 12U, msv_fprintf },
@@ -3049,6 +3398,7 @@ static const win32_export_entry_t g_msvcrt_exports[] = {
     { "msvcrt.dll", "free",                 0U, 1U, msv_free },
     { "msvcrt.dll", "fscanf",               0U, 12U, msv_fscanf },
     { "msvcrt.dll", "fseek",                0U, 3U, msv_fseek },
+    { "msvcrt.dll", "fsetpos",              0U, 2U, msv_fsetpos },
     { "msvcrt.dll", "ftell",                0U, 1U, msv_ftell },
     { "msvcrt.dll", "fwrite",               0U, 4U, msv_fwrite },
     { "msvcrt.dll", "getc",                 0U, 1U, msv_getc },
@@ -3063,6 +3413,7 @@ static const win32_export_entry_t g_msvcrt_exports[] = {
     { "msvcrt.dll", "isxdigit",             0U, 1U, msv_isxdigit },
     { "msvcrt.dll", "localeconv",           0U, 0U, msv_localeconv },
     { "msvcrt.dll", "malloc",               0U, 1U, msv_malloc },
+    { "msvcrt.dll", "memchr",               0U, 3U, msv_memchr },
     { "msvcrt.dll", "memcmp",               0U, 3U, msv_memcmp },
     { "msvcrt.dll", "memcpy",               0U, 3U, msv_memcpy },
     { "msvcrt.dll", "memset",               0U, 3U, msv_memset },

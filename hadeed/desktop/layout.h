@@ -51,19 +51,20 @@
 
 #define TITLE_H 28
 #define ACCENT_STRIP_H 3
-#define TAB_INDICATOR_H 2
+#define TAB_INDICATOR_H 3
 #define CLOSE_SIZE 22
 #define CLOSE_INSET 3
 #define CLOSE_BASELINE 17
 #define TEXT_INSET 12
 
 #define LAUNCHER_ROWS 13
+#define LAUNCHER_HEADER_H 26
 #define LAUNCHER_MARK 10
 #define LAUNCHER_MARK_GAP 10
-#define LAUNCHER_ROW_H 32
+#define LAUNCHER_ROW_H 30
 #define LAUNCHER_PAD 8
 #define LAUNCHER_W 220
-#define LAUNCHER_H (2 * LAUNCHER_PAD + LAUNCHER_ROWS * LAUNCHER_ROW_H)
+#define LAUNCHER_H (2 * LAUNCHER_PAD + LAUNCHER_HEADER_H + LAUNCHER_ROWS * LAUNCHER_ROW_H)
 
 /* The panel over the clock: a month, the network, sound and USB rows, then
  * restart and power off. */
@@ -140,11 +141,30 @@ static inline struct box layout_launcher_menu(int fb_w, int fb_h, int rtl)
                           fb_w, rtl);
 }
 
+static inline struct box layout_launcher_header(int fb_w, int fb_h, int rtl)
+{
+    const struct box menu = layout_launcher_menu(fb_w, fb_h, rtl);
+    return (struct box){menu.x + 1, menu.y + 1, menu.w - 2, LAUNCHER_HEADER_H};
+}
+
 static inline struct box layout_launcher_row(int row, int fb_w, int fb_h, int rtl)
 {
     const struct box menu = layout_launcher_menu(fb_w, fb_h, rtl);
-    return (struct box){menu.x + LAUNCHER_PAD, menu.y + LAUNCHER_PAD + row * LAUNCHER_ROW_H,
+    return (struct box){menu.x + LAUNCHER_PAD,
+                        menu.y + LAUNCHER_PAD + LAUNCHER_HEADER_H + row * LAUNCHER_ROW_H,
                         menu.w - 2 * LAUNCHER_PAD, LAUNCHER_ROW_H};
+}
+
+/* Classic recessed tray well framing the clock at the trailing edge. */
+static inline struct box layout_tray_box(int fb_w, int fb_h, int rtl)
+{
+    return layout_task_box(TASK_CLOCK, fb_w, fb_h, rtl);
+}
+
+/* The structured title bar rect inside the window's 1 px outer frame. */
+static inline struct box window_title_box(struct box window)
+{
+    return (struct box){window.x + 1, window.y + 1, window.w - 2, TITLE_H - 1};
 }
 
 /* The search box appears on top of the launcher once something is typed. */

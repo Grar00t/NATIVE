@@ -129,7 +129,10 @@ int shell_line_replace(struct shell_line *l, int start, const char *text)
 {
     const int old = l->caret - start;
     int size = 0;
-    while (text[size]) ++size;
+    while (text[size]) {
+        if ((unsigned char)text[size] < ' ' || (unsigned char)text[size] > '~') return 0;
+        ++size;
+    }
     if (l->length - old + size > SHELL_LINE_MAX) return 0;
     while (l->caret > start) shell_line_backspace(l);
     for (int i = 0; i < size; ++i) if (!shell_line_insert(l, text[i])) return 0;

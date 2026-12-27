@@ -46,14 +46,17 @@ const char *pci_kind_name(enum pci_kind k){
 }
 int pci_bar_mmio(const struct pci_device *d,unsigned index,uint64_t *address){
     uint32_t bar,type;
+    unsigned bars;
     uint64_t addr;
-    if(!d||!address||index>=6u) return -1;
+    if(!d||!address) return -1;
+    bars=((d->header_type&0x7Fu)==0u)?6u:(((d->header_type&0x7Fu)==1u)?2u:0u);
+    if(index>=bars) return -1;
     bar=d->bar[index];
     if(bar&1u) return -1;
     type=(bar>>1)&3u;
     if(type==0u) addr=(uint64_t)(bar&~0xFu);
     else if(type==2u){
-        if(index>=5u) return -1;
+        if(index+1u>=bars) return -1;
         addr=(uint64_t)(bar&~0xFu)|((uint64_t)d->bar[index+1u]<<32);
     } else return -1;
     if(!addr) return -1;

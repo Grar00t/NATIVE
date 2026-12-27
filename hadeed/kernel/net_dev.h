@@ -26,6 +26,7 @@
 #define PCI_DEVICE_E1000 0x100eU
 #define PCI_VENDOR_VIRTIO 0x1af4U
 #define PCI_DEVICE_VIRTIO_NET_LEGACY 0x1000U
+#define PCI_DEVICE_VIRTIO_NET_MODERN 0x1041U
 #define VIRTIO_SUBSYSTEM_NET 1U
 
 #define NET_RING_BUFFER_BYTES 2048U
@@ -71,6 +72,9 @@ int net_dev_ping(uint32_t ip, uint16_t seq, uint32_t timeout_ms);
 /* GET path from host:port into body. HTTP_FAIL_NONE with *response set. */
 http_failure_t net_dev_fetch(uint32_t ip, uint16_t port, const char *host, const char *path,
                              uint8_t *body, size_t cap, const http_response_t **response);
+/* HTTPS GET over BearSSL TLS 1.2. 0 on success, negative on error. */
+int net_dev_https_get(uint32_t ip, uint16_t port, const char *host, const char *path,
+                      uint8_t *body, size_t cap, size_t *out_len, uint32_t *out_status);
 
 /* QEMU user network checks, run only when fw_cfg asks. */
 /* Static address, ARP and ping to the gateway. 0 when both answer. */

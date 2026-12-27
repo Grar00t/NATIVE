@@ -39,6 +39,8 @@
 struct parser {
     uint32_t page, size, count;
     int32_t log_min, log_max;
+    uint32_t max_raw;
+    unsigned max_bytes;
     int have_min, have_max;
     uint32_t usage[USAGE_LIST], usages;
     uint32_t usage_min, usage_max;
@@ -117,10 +119,14 @@ static int parse_pointer(const uint8_t *d, unsigned length, struct hid_mouse_lay
         case ITEM_LOGICAL_MIN:
             p.log_min = item_signed(value, bytes);
             p.have_min = 1;
+            if (p.have_max)
+                p.log_max = p.log_min >= 0 ? (int32_t)p.max_raw : item_signed(p.max_raw, p.max_bytes);
             break;
         case ITEM_LOGICAL_MAX:
             /* HID Logical Maximum is unsigned when Logical Minimum is >= 0
              * (e.g. 0x7fff or 0xffff encoded as 2 bytes). */
+            p.max_raw = value;
+            p.max_bytes = bytes;
             p.log_max = (p.have_min && p.log_min >= 0) ? (int32_t)value : item_signed(value, bytes);
             p.have_max = 1;
             break;
@@ -198,7 +204,7 @@ static int scale_axis(int32_t raw, int32_t lo, int32_t hi)
     if (hi <= lo) return 0;
     if (raw < lo) raw = lo;
     if (raw > hi) raw = hi;
-    return (int)(((int64_t)(raw - lo) * HID_TABLET_MAX) / (int64_t)(hi - lo));
+    return (int)((((int64_t)raw - (int64_t)lo) * HID_TABLET_MAX) / ((int64_t)hi - (int64_t)lo));
 }
 
 int hid_tablet_decode(const struct hid_mouse_layout *l, const uint8_t *report,

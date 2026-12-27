@@ -69,7 +69,7 @@ $(BUILD)/kernel_memory.o: kernel/memory.c kernel/memory.h | $(BUILD)
 $(BUILD)/kernel_heap.o: kernel/heap.c kernel/heap.h kernel/memory.h | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(BUILD)/kernel_apic.o: kernel/apic.c kernel/apic.h | $(BUILD)
+$(BUILD)/kernel_apic.o: kernel/apic.c kernel/apic.h kernel/memory.h kernel/virtual_map.h | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/kernel.elf: $(KERNEL_OBJS) kernel/linker.ld

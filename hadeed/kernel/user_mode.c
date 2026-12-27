@@ -880,3 +880,169 @@ int user_self_test(void (*print)(const char *line))
     print(failures ? "RING3_TEST=FAIL" : "RING3_TEST=PASS");
     return failures ? -1 : 0;
 }
+
+/* --------------------------------------------------- Cooperative threads */
+
+enum {
+    KTHREAD_FREE = 0,
+    KTHREAD_READY,
+    KTHREAD_DONE
+};
+
+typedef struct {
+    struct user_kernel_context ctx;
+    kernel_thread_fn_t trampoline;
+    uint64_t entry;
+    uint64_t param;
+    uint32_t tid;
+    uint32_t exit_code;
+    uint8_t  state;
+} kernel_thread_slot_t;
+
+static kernel_thread_slot_t kthreads[KERNEL_THREAD_MAX];
+static struct user_kernel_context kthread_main_ctx;
+static int kthread_active_slot = -1; /* -1 = main thread */
+static uint32_t kthread_next_tid = 2U;
+
+static void kernel_thread_entry_stub(void)
+{
+    const int slot = kthread_active_slot;
+    uint32_t code = 0U;
+    if (slot >= 0 && slot < (int)KERNEL_THREAD_MAX && kthreads[slot].trampoline) {
+        code = kthreads[slot].trampoline(kthreads[slot].entry, kthreads[slot].param);
+    }
+    if (slot >= 0 && slot < (int)KERNEL_THREAD_MAX) {
+        kthreads[slot].exit_code = code;
+        kthreads[slot].state = KTHREAD_DONE;
+    }
+    kthread_active_slot = -1;
+    user_context_resume(&kthread_main_ctx);
+}
+
+void kernel_thread_reset(void)
+{
+    for (uint32_t i = 0U; i < KERNEL_THREAD_MAX; ++i) {
+        kthreads[i].state = KTHREAD_FREE;
+        kthreads[i].tid = 0U;
+        kthreads[i].exit_code = 0U;
+        kthreads[i].trampoline = NULL;
+    }
+    kthread_active_slot = -1;
+    kthread_next_tid = 2U;
+}
+
+int kernel_thread_spawn(kernel_thread_fn_t trampoline, uint64_t entry, uint64_t param,
+                        void *stack_base, size_t stack_bytes, uint32_t *out_tid)
+{
+    if (!trampoline || !entry || !stack_base || stack_bytes < 4096U) return -USER_EINVAL;
+    int slot = -1;
+    for (uint32_t i = 0U; i < KERNEL_THREAD_MAX; ++i) {
+        if (kthreads[i].state == KTHREAD_FREE) { slot = (int)i; break; }
+    }
+    if (slot < 0) return -1;
+
+    uint64_t top = ((uint64_t)(uintptr_t)stack_base + (uint64_t)stack_bytes) & ~15ULL;
+    /* SysV entry expects RSP % 16 == 8 (as if after CALL). */
+    top -= 8ULL;
+
+    kernel_thread_slot_t *t = &kthreads[slot];
+    t->ctx.rbx = t->ctx.rbp = t->ctx.r12 = t->ctx.r13 = t->ctx.r14 = t->ctx.r15 = 0ULL;
+    t->ctx.rsp = top;
+    t->ctx.rip = (uint64_t)(uintptr_t)kernel_thread_entry_stub;
+    t->trampoline = trampoline;
+    t->entry = entry;
+    t->param = param;
+    t->tid = kthread_next_tid++;
+    t->exit_code = 0U;
+    t->state = KTHREAD_READY;
+    if (out_tid) *out_tid = t->tid;
+    return 0;
+}
+
+static int kthread_find_slot(uint32_t tid)
+{
+    for (uint32_t i = 0U; i < KERNEL_THREAD_MAX; ++i) {
+        if (kthreads[i].state != KTHREAD_FREE && kthreads[i].tid == tid) return (int)i;
+    }
+    return -1;
+}
+
+static void kthread_step(int slot)
+{
+    if (slot < 0 || slot >= (int)KERNEL_THREAD_MAX || kthreads[slot].state != KTHREAD_READY)
+        return;
+    const int prev = kthread_active_slot;
+    if (prev < 0) {
+        if (user_context_save(&kthread_main_ctx) == 0) {
+            kthread_active_slot = slot;
+            user_context_resume(&kthreads[slot].ctx);
+        }
+    } else {
+        if (user_context_save(&kthreads[prev].ctx) == 0) {
+            kthread_active_slot = slot;
+            user_context_resume(&kthreads[slot].ctx);
+        }
+    }
+}
+
+void kernel_thread_yield(void)
+{
+    if (kthread_active_slot >= 0) {
+        /* Worker yields back to main thread (or next ready sibling). */
+        const int cur = kthread_active_slot;
+        int next = -1;
+        for (uint32_t step = 1U; step < KERNEL_THREAD_MAX; ++step) {
+            const uint32_t idx = ((uint32_t)cur + step) % KERNEL_THREAD_MAX;
+            if (kthreads[idx].state == KTHREAD_READY) { next = (int)idx; break; }
+        }
+        if (user_context_save(&kthreads[cur].ctx) == 0) {
+            if (next >= 0) {
+                kthread_active_slot = next;
+                user_context_resume(&kthreads[next].ctx);
+            } else {
+                kthread_active_slot = -1;
+                user_context_resume(&kthread_main_ctx);
+            }
+        }
+        return;
+    }
+    /* Main thread yields one turn to the first ready worker. */
+    for (uint32_t i = 0U; i < KERNEL_THREAD_MAX; ++i) {
+        if (kthreads[i].state == KTHREAD_READY) {
+            kthread_step((int)i);
+            break;
+        }
+    }
+}
+
+int kernel_thread_join(uint32_t tid, uint32_t timeout_ms, uint32_t *out_exit_code)
+{
+    const int slot = kthread_find_slot(tid);
+    if (slot < 0) return -USER_EINVAL;
+    const uint64_t deadline = (timeout_ms == 0xFFFFFFFFU)
+                            ? ~0ULL
+                            : g_ticks + ((uint64_t)timeout_ms + MS_PER_TICK - 1ULL) / MS_PER_TICK;
+    while (kthreads[slot].state == KTHREAD_READY) {
+        if (timeout_ms == 0U || g_ticks > deadline) return 1; /* timeout */
+        kthread_step(slot);
+    }
+    if (out_exit_code) *out_exit_code = kthreads[slot].exit_code;
+    return 0;
+}
+
+uint32_t kernel_thread_current_id(void)
+{
+    if (kthread_active_slot >= 0 && kthread_active_slot < (int)KERNEL_THREAD_MAX)
+        return kthreads[kthread_active_slot].tid;
+    return 1U;
+}
+
+int kernel_thread_get_exit_code(uint32_t tid, uint32_t *out_code)
+{
+    const int slot = kthread_find_slot(tid);
+    if (slot < 0) return -USER_EINVAL;
+    if (out_code) {
+        *out_code = (kthreads[slot].state == KTHREAD_DONE) ? kthreads[slot].exit_code : 259U; /* STILL_ACTIVE */
+    }
+    return 0;
+}

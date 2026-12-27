@@ -63,9 +63,10 @@ static int submit(struct nvme_queue *q,uint8_t op,uint32_t nsid,uint64_t prp1,
 }
 static int nvme_read(void*ctx,uint64_t lba,uint32_t count,void*buf){
     (void)ctx; uint8_t*out=(uint8_t*)buf;
+    if(!buf||!count||lba>=nvme_dev.sectors||count>nvme_dev.sectors-lba) return -1;
     while(count){
         uint32_t n=count>8u?8u:count;
-        if(submit(&io_q,0x02,1,data_phys,(uint32_t)lba,(uint32_t)(lba>>32),n-1u))
+        if(submit_wait(&io_q,0x02,1,data_phys,(uint32_t)lba,(uint32_t)(lba>>32),n-1u,1))
             return -1;
         uint8_t*src=(uint8_t*)(usize)data_phys;
         for(uint32_t i=0;i<n*512u;i++) out[i]=src[i];
@@ -107,6 +108,8 @@ int nvme_probe_debug(void){
     stride_bytes=4u<<(unsigned)((cap>>32)&0xFu);
     dbg("NVME_CAP ");dbg_hex(cap,16);dbg(" vs=");dbg_hex(rd(0x08),8);
     dbg(" stride=");dbg_hex(stride_bytes,2);dbg("\n");
+    if(((cap>>48)&0xFu)!=0u||((cap&0xFFFFu)+1u)<QSIZE||stride_bytes>(3u*4096u)/4u){
+        dbg("NVME_CAP_UNSUPPORTED\n");return -2;}
     uint64_t asq=page_alloc(0),acq=page_alloc(0),iosq=page_alloc(0),
              iocq=page_alloc(0);
     data_phys=page_alloc(0);
@@ -139,16 +142,18 @@ ready:
     dbg("NVME_CTRL nn=");dbg_hex(nn,8);dbg(" mn=");
     for(unsigned i=24;i<64;i++) if(id[i]>=0x20&&id[i]<0x7F) outb(0xE9u,id[i]);
     dbg("\n");
+    if(nn<1u){dbg("NVME_NO_NAMESPACE\n");return -2;}
     zero(id,4096);
     if(submit(&admin_q,0x06,1,data_phys,0,0,0)){
         dbg("NVME_IDENTIFY_NS_FAIL\n");return -2;}
     uint64_t nsze=0;
     for(unsigned i=0;i<8;i++) nsze|=(uint64_t)id[i]<<(i*8u);
     unsigned flbas=id[26]&0xFu;
-    uint32_t lbaf=((uint32_t*)id)[32u+flbas];
+    const uint8_t *lp=id+128u+flbas*4u;
+    uint32_t lbaf=(uint32_t)lp[0]|((uint32_t)lp[1]<<8)|((uint32_t)lp[2]<<16)|((uint32_t)lp[3]<<24);
     unsigned lbads=(lbaf>>16)&0xFFu;
     dbg("NVME_NS nsze=");dbg_hex(nsze,16);dbg(" lbads=");dbg_hex(lbads,2);dbg("\n");
-    if(lbads!=9u){dbg("NVME_SECTOR_SIZE_UNSUPPORTED\n");return -2;}
+    if(!nsze||lbads!=9u){dbg("NVME_SECTOR_SIZE_UNSUPPORTED\n");return -2;}
     if(submit(&admin_q,0x05,0,iocq,1u|((QSIZE-1u)<<16),1u,0)){
         dbg("NVME_CREATE_CQ_FAIL\n");return -2;}
     if(submit(&admin_q,0x01,0,iosq,1u|((QSIZE-1u)<<16),1u|(1u<<16),0)){

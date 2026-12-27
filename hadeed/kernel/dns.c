@@ -158,6 +158,7 @@ static void accept_answer(dns_query_t *q, net_iface_t *iface, const uint8_t *msg
 static void start_tcp(dns_query_t *q, net_iface_t *iface, uint32_t now_ms)
 {
     (void)net_udp_unbind(iface, q->local_port);
+    q->local_port = 0U;
     if (!q->tcp) { fail(q, iface, DNS_FAIL_TCP); return; }
     q->over_tcp = true;
     q->have = 0U;

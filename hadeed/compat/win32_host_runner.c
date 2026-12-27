@@ -208,6 +208,11 @@ static const win32_export_entry_t *lookup_export_local(
         win32_user32_exports,
         win32_user32_text_exports,
         win32_more_exports,
+        win32_extra_dlls1_exports,
+        win32_shlwapi_exports,
+        win32_shell32_exports,
+        win32_msvcp60_exports,
+        win32_media_net_exports,
         win32_gdi32_exports,
         win32_msvcrt_exports
     };

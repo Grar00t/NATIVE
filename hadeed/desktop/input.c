@@ -222,6 +222,19 @@ int desktop_input_pending(void)
            input_queue_key_count(&queue) || input_queue_mouse_count(&queue);
 }
 
+void desktop_input_set_bounds(struct desktop_input *state,
+                              unsigned width, unsigned height)
+{
+    input_width = width ? width : 1U;
+    input_height = height ? height : 1U;
+    if (state) {
+        if (state->x >= (int)input_width) state->x = (int)input_width - 1;
+        if (state->y >= (int)input_height) state->y = (int)input_height - 1;
+        if (state->x < 0) state->x = 0;
+        if (state->y < 0) state->y = 0;
+    }
+}
+
 void desktop_input_poll(struct desktop_input *state)
 {
     unsigned long flags;

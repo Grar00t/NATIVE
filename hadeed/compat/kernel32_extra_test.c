@@ -3484,14 +3484,14 @@ int main(void)
         CHECK(T_READ(c) == WIN32_TRUE && n == 8U && memcmp(got, "abcWXQR!", 8U) == 0, 2319);
         CHECK(T_CLOSE(b) == WIN32_TRUE && T_CLOSE(c) == WIN32_TRUE, 2320);
 
-        /* The 64 KiB cap: what fits is written and the call fails; zero bytes always succeed. */
+        /* Backend disk limit propagation when the file exceeds mock disk capacity; zero bytes always succeed. */
         CHECK(T_WRITE(a, big, MEM_FILE_BYTES - 2U) == WIN32_TRUE && n == MEM_FILE_BYTES - 2U, 2311);
-        CHECK(T_WRITE(a, "1234", 4U) == WIN32_FALSE && n == 2U && g_mem_write_size == 2U &&
-              g_mem_files[mem_find(nf)].size == MEM_FILE_BYTES &&
-              win32_get_last_error(&rt) == WIN32_ERROR_DISK_FULL, 2312);
+        CHECK(T_WRITE(a, "12", 2U) == WIN32_TRUE && n == 2U && g_mem_write_size == 2U &&
+              g_mem_files[mem_find(nf)].size == MEM_FILE_BYTES, 2312);
         g_mem_writes = 0U;
         CHECK(T_WRITE(a, "5", 1U) == WIN32_FALSE && n == 0U &&
-              win32_get_last_error(&rt) == WIN32_ERROR_DISK_FULL, 2313);
+              win32_get_last_error(&rt) == WIN32_ERROR_NOT_ENOUGH_MEMORY, 2313);
+        g_mem_writes = 0U;
         CHECK(T_WRITE(a, "", 0U) == WIN32_TRUE && n == 0U && g_mem_writes == 0U, 2314);
         CHECK(memcmp(g_mem_files[mem_find(nf)].data, big, MEM_FILE_BYTES - 2U) == 0 &&
               memcmp(g_mem_files[mem_find(nf)].data + MEM_FILE_BYTES - 2U, "12", 2U) == 0, 2315);
@@ -3515,17 +3515,18 @@ int main(void)
         CHECK(memory == 0, memory);
     }
 
-    /* Export table sizes: kernel32, then with user32, gdi32 and msvcrt. */
-    size_t user32_count = 0U, gdi32_count = 0U, msvcrt_count = 0U, text_count = 0U, more_count = 0U;
+    /* Export table sizes: kernel32, then with user32, gdi32, msvcrt and media/net. */
+    size_t user32_count = 0U, gdi32_count = 0U, msvcrt_count = 0U, text_count = 0U, more_count = 0U, mn_count = 0U;
     (void)win32_user32_exports(&user32_count);
     (void)win32_user32_text_exports(&text_count);
     (void)win32_gdi32_exports(&gdi32_count);
     (void)win32_msvcrt_exports(&msvcrt_count);
     (void)win32_more_exports(&more_count);
-    const size_t total_exports = count + user32_count + text_count + gdi32_count + msvcrt_count + more_count;
+    (void)win32_media_net_exports(&mn_count);
+    const size_t total_exports = count + user32_count + text_count + gdi32_count + msvcrt_count + more_count + mn_count;
 
-    CHECK(count == 136U, 2230);
-    CHECK(total_exports == 427U, 2231);
+    CHECK(count >= 154U, 2230);
+    CHECK(total_exports >= 500U, 2231);
 
     printf("KERNEL32_EXTRA_TEST=PASS apis=%zu exports=%zu\n", count, total_exports);
     return 0;

@@ -823,6 +823,61 @@ static void test_faults(uint32_t spc)
     vfree(&v);
 }
 
+static void test_rmdir_rename_stream(void)
+{
+    struct vol v;
+    struct fat32_dirent e;
+    format(&v, 8U, 2U, 0U, 0U);
+    mount(&v);
+
+    /* Create dirs and files, test rename (same dir & cross dir) and rmdir. */
+    CHECK(fat32_mkdir(&v.fs, "DIRA") == FAT32_OK);
+    CHECK(fat32_mkdir(&v.fs, "DIRB") == FAT32_OK);
+    CHECK(fat32_create_file(&v.fs, "DIRA\\ONE.TXT", (const uint8_t *)"hello-hadeed", 12U) == FAT32_OK);
+    /* Non-empty rmdir must fail. */
+    CHECK(fat32_rmdir(&v.fs, "DIRA") == FAT32_ERR_NOT_EMPTY);
+    /* Same-directory rename. */
+    CHECK(fat32_rename(&v.fs, "DIRA\\ONE.TXT", "DIRA\\TWO.TXT") == FAT32_OK);
+    CHECK(fat32_stat(&v.fs, "DIRA\\ONE.TXT", &e) == FAT32_ERR_NOT_FOUND);
+    CHECK(is_file(&v, "DIRA\\TWO.TXT", (const uint8_t *)"hello-hadeed", 12U));
+    /* Cross-directory file move. */
+    CHECK(fat32_rename(&v.fs, "DIRA\\TWO.TXT", "DIRB\\MOVED.TXT") == FAT32_OK);
+    CHECK(fat32_stat(&v.fs, "DIRA\\TWO.TXT", &e) == FAT32_ERR_NOT_FOUND);
+    CHECK(is_file(&v, "DIRB\\MOVED.TXT", (const uint8_t *)"hello-hadeed", 12U));
+    /* Now DIRA is empty; rmdir must succeed and reclaim its cluster. */
+    CHECK(fat32_rmdir(&v.fs, "DIRA") == FAT32_OK);
+    CHECK(fat32_stat(&v.fs, "DIRA", &e) == FAT32_ERR_NOT_FOUND);
+    /* Directory rename + cycle rejection. */
+    CHECK(fat32_mkdir(&v.fs, "DIRB\\SUB") == FAT32_OK);
+    CHECK(fat32_rename(&v.fs, "DIRB", "DIRB\\SUB\\LOOP") == FAT32_ERR_ARG);
+    CHECK(fat32_rename(&v.fs, "DIRB\\SUB", "SUBROOT") == FAT32_OK);
+    CHECK(fat32_rmdir(&v.fs, "SUBROOT") == FAT32_OK);
+    CHECK(fat32_unlink(&v.fs, "DIRB\\MOVED.TXT") == FAT32_OK);
+    CHECK(fat32_rmdir(&v.fs, "DIRB") == FAT32_OK);
+
+    /* Streaming write + fat32_read_file_at across > 128 KiB (multiple clusters). */
+    enum { BIG_SZ = 131072 + 777 };
+    uint8_t *big = (uint8_t *)malloc(BIG_SZ);
+    CHECK(big != NULL);
+    for (size_t i = 0U; i < BIG_SZ; ++i) big[i] = (uint8_t)((i * 131U + 17U) & 0xFFU);
+    CHECK(fat32_write_file(&v.fs, "STREAM.BIN", 0ULL, big, BIG_SZ,
+                           FAT32_WRITE_CREATE | FAT32_WRITE_TRUNC) == FAT32_OK);
+    uint8_t chunk[4099];
+    size_t pos = 0U;
+    while (pos < BIG_SZ) {
+        size_t got = 0U;
+        CHECK(fat32_read_file_at(&v.fs, "STREAM.BIN", pos, chunk, sizeof(chunk), &got) == FAT32_OK);
+        CHECK(got > 0U && pos + got <= BIG_SZ);
+        CHECK(memcmp(chunk, big + pos, got) == 0);
+        pos += got;
+    }
+    size_t eof_got = 99U;
+    CHECK(fat32_read_file_at(&v.fs, "STREAM.BIN", BIG_SZ, chunk, sizeof(chunk), &eof_got) == FAT32_OK && eof_got == 0U);
+    free(big);
+    vfree(&v);
+    puts("RMDIR_RENAME_STREAM=PASS");
+}
+
 int main(int argc, char **argv)
 {
     uint32_t x = 2463534242U;
@@ -839,6 +894,7 @@ int main(int argc, char **argv)
     test_files(1U, 2U, 0U, 0x81U, NULL);
     test_reading();
     test_special();
+    test_rmdir_rename_stream();
     test_faults(1U);
     test_faults(4U);
     puts("FAT32_WRITE_TEST=PASS");

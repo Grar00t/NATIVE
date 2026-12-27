@@ -149,22 +149,37 @@ static bool wait8(uint32_t off, uint8_t bits, uint8_t value)
 
 /* ---- the chip's three indirect register spaces */
 
-static void eri_write(uint32_t address, uint32_t bytes, uint32_t v)
+static bool eri_write(uint32_t address, uint32_t bytes, uint32_t v)
 {
     wr32(REG_ERI_DATA, v);
     wr32(REG_ERI_ADDRESS, FLAG_BUSY | bytes | address);
-    (void)wait32(REG_ERI_ADDRESS, FLAG_BUSY, 0U);
+    return wait32(REG_ERI_ADDRESS, FLAG_BUSY, 0U);
+}
+
+static bool eri_read_checked(uint32_t address, uint32_t *out)
+{
+    wr32(REG_ERI_ADDRESS, ERI_ALL_BYTES | address);
+    if (!wait32(REG_ERI_ADDRESS, FLAG_BUSY, FLAG_BUSY)) {
+        return false;
+    }
+    if (out) *out = rd32(REG_ERI_DATA);
+    return true;
 }
 
 static uint32_t eri_read(uint32_t address)
 {
-    wr32(REG_ERI_ADDRESS, ERI_ALL_BYTES | address);
-    return wait32(REG_ERI_ADDRESS, FLAG_BUSY, FLAG_BUSY) ? rd32(REG_ERI_DATA) : 0xffffffffU;
+    uint32_t v = 0xffffffffU;
+    (void)eri_read_checked(address, &v);
+    return v;
 }
 
 static void eri_change(uint32_t address, uint32_t clear, uint32_t set)
 {
-    eri_write(address, ERI_ALL_BYTES, (eri_read(address) & ~clear) | set);
+    uint32_t v = 0U;
+    if (!eri_read_checked(address, &v)) {
+        return;
+    }
+    (void)eri_write(address, ERI_ALL_BYTES, (v & ~clear) | set);
 }
 
 static void mac_ocp_write(uint32_t reg, uint32_t v)

@@ -13,7 +13,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define NATIVE_OBJ_POOL_SIZE 128U
+#define NATIVE_OBJ_POOL_SIZE 192U
 #define NATIVE_OBJ_NAME_MAX 64U
 #define NATIVE_OBJ_SUBSYSTEM_MAX 16U
 #define NATIVE_OBJ_MAC_LEN 6U
@@ -31,12 +31,18 @@ typedef enum {
     NATIVE_OBJ_KIND_WINDOW,
     NATIVE_OBJ_KIND_NET_ADAPTER,
     NATIVE_OBJ_KIND_ERROR,
+    NATIVE_OBJ_KIND_CONSOLE,
+    NATIVE_OBJ_KIND_SOCKET,
+    NATIVE_OBJ_KIND_THREAD,
     NATIVE_OBJ_KIND_COUNT
 } native_obj_kind_t;
 
 typedef struct {
     uint64_t size_bytes;
+    uint64_t offset;
     uint32_t first_cluster;
+    uint32_t access;
+    uint32_t share_mode;
     uint8_t drive_letter;
     bool is_directory;
     bool read_only;
@@ -80,12 +86,33 @@ typedef struct {
     char subsystem[NATIVE_OBJ_SUBSYSTEM_MAX];
 } native_obj_error_t;
 
+typedef struct {
+    uint32_t stream_id; /* 0=stdin, 1=stdout, 2=stderr */
+    uint32_t mode;
+} native_obj_console_t;
+
+typedef struct {
+    int32_t tcp_id;
+    uint32_t remote_ipv4;
+    uint16_t remote_port;
+    bool connected;
+} native_obj_socket_t;
+
+typedef struct {
+    uint32_t tid;
+    uint32_t exit_code;
+    bool finished;
+} native_obj_thread_t;
+
 typedef union {
     native_obj_file_t file;
     native_obj_device_t device;
     native_obj_window_t window;
     native_obj_net_t net;
     native_obj_error_t error;
+    native_obj_console_t console;
+    native_obj_socket_t socket;
+    native_obj_thread_t thread;
 } native_obj_attr_t;
 
 typedef struct {
@@ -99,6 +126,7 @@ void native_object_system_init(void);
 native_object_t *native_object_alloc(native_obj_kind_t kind, const char *name);
 bool native_object_free(native_object_t *obj);
 native_object_t *native_object_get_by_id(uint32_t id);
+native_object_t *native_object_at(uint32_t index);
 uint32_t native_object_live_count(void);
 
 #endif /* HADEED_KERNEL_NATIVE_OBJECT_H */

@@ -593,6 +593,88 @@ int fat32_read_file(
     return FAT32_OK;
 }
 
+int fat32_read_file_at(
+    const struct fat32_fs *fs,
+    const char            *path,
+    uint64_t               offset,
+    uint8_t               *out_buf,
+    size_t                 max_bytes,
+    size_t                *out_read
+)
+{
+    if (!fs || !path || !out_read) return FAT32_ERR_ARG;
+    *out_read = 0U;
+
+    struct fat32_dirent ent;
+    const int rc = resolve_path(fs, path, &ent);
+    if (rc != FAT32_OK) return rc;
+    if ((ent.attr & FAT32_ATTR_DIRECTORY) != 0U) return FAT32_ERR_IS_DIR;
+
+    const uint64_t total = (uint64_t)ent.size;
+    if (offset >= total || max_bytes == 0U) return FAT32_OK;
+    if (!out_buf) return FAT32_ERR_ARG;
+    if (ent.first_cluster < 2U) return FAT32_ERR_CORRUPT_FAT;
+
+    const uint64_t avail = total - offset;
+    const size_t want = (avail < (uint64_t)max_bytes) ? (size_t)avail : max_bytes;
+    const uint64_t cluster_bytes = (uint64_t)fs->sectors_per_cluster * FAT32_SECTOR_SIZE;
+    const uint64_t skip_clusters = offset / cluster_bytes;
+    uint64_t in_cluster_off = offset % cluster_bytes;
+
+    uint32_t cluster = ent.first_cluster;
+    uint32_t tortoise = ent.first_cluster;
+    uint32_t steps = 0U;
+
+    for (uint64_t skip = 0ULL; skip < skip_clusters; ++skip) {
+        if (cluster >= FAT32_EOC_MIN) return FAT32_ERR_CORRUPT_FAT;
+        if (++steps > fs->total_clusters || !cluster_valid(fs, cluster)) return FAT32_ERR_CORRUPT_FAT;
+        const int nrc = fat32_next_cluster(fs, cluster, &cluster);
+        if (nrc != FAT32_OK) return nrc;
+        if ((steps & 1U) == 0U) {
+            const int trc = fat32_next_cluster(fs, tortoise, &tortoise);
+            if (trc != FAT32_OK) return trc;
+            if (cluster < FAT32_EOC_MIN && cluster == tortoise) return FAT32_ERR_CORRUPT_FAT;
+        }
+    }
+
+    uint8_t sec[FAT32_SECTOR_SIZE];
+    size_t copied = 0U;
+    while (copied < want) {
+        if (cluster >= FAT32_EOC_MIN) return FAT32_ERR_CORRUPT_FAT;
+        if (++steps > fs->total_clusters || !cluster_valid(fs, cluster)) return FAT32_ERR_CORRUPT_FAT;
+
+        const uint64_t base_lba = cluster_to_lba(fs, cluster);
+        uint32_t s = (uint32_t)(in_cluster_off / FAT32_SECTOR_SIZE);
+        size_t sec_off = (size_t)(in_cluster_off % FAT32_SECTOR_SIZE);
+        in_cluster_off = 0ULL;
+
+        for (; s < fs->sectors_per_cluster && copied < want; ++s) {
+            if (fs->read_sector(fs->ctx, base_lba + s, sec) != 0) return FAT32_ERR_IO;
+            const size_t sec_avail = FAT32_SECTOR_SIZE - sec_off;
+            const size_t rem = want - copied;
+            const size_t take = (rem < sec_avail) ? rem : sec_avail;
+            for (size_t i = 0U; i < take; ++i) {
+                out_buf[copied + i] = sec[sec_off + i];
+            }
+            copied += take;
+            sec_off = 0U;
+        }
+
+        if (copied < want) {
+            const int nrc = fat32_next_cluster(fs, cluster, &cluster);
+            if (nrc != FAT32_OK) return nrc;
+            if ((steps & 1U) == 0U) {
+                const int trc = fat32_next_cluster(fs, tortoise, &tortoise);
+                if (trc != FAT32_OK) return trc;
+                if (cluster < FAT32_EOC_MIN && cluster == tortoise) return FAT32_ERR_CORRUPT_FAT;
+            }
+        }
+    }
+
+    *out_read = copied;
+    return FAT32_OK;
+}
+
 /* ---- Write path ----
  * Order on disk: payload and zeroed clusters, FAT entries, device flush,
  * directory entry, FSInfo, device flush. Until the directory entry is
@@ -1492,6 +1574,149 @@ int fat32_unlink(const struct fat32_fs *fs, const char *path)
     rc = txn_free_chain(&t, target.entry.first_cluster);
     const int frc = txn_finish(&t);
     return rc != FAT32_OK ? rc : frc;
+}
+
+/* Returns FAT32_OK when directory cluster chain holds only '.', '..', LFN, or
+ * deleted entries; FAT32_ERR_NOT_EMPTY if any live child exists. */
+static int dir_check_empty(const struct fat32_fs *fs, uint32_t first_cluster)
+{
+    uint32_t cluster = first_cluster;
+    uint32_t steps = 0U;
+    uint8_t sec[FAT32_SECTOR_SIZE];
+    if (first_cluster < 2U) return FAT32_OK;
+    while (cluster < FAT32_EOC_MIN) {
+        if (++steps > fs->total_clusters || !cluster_valid(fs, cluster)) {
+            return FAT32_ERR_CORRUPT_FAT;
+        }
+        const uint64_t base = cluster_to_lba(fs, cluster);
+        for (uint32_t s = 0U; s < fs->sectors_per_cluster; ++s) {
+            const int rc = read_sector_checked(fs, base + s, sec);
+            if (rc != FAT32_OK) return rc;
+            for (uint32_t off = 0U; off < FAT32_SECTOR_SIZE; off += 32U) {
+                const uint8_t b0 = sec[off];
+                if (b0 == 0x00U) return FAT32_OK;
+                if (b0 == 0xE5U) continue;
+                const uint8_t attr = sec[off + 11U];
+                if (attr == FAT32_ATTR_LFN) continue;
+                if ((attr & FAT32_ATTR_VOLUME_ID) != 0U) continue;
+                /* Ignore '.' and '..' short entries. */
+                if (b0 == '.' && sec[off + 2U] == ' ' &&
+                    (sec[off + 1U] == ' ' || sec[off + 1U] == '.')) {
+                    int pad_ok = 1;
+                    for (uint32_t k = 3U; k < 11U; ++k) {
+                        if (sec[off + k] != ' ') { pad_ok = 0; break; }
+                    }
+                    if (pad_ok) continue;
+                }
+                return FAT32_ERR_NOT_EMPTY;
+            }
+        }
+        uint32_t next = 0U;
+        const int frc = fat_entry_read(fs, cluster, &next);
+        if (frc != FAT32_OK) return frc;
+        cluster = next;
+    }
+    return FAT32_OK;
+}
+
+int fat32_rmdir(const struct fat32_fs *fs, const char *path)
+{
+    struct target target;
+    struct wtxn t;
+    uint32_t have = 0U, tail = 0U, eoc = 0U;
+
+    int rc = find_target(fs, path, &target);
+    if (rc != FAT32_OK) return rc;
+    if (!target.found) return target.scan.label_found ? FAT32_ERR_READ_ONLY : FAT32_ERR_NOT_FOUND;
+    if ((target.entry.attr & FAT32_ATTR_DIRECTORY) == 0U) return FAT32_ERR_NOT_DIR;
+    if ((target.entry.attr & FAT32_ATTR_READ_ONLY) != 0U) return FAT32_ERR_READ_ONLY;
+    if (target.entry.first_cluster == fs->root_cluster) return FAT32_ERR_ARG;
+    rc = dir_check_empty(fs, target.entry.first_cluster);
+    if (rc == FAT32_OK) rc = chain_measure(fs, target.entry.first_cluster, &have, &tail, &eoc);
+    if (rc == FAT32_OK) rc = txn_begin(&t, fs);
+    if (rc == FAT32_OK) rc = erase_entries(fs, &target.scan);
+    if (rc != FAT32_OK) return rc;
+    rc = txn_free_chain(&t, target.entry.first_cluster);
+    const int frc = txn_finish(&t);
+    return rc != FAT32_OK ? rc : frc;
+}
+
+int fat32_rename(const struct fat32_fs *fs, const char *old_path, const char *new_path)
+{
+    struct target src, dst;
+    struct wtxn t;
+    uint8_t ent[32];
+
+    if (!fs || !old_path || !new_path) return FAT32_ERR_ARG;
+    if (!fs->write_sector) return FAT32_ERR_READ_ONLY;
+    int rc = find_target(fs, old_path, &src);
+    if (rc != FAT32_OK) return rc;
+    if (!src.found) return FAT32_ERR_NOT_FOUND;
+    if ((src.entry.attr & FAT32_ATTR_READ_ONLY) != 0U) return FAT32_ERR_READ_ONLY;
+    if ((src.entry.attr & FAT32_ATTR_DIRECTORY) != 0U &&
+        src.entry.first_cluster == fs->root_cluster)
+        return FAT32_ERR_ARG;
+
+    rc = find_target(fs, new_path, &dst);
+    if (rc != FAT32_OK) return rc;
+    if (dst.found) {
+        if (src.parent == dst.parent && src.scan.cur_lba == dst.scan.cur_lba &&
+            src.scan.cur_off == dst.scan.cur_off)
+            return FAT32_OK;
+        return FAT32_ERR_EXISTS;
+    }
+    if (dst.name_rc != FAT32_OK) return dst.name_rc;
+    if (dst.scan.label_found) return FAT32_ERR_EXISTS;
+
+    /* Reject moving a directory into itself or one of its descendants. */
+    if ((src.entry.attr & FAT32_ATTR_DIRECTORY) != 0U && src.parent != dst.parent) {
+        uint32_t walk = dst.parent;
+        uint32_t guard = 0U;
+        uint8_t sec[FAT32_SECTOR_SIZE];
+        while (walk >= 2U && walk != fs->root_cluster && guard++ < fs->total_clusters) {
+            if (walk == src.entry.first_cluster) return FAT32_ERR_ARG;
+            if (read_sector_checked(fs, cluster_to_lba(fs, walk), sec) != FAT32_OK) break;
+            if (sec[32] != '.' || sec[33] != '.') break;
+            const uint32_t up = ((uint32_t)rd16_le(sec + 32U + 20U) << 16U) |
+                                (uint32_t)rd16_le(sec + 32U + 26U);
+            if (up == 0U || up == walk) break;
+            walk = up;
+        }
+    }
+
+    bytes_copy(ent, src.scan.raw, 32U);
+    bytes_copy(ent, dst.short11, 11U);
+
+    rc = require_free(fs, dst.scan.free_found ? 0U : 1U);
+    if (rc == FAT32_OK) rc = txn_begin(&t, fs);
+    if (rc != FAT32_OK) return rc;
+    rc = txn_slot(&t, &dst);
+    if (rc != FAT32_OK) {
+        txn_rollback(&t);
+        return rc;
+    }
+    /* Publish the new directory entry first so the target never vanishes on crash. */
+    rc = txn_publish(&t, dst.scan.free_lba, dst.scan.free_off, ent, dst.scan.free_was_end);
+    if (rc != FAT32_OK) return rc;
+
+    rc = erase_entries(fs, &src.scan);
+    if (rc != FAT32_OK) return rc;
+
+    /* Update '..' when moving a directory to a different parent. */
+    if ((src.entry.attr & FAT32_ATTR_DIRECTORY) != 0U && src.parent != dst.parent &&
+        cluster_valid(fs, src.entry.first_cluster)) {
+        uint8_t sec[FAT32_SECTOR_SIZE];
+        const uint64_t lba = cluster_to_lba(fs, src.entry.first_cluster);
+        if (read_sector_checked(fs, lba, sec) == FAT32_OK &&
+            sec[32] == '.' && sec[33] == '.') {
+            const uint32_t new_parent = (dst.parent == fs->root_cluster) ? 0U : dst.parent;
+            wr16_le(sec + 32U + 20U, (uint16_t)(new_parent >> 16U));
+            wr16_le(sec + 32U + 26U, (uint16_t)(new_parent & 0xFFFFU));
+            rc = write_sector_checked(fs, lba, sec);
+            if (rc == FAT32_OK) rc = device_flush(fs);
+        }
+    }
+    return rc;
 }
 
 int fat32_sync(const struct fat32_fs *fs)

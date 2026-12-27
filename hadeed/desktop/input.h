@@ -165,6 +165,8 @@ struct desktop_input {
 
 int desktop_input_init(struct desktop_input *state,
                        unsigned width, unsigned height);
+void desktop_input_set_bounds(struct desktop_input *state,
+                              unsigned width, unsigned height);
 /* Routes IRQ1 and IRQ12 to the input queue. Call with interrupts off, after
  * idt_install and pic_remap_irq0. */
 void desktop_input_irq_enable(void);

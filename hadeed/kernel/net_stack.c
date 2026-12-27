@@ -238,6 +238,8 @@ static bool next_hop_mac(net_iface_t *iface, uint32_t dst, uint8_t mac[NET_MAC_L
     }
     const uint32_t hop =
         ((dst ^ iface->ip) & iface->netmask) == 0U ? dst : iface->gateway;
+    if (hop == 0U)
+        return false;
     if (net_arp_lookup(iface, hop, mac))
         return true;
     if (iface->has_clock && iface->arp_pending_ip == hop &&

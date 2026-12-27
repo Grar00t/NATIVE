@@ -20,7 +20,8 @@ enum fat32_err {
     FAT32_ERR_READ_ONLY,
     FAT32_ERR_EXISTS,
     FAT32_ERR_NO_SPACE,
-    FAT32_ERR_BAD_NAME
+    FAT32_ERR_BAD_NAME,
+    FAT32_ERR_NOT_EMPTY
 };
 
 typedef int (*fat32_read_sector_fn)(void *ctx, uint64_t lba, uint8_t *buf512);
@@ -94,6 +95,16 @@ int fat32_read_file(
     size_t                 buf_cap,
     size_t                *out_size
 );
+/* Streaming read of up to max_bytes starting at byte offset. Returns FAT32_OK
+ * with *out_read == 0 when offset is at or past EOF. */
+int fat32_read_file_at(
+    const struct fat32_fs *fs,
+    const char            *path,
+    uint64_t               offset,
+    uint8_t               *out_buf,
+    size_t                 max_bytes,
+    size_t                *out_read
+);
 
 /* The device cache flush, called with the mount's ctx. Set it right after
  * fat32_mount_rw; without one, ordering relies on the device alone. */
@@ -128,6 +139,8 @@ int fat32_create_file(
 );
 
 int fat32_mkdir(const struct fat32_fs *fs, const char *path);
+int fat32_rmdir(const struct fat32_fs *fs, const char *path);
+int fat32_rename(const struct fat32_fs *fs, const char *old_path, const char *new_path);
 int fat32_unlink(const struct fat32_fs *fs, const char *path);
 int fat32_sync(const struct fat32_fs *fs);
 

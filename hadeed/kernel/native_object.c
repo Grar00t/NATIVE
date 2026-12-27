@@ -78,6 +78,14 @@ native_object_t *native_object_get_by_id(uint32_t id)
     return obj;
 }
 
+native_object_t *native_object_at(uint32_t index)
+{
+    if (index >= NATIVE_OBJ_POOL_SIZE)
+        return NULL;
+    native_object_t *obj = &g_object_pool[index];
+    return obj->kind == NATIVE_OBJ_KIND_FREE ? NULL : obj;
+}
+
 uint32_t native_object_live_count(void)
 {
     return g_live_objects;

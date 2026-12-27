@@ -41,7 +41,7 @@ SHEEN_HOST_OBJS := $(addprefix $(BUILD)/sheenbidi-host/,$(SHEEN_SRCS:.c=.o))
 SHEEN_FREE_OBJS := $(addprefix $(BUILD)/sheenbidi-free/,$(SHEEN_SRCS:.c=.o))
 
 WIN32_SRCS := win32_dispatch.c kernel32_stubs.c kernel32_extra.c user32_gdi_bridge.c user32_controls.c user32_text.c gdi32_draw.c msvcrt_stubs.c win32_crt_more.c \
-              win32_extra_dlls1.c win32_shlwapi.c win32_shell32.c win32_msvcp60.c
+              win32_extra_dlls1.c win32_shlwapi.c win32_shell32.c win32_msvcp60.c win32_media_net.c
 WIN32_HDRS := user32_internal.h win32_abi.h win32_dispatch.h win32_internal.h kernel32_extra.h
 WIN32_WRAP_LDFLAGS :=
 
@@ -182,10 +182,10 @@ $(BUILD)/win32_e2e_test: win32_e2e_test.c $(WIN32_SRCS) $(WIN32_HDRS) mem_pool.c
 	    $(BUILD)/text_host.o $(BUILD)/media_host.o $(SHEEN_HOST_OBJS) $(WIN32_WRAP_LDFLAGS) -o $@
 
 $(BUILD)/kernel32_extra_test: kernel32_extra_test.c kernel32_extra.c kernel32_stubs.c win32_dispatch.c \
-                              user32_gdi_bridge.c user32_controls.c user32_text.c gdi32_draw.c msvcrt_stubs.c win32_crt_more.c win32_extra_dlls1.c win32_shlwapi.c win32_shell32.c win32_msvcp60.c mem_pool.c pe_loader.c pe_page_permissions.c $(HDRS) $(WIN32_HDRS) \
+                              user32_gdi_bridge.c user32_controls.c user32_text.c gdi32_draw.c msvcrt_stubs.c win32_crt_more.c win32_extra_dlls1.c win32_shlwapi.c win32_shell32.c win32_msvcp60.c win32_media_net.c mem_pool.c pe_loader.c pe_page_permissions.c $(HDRS) $(WIN32_HDRS) \
                               $(BUILD)/scrub_avx512.o $(BUILD)/win32_trampoline.o Makefile | $(BUILD)
 	$(CC) $(HOST_CFLAGS) -I. kernel32_extra_test.c win32_dispatch.c kernel32_stubs.c kernel32_extra.c \
-	    user32_gdi_bridge.c user32_controls.c user32_text.c gdi32_draw.c msvcrt_stubs.c win32_crt_more.c win32_extra_dlls1.c win32_shlwapi.c win32_shell32.c win32_msvcp60.c mem_pool.c pe_loader.c pe_page_permissions.c $(BUILD)/scrub_avx512.o $(BUILD)/win32_trampoline.o \
+	    user32_gdi_bridge.c user32_controls.c user32_text.c gdi32_draw.c msvcrt_stubs.c win32_crt_more.c win32_extra_dlls1.c win32_shlwapi.c win32_shell32.c win32_msvcp60.c win32_media_net.c mem_pool.c pe_loader.c pe_page_permissions.c $(BUILD)/scrub_avx512.o $(BUILD)/win32_trampoline.o \
 	    $(WIN32_WRAP_LDFLAGS) -o $@
 
 $(BUILD)/win32_host_runner: win32_host_runner.c $(WIN32_SRCS) $(WIN32_HDRS) mem_pool.c pe_loader.c pe_page_permissions.c $(HDRS) \
@@ -266,6 +266,9 @@ $(BUILD)/free_win32_shell32.o: win32_shell32.c $(WIN32_HDRS) $(HDRS) | $(BUILD)
 $(BUILD)/free_win32_msvcp60.o: win32_msvcp60.c $(WIN32_HDRS) $(HDRS) | $(BUILD)
 	$(CC) $(FREE_CFLAGS) -I. -c $< -o $@
 
+$(BUILD)/free_win32_media_net.o: win32_media_net.c $(WIN32_HDRS) $(HDRS) | $(BUILD)
+	$(CC) $(FREE_CFLAGS) -I. -c $< -o $@
+
 $(BUILD)/free_msvcrt_stubs.o: msvcrt_stubs.c $(WIN32_HDRS) $(HDRS) | $(BUILD)
 	$(CC) $(FREE_CFLAGS) -I. -c $< -o $@
 
@@ -285,6 +288,7 @@ WIN32_FREE_OBJS := $(BUILD)/free_mem_pool.o $(BUILD)/free_pe_loader.o $(BUILD)/f
                    $(BUILD)/free_win32_crt_more.o \
                    $(BUILD)/free_win32_extra_dlls1.o $(BUILD)/free_win32_shlwapi.o \
                    $(BUILD)/free_win32_shell32.o $(BUILD)/free_win32_msvcp60.o \
+                   $(BUILD)/free_win32_media_net.o \
                    $(BUILD)/free_msvcrt_stubs.o \
                    $(BUILD)/free_win32_e2e_test.o $(BUILD)/free_win32_elf_main.o \
                    $(BUILD)/free_text.o $(BUILD)/free_media.o $(BUILD)/sheenbidi_free.o \

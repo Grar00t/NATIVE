@@ -81,11 +81,15 @@
 #define STREAM_TAG 1U
 #define IN_STREAM_TAG 2U
 #define STREAM_FORMAT 0x4011U /* 44.1 kHz base, 16 bits, 2 channels */
-#define BDL_ENTRIES 4U
+#define BDL_ENTRIES 8U
 #define BDL_ENTRY_BYTES 4096U
 #define DMA_BYTES (BDL_ENTRIES * BDL_ENTRY_BYTES)
+#define DMA_PAGES_ORDER 3U /* 8 * 4 KiB = 32 KiB (~186 ms at 44.1 kHz stereo s16) */
 #define DMA_GUARD_BYTES 256U
+#define SD_STS_BCIS 0x04U
 #define SPIN_LIMIT 2000000U
+
+extern volatile unsigned long g_ticks;
 
 typedef struct {
     uint64_t addr;
@@ -104,11 +108,13 @@ static uint8_t codec;
 static uint32_t sd;
 static uint8_t *dma;
 static uint32_t last_lpib;
+static uint64_t last_pump_tick;
 static uint64_t played_bytes, filled_bytes;
 static bool running;
 static uint32_t sd_in;
 static uint8_t *dma_in;
 static uint32_t in_last_lpib;
+static uint64_t in_last_tick;
 static uint64_t in_captured_bytes;
 static bool has_rx;
 static bool rx_running;
@@ -417,19 +423,20 @@ static bool stream_start(audio_ring_t *ring, unsigned gain_percent)
     w8(sd + SD_CTL, (uint8_t)(r8(sd + SD_CTL) & ~SD_CTL_SRST));
     if (!wait8(sd + SD_CTL, SD_CTL_SRST, 0U))
         return false;
-    const uint64_t bdl_phys = dma_alloc_pages(0U), dma_phys = dma_alloc_pages(2U);
+    const uint64_t bdl_phys = dma_alloc_pages(0U), dma_phys = dma_alloc_pages(DMA_PAGES_ORDER);
     if (!bdl_phys || !dma_phys)
         return false;
     volatile hda_bdl_entry_t *bdl = (volatile hda_bdl_entry_t *)(usize)bdl_phys;
     for (uint32_t i = 0; i < BDL_ENTRIES; ++i) {
         bdl[i].addr = dma_phys + (uint64_t)i * BDL_ENTRY_BYTES;
         bdl[i].len = BDL_ENTRY_BYTES;
-        bdl[i].ioc = 0U;
+        bdl[i].ioc = (i + 1U == BDL_ENTRIES) ? 1U : 0U;
     }
     dma = (uint8_t *)(usize)dma_phys;
     played_bytes = 0U;
     filled_bytes = 0U;
     last_lpib = 0U;
+    last_pump_tick = g_ticks;
     fill(ring, gain_percent, DMA_BYTES);
     w8(sd + SD_STS, 0x1cU);
     w32(sd + SD_CBL, DMA_BYTES);
@@ -456,17 +463,25 @@ int hda_init(const struct pci_device *d)
     mmio = (volatile uint8_t *)(usize)(HDA_VA + (bar & 0xfffU));
     if (!link_reset())
         return -3;
-    const uint16_t present = r16(STATESTS);
-    if (!(present & 0x7fffU))
+    const uint16_t present = r16(STATESTS) & 0x7fffU;
+    if (!present)
         return -4;
-    codec = 0U;
-    while (!(present & (1U << codec)))
-        ++codec;
     w16(STATESTS, present);
     if (!rings_start())
         return -5;
     hda_path_t path = {0};
-    if (!find_path(&path))
+    bool found_codec = false;
+    /* Scan all codecs reported in STATESTS (multi-codec systems may put HDMI
+     * on codec 0 and analog output on codec 1/2). */
+    for (uint8_t c = 0U; c < 15U; ++c) {
+        if (!(present & (1U << c))) continue;
+        codec = c;
+        if (find_path(&path)) {
+            found_codec = true;
+            break;
+        }
+    }
+    if (!found_codec)
         return -6;
     path_configure(&path);
     audio_ring_init(&prefill);
@@ -593,17 +608,18 @@ static bool in_stream_init(uint8_t afg)
     w8(sd_in + SD_CTL, (uint8_t)(r8(sd_in + SD_CTL) & ~SD_CTL_SRST));
     if (!wait8(sd_in + SD_CTL, SD_CTL_SRST, 0U))
         return false;
-    const uint64_t bdl_phys = dma_alloc_pages(0U), dma_phys = dma_alloc_pages(2U);
+    const uint64_t bdl_phys = dma_alloc_pages(0U), dma_phys = dma_alloc_pages(DMA_PAGES_ORDER);
     if (!bdl_phys || !dma_phys)
         return false;
     volatile hda_bdl_entry_t *bdl = (volatile hda_bdl_entry_t *)(usize)bdl_phys;
     for (uint32_t i = 0; i < BDL_ENTRIES; ++i) {
         bdl[i].addr = dma_phys + (uint64_t)i * BDL_ENTRY_BYTES;
         bdl[i].len = BDL_ENTRY_BYTES;
-        bdl[i].ioc = 0U;
+        bdl[i].ioc = (i + 1U == BDL_ENTRIES) ? 1U : 0U;
     }
     dma_in = (uint8_t *)(usize)dma_phys;
     in_last_lpib = 0U;
+    in_last_tick = g_ticks;
     in_captured_bytes = 0U;
     in_path_configure(&path);
     w8(sd_in + SD_STS, 0x1cU);
@@ -621,8 +637,25 @@ void hda_pump(audio_ring_t *ring, unsigned gain_percent)
     if (!running || !ring)
         return;
     const uint32_t lpib = r32(sd + SD_LPIB) % DMA_BYTES;
-    played_bytes += (lpib + DMA_BYTES - last_lpib) % DMA_BYTES;
+    const uint8_t sts = r8(sd + SD_STS);
+    if (sts & SD_STS_BCIS) w8(sd + SD_STS, SD_STS_BCIS);
+    uint64_t delta = (lpib + DMA_BYTES - last_lpib) % DMA_BYTES;
+    const uint64_t now_tick = g_ticks;
+    const uint64_t dt_ms = (now_tick >= last_pump_tick) ? (now_tick - last_pump_tick) * 10ULL : 0ULL;
+    /* Account for full DMA_BYTES wraparounds across long poll gaps (e.g. >=93 ms). */
+    const uint64_t approx_bytes = (dt_ms * AUDIO_SAMPLE_RATE * AUDIO_BYTES_PER_FRAME) / 1000ULL;
+    if (approx_bytes > delta + (DMA_BYTES / 2U)) {
+        const uint64_t full_wraps = (approx_bytes - delta + (DMA_BYTES / 2U)) / DMA_BYTES;
+        delta += full_wraps * DMA_BYTES;
+    } else if ((sts & SD_STS_BCIS) != 0U && lpib >= last_lpib && dt_ms >= 80ULL) {
+        delta += DMA_BYTES;
+    }
+    played_bytes += delta;
     last_lpib = lpib;
+    last_pump_tick = now_tick;
+    if (filled_bytes < played_bytes) {
+        filled_bytes = played_bytes;
+    }
     /* Stay one guard behind the read position: the FIFO prefetches. */
     fill(ring, gain_percent, played_bytes + DMA_BYTES - DMA_GUARD_BYTES);
 }
@@ -645,6 +678,8 @@ int hda_set_capture(bool enabled)
         return 0;
     if (enabled) {
         in_last_lpib = r32(sd_in + SD_LPIB) % DMA_BYTES;
+        in_last_tick = g_ticks;
+        w8(sd_in + SD_STS, 0x1cU);
         w8(sd_in + SD_CTL, (uint8_t)(r8(sd_in + SD_CTL) | SD_CTL_RUN));
         if (!wait8(sd_in + SD_CTL, SD_CTL_RUN, SD_CTL_RUN))
             return -2;
@@ -664,7 +699,17 @@ void hda_capture_pump(audio_ring_t *ring, uint32_t *overruns)
     if (!has_rx || !rx_running || !ring || !dma_in)
         return;
     const uint32_t lpib = r32(sd_in + SD_LPIB) % DMA_BYTES;
+    const uint8_t sts = r8(sd_in + SD_STS);
+    if (sts & SD_STS_BCIS) w8(sd_in + SD_STS, SD_STS_BCIS);
+    const uint64_t now_tick = g_ticks;
+    const uint64_t dt_ms = (now_tick >= in_last_tick) ? (now_tick - in_last_tick) * 10ULL : 0ULL;
+    in_last_tick = now_tick;
     uint32_t avail = (lpib + DMA_BYTES - in_last_lpib) % DMA_BYTES;
+    if ((sts & SD_STS_BCIS) != 0U && lpib >= in_last_lpib && dt_ms >= 80ULL) {
+        /* A full capture ring wrapped since last poll; read the full buffer and count overrun. */
+        if (overruns) *overruns += DMA_BYTES / AUDIO_BYTES_PER_FRAME;
+        avail = DMA_BYTES;
+    }
     avail -= avail % AUDIO_BYTES_PER_FRAME;
     if (avail == 0U)
         return;

@@ -7,12 +7,51 @@
 #include <string.h>
 #include <time.h>
 
+#ifdef _WIN32
+#include <windows.h>
+static double now_ms(void)
+{
+    return (double)GetTickCount64();
+}
+
+static long long dalw_getline(char **lineptr, size_t *n, FILE *stream)
+{
+    if (!lineptr || !n || !stream) return -1;
+    if (!*lineptr || *n == 0) {
+        size_t cap = 256;
+        char *buf = malloc(cap);
+        if (!buf) return -1;
+        *lineptr = buf;
+        *n = cap;
+    }
+    size_t len = 0;
+    for (;;) {
+        int c = fgetc(stream);
+        if (c == EOF) return len > 0 ? (long long)len : -1;
+        if (len + 2 > *n) {
+            size_t ncap = (*n) * 2;
+            char *nb = realloc(*lineptr, ncap);
+            if (!nb) return -1;
+            *lineptr = nb;
+            *n = ncap;
+        }
+        (*lineptr)[len++] = (char)c;
+        if (c == '\n') break;
+    }
+    (*lineptr)[len] = '\0';
+    return (long long)len;
+}
+#define getline dalw_getline
+#define dalw_fseek64 _fseeki64
+#else
 static double now_ms(void)
 {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     return t.tv_sec * 1e3 + t.tv_nsec / 1e6;
 }
+#define dalw_fseek64 fseeko
+#endif
 
 static int decimal(const char *s, uint64_t limit, uint64_t *result)
 {
@@ -322,7 +361,7 @@ static int cmd_cite(const DalwShard *shard, uint32_t id, const char *source, con
     if (!f) { perror(source); return 1; }
     int rc = 1;
     size_t *prefix = NULL;
-    if (fseeko(f, (off_t)doc.warc_offset, SEEK_SET)) { perror(source); goto done; }
+    if (dalw_fseek64(f, (off_t)doc.warc_offset, SEEK_SET)) { perror(source); goto done; }
     prefix = calloc(length, sizeof *prefix);
     if (!prefix) { fputs("cannot allocate quote matcher\n", stderr); goto done; }
     for (size_t i = 1, k = 0; i < length; ++i) {

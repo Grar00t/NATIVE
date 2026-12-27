@@ -39,14 +39,14 @@ C_SOURCES := kernel/idt.c kernel/pic.c kernel/pit.c kernel/memory.c \
              kernel/heap.c kernel/ata.c kernel/fat32.c kernel/pci.c kernel/pci_cfg.c kernel/disk.c kernel/ahci.c kernel/nvme.c kernel/virtio_blk.c kernel/delay.c kernel/acpi_power.c kernel/power.c kernel/hid_mouse.c kernel/xhci.c \
              desktop/document.c desktop/media.c desktop/shell_line.c desktop/shell_text.c desktop/main.c desktop/input.c desktop/input_decode.c desktop/wm.c desktop/window_manager.c desktop/win32_input.c desktop/pe_info.c desktop/codec_arena.c desktop/llm.c desktop/third_party_wiring.c desktop/plutovg_stubs.c \
              kernel/native_object.c tests/exclusive_harness.c tests/fat32_persist.c \
-             kernel/user_mode.c kernel/net_stack.c kernel/dhcp.c kernel/tcp.c kernel/dns.c kernel/http.c kernel/net_dev.c kernel/e1000.c kernel/rtl8168.c kernel/virtio_net.c kernel/virtio_pci.c kernel/virtio_snd.c kernel/dma.c kernel/fw_cfg.c \
+             kernel/user_mode.c kernel/net_stack.c kernel/dhcp.c kernel/tcp.c kernel/dns.c kernel/http.c kernel/tls.c kernel/net_dev.c kernel/e1000.c kernel/rtl8168.c kernel/virtio_net.c kernel/virtio_pci.c kernel/virtio_gpu.c kernel/virtio_snd.c kernel/apic.c kernel/dma.c kernel/fw_cfg.c \
              kernel/audio_ring.c kernel/audio_dev.c kernel/hda.c
 CXX_SOURCES := ui/formula.cpp ui/sheet_model.cpp ui/view.cpp ui/apps.cpp ui/viewer.cpp
 ASM_SOURCES := kernel/entry.asm kernel/isr.asm desktop/ps2_irq.asm kernel/user_entry.asm desktop/user_programs.asm
 COMPAT_C_SOURCES := compat/mem_pool.c compat/pe_loader.c compat/pe_page_permissions.c compat/test_pe_loader.c \
                     compat/win32_dispatch.c compat/kernel32_stubs.c compat/kernel32_extra.c compat/user32_gdi_bridge.c \
                     compat/user32_controls.c compat/user32_text.c compat/gdi32_draw.c compat/msvcrt_stubs.c compat/win32_crt_more.c \
-                    compat/win32_extra_dlls1.c compat/win32_shlwapi.c compat/win32_shell32.c compat/win32_msvcp60.c
+                    compat/win32_extra_dlls1.c compat/win32_shlwapi.c compat/win32_shell32.c compat/win32_msvcp60.c compat/win32_media_net.c
 COMPAT_OBJS := $(addprefix $(BUILD)/,$(COMPAT_C_SOURCES:.c=.o)) \
                $(BUILD)/compat/scrub_avx512.o $(BUILD)/compat/win32_trampoline.o
 OBJECTS := $(addprefix $(BUILD)/,$(C_SOURCES:.c=.o) $(CXX_SOURCES:.cpp=.o) $(ASM_SOURCES:.asm=.o)) $(COMPAT_OBJS)
@@ -72,7 +72,7 @@ include desktop/text/text.mk
 MINIZ_SRCS := vendor/miniz/miniz.c vendor/miniz/miniz_tdef.c vendor/miniz/miniz_tinfl.c vendor/miniz/miniz_zip.c
 MINIZ_OBJS := $(patsubst %.c,$(BUILD)/%.o,$(MINIZ_SRCS))
 $(MINIZ_OBJS): CFLAGS += -Ivendor/miniz -DMINIZ_NO_STDIO -DMINIZ_NO_TIME -DNDEBUG -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -Wno-pedantic -Wno-unused-parameter -Wno-sign-compare -Wno-unused-function
-STB_OBJS := $(BUILD)/desktop/stb_wiring.o
+STB_OBJS := $(BUILD)/desktop/stb_wiring.o $(BUILD)/desktop/stb_ttf.o
 # The language model is arithmetic: optimise it for speed and let it use SSE.
 $(BUILD)/desktop/llm.o: CFLAGS := $(filter-out -Oz -mgeneral-regs-only,$(CFLAGS)) -O3 -msse -msse2 -fno-math-errno -fno-trapping-math
 $(STB_OBJS): CFLAGS := $(filter-out -mgeneral-regs-only,$(CFLAGS)) -msse -msse2 -D_FORTIFY_SOURCE=0 -isystem vendor/stb
@@ -85,6 +85,10 @@ $(BUILD)/desktop/lexbor_port.o: CFLAGS := $(filter-out -mgeneral-regs-only,$(CFL
 $(BUILD)/desktop/archive_wiring.o: CFLAGS += -isystem vendor/miniz -DMINIZ_NO_STDIO -DMINIZ_NO_TIME
 CODEC_OBJS := $(BUILD)/desktop/lexbor_port.o $(BUILD)/desktop/archive_wiring.o
 TEXT_OBJS := $(BUILD)/desktop/text/text.o $(TEXT_GEN)/sheenbidi.o
+BEARSSL_SRCS := $(shell find vendor/bearssl/src -name '*.c')
+BEARSSL_OBJS := $(patsubst %.c,$(BUILD)/%.o,$(BEARSSL_SRCS))
+$(BEARSSL_OBJS): CFLAGS += -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -DBR_USE_URANDOM=0 -DBR_USE_GETENTROPY=0 -DBR_USE_WIN32_RAND=0 -DBR_USE_UNIX_TIME=0 -DBR_USE_WIN32_TIME=0 -DBR_AES_X86NI=0 -DBR_RDRAND=0 -DBR_64=1 -Ivendor/bearssl/inc -Ivendor/bearssl/src -Wno-pedantic -Wno-unused-parameter -Wno-sign-compare -Wno-unused-function -Wno-type-limits
+$(BUILD)/kernel/tls.o: CFLAGS += -isystem vendor/bearssl/inc
 
 $(BUILD)/desktop/main.o: CFLAGS += -Idesktop/text -I$(TEXT_GEN) -Icompat -Iui -DKERNEL_FILE_LIMIT=$(KERNEL_MAX_BYTES)UL -DDESKTOP_IMAGE_SECTORS=$(IMAGE_SECTORS)ULL
 $(BUILD)/desktop/pe_info.o: CFLAGS += -Icompat
@@ -117,9 +121,9 @@ $(BUILD)/compat/win32_trampoline.o: compat/win32_trampoline.asm
 
 $(BUILD)/desktop/input.o: desktop/input.h
 
-$(BUILD)/kernel.elf: $(OBJECTS) $(TEXT_OBJS) $(MINIZ_OBJS) $(STB_OBJS) $(LEXBOR_OBJS) $(CODEC_OBJS) desktop/linker.ld
+$(BUILD)/kernel.elf: $(OBJECTS) $(TEXT_OBJS) $(MINIZ_OBJS) $(STB_OBJS) $(LEXBOR_OBJS) $(CODEC_OBJS) $(BEARSSL_OBJS) desktop/linker.ld
 	$(LD) -m elf_x86_64 -nostdlib --build-id=none -z noexecstack --gc-sections \
-	    -T desktop/linker.ld -o $@ $(OBJECTS) $(TEXT_OBJS) $(MINIZ_OBJS) $(STB_OBJS) $(LEXBOR_OBJS) $(CODEC_OBJS)
+	    -T desktop/linker.ld -o $@ $(OBJECTS) $(TEXT_OBJS) $(MINIZ_OBJS) $(STB_OBJS) $(LEXBOR_OBJS) $(CODEC_OBJS) $(BEARSSL_OBJS)
 	@undefined=$$(nm -u $@); test -z "$$undefined" || \
 	    { echo "undefined kernel symbols: $$undefined" >&2; exit 1; }
 
@@ -245,7 +249,7 @@ ai-guard-test: tests/ai_guard_test.c desktop/ai_guard.h
 	    -fsanitize=address,undefined -fno-sanitize-recover=all tests/ai_guard_test.c -o $(BUILD)/ai-guard-test
 	$(BUILD)/ai-guard-test
 
-CODEC_HOST_SRCS := tests/codecs_test.c desktop/codec_arena.c desktop/stb_wiring.c desktop/lexbor_port.c \
+CODEC_HOST_SRCS := tests/codecs_test.c desktop/codec_arena.c desktop/stb_wiring.c desktop/stb_ttf.c desktop/lexbor_port.c \
                    desktop/archive_wiring.c
 $(BUILD)/codecs-test: $(CODEC_HOST_SRCS) desktop/codecs.h ui/hal.h
 	rm -rf $(BUILD)/codecs-host && mkdir -p $(BUILD)/codecs-host
@@ -347,8 +351,8 @@ $(BUILD)/fat32-d.img: $(BUILD)/gen-fat32-fixture $(BUILD)/gen-app-fixture build/
 	rm -f $@
 	$(BUILD)/gen-fat32-fixture $(BUILD)/hello.txt $(BUILD)/multi.bin
 	$(BUILD)/gen-app-fixture $(BUILD)/note.txt $(BUILD)/pic.qoi
-	dd if=/dev/zero of=$@ bs=512 count=69632 status=none
-	$(MKFS_FAT) -F 32 -i 44445555 -n HADEED_D -s 1 $@ >/dev/null
+	dd if=/dev/zero of=$@ bs=512 count=655360 status=none
+	$(MKFS_FAT) -F 32 -i 44445555 -n HADEED_D -s 8 $@ >/dev/null
 	mmd -i $@ ::/SUB
 	mcopy -i $@ $(BUILD)/hello.txt ::/HELLO.TXT
 	mcopy -i $@ $(BUILD)/multi.bin ::/SUB/MULTI.BIN
@@ -394,7 +398,7 @@ fat32-persist-boot: $(IMAGE) $(BUILD)/fat32-d.img $(BUILD)/fat32-persist-host
 	esac; \
 	for step in write verify; do \
 	log=$$b/fat32-persist-$$dev-$$step.log; : > $$log; \
-	timeout -k 2 $(BOOT_TEST_TIMEOUT) $(QEMU) -machine pc,accel=tcg -m 64M -vga std -nic none \
+	timeout -k 2 $(BOOT_TEST_TIMEOUT) $(QEMU) -machine pc,accel=tcg -m 256M -vga std -nic none \
 	    -drive file=$(IMAGE),format=raw,if=ide,index=0,media=disk,snapshot=on $$disk -boot c \
 	    -fw_cfg name=opt/hadeed/fat32-$$step,string=1 -display none -serial none -monitor none \
 	    -debugcon file:$$log -global isa-debugcon.iobase=0xe9 -no-reboot || \
@@ -424,7 +428,7 @@ check: $(IMAGE) text-test ui-test codecs-test llm-test ai-guard-test rtc-test sh
 # RUN_FLAGS, as in RUN_FLAGS="-device qemu-xhci -device usb-kbd".
 RUN_DISK ?= build/run-d.img
 RUN_FLAGS ?=
-RUN_MACHINE := -machine pc,accel=tcg -m 64M -vga std -boot c \
+RUN_MACHINE := -machine pc,accel=tcg -m 512M -vga std -boot c \
     -drive file=$(IMAGE),format=raw,if=ide,index=0,media=disk,snapshot=on \
     -device qemu-xhci -device usb-tablet \
     -display gtk -serial none -monitor none -debugcon stdio \
@@ -483,7 +487,7 @@ clean:
 check-storage: $(IMAGE) $(BUILD)/fat32-d.img
 	cp build/desktop/fat32-d.img /tmp/hadeed-ahci-d.img
 	cp build/desktop/fat32-d.img /tmp/hadeed-nvme-d.img
-	timeout -k 2 12 qemu-system-x86_64 -machine pc,accel=tcg -m 64M -vga std -nic none -snapshot -fw_cfg name=opt/hadeed/self-test,string=1 -drive file=build/desktop/hadeed-desktop.img,format=raw,if=ide,index=0,media=disk -drive file=/tmp/hadeed-ahci-d.img,format=raw,if=none,id=ahcidisk -device ich9-ahci,id=ahci -device ide-hd,drive=ahcidisk,bus=ahci.0 -drive file=/tmp/hadeed-nvme-d.img,format=raw,if=none,id=nvmedisk -device nvme,drive=nvmedisk,serial=nvme0 -boot c -display none -serial none -monitor none -debugcon stdio -global isa-debugcon.iobase=0xe9 -no-reboot </dev/null > /tmp/hadeed-storage.log 2>&1; \
+	timeout -k 2 12 qemu-system-x86_64 -machine pc,accel=tcg -m 256M -vga std -nic none -snapshot -fw_cfg name=opt/hadeed/self-test,string=1 -drive file=build/desktop/hadeed-desktop.img,format=raw,if=ide,index=0,media=disk -drive file=/tmp/hadeed-ahci-d.img,format=raw,if=none,id=ahcidisk -device ich9-ahci,id=ahci -device ide-hd,drive=ahcidisk,bus=ahci.0 -drive file=/tmp/hadeed-nvme-d.img,format=raw,if=none,id=nvmedisk -device nvme,drive=nvmedisk,serial=nvme0 -boot c -display none -serial none -monitor none -debugcon stdio -global isa-debugcon.iobase=0xe9 -no-reboot </dev/null > /tmp/hadeed-storage.log 2>&1; \
 	grep -E 'AHCI_TEST|NVME_TEST|READY' /tmp/hadeed-storage.log; \
 	grep -q 'AHCI_TEST=PASS' /tmp/hadeed-storage.log && grep -q 'NVME_TEST=PASS' /tmp/hadeed-storage.log && grep -q 'HADEED_DESKTOP_READY' /tmp/hadeed-storage.log && grep -q '^BLKDEV_FAT32 ahci0=PASS' /tmp/hadeed-storage.log && grep -q '^BLKDEV_FAT32 nvme0=PASS' /tmp/hadeed-storage.log && grep -q '^DISK_FALLBACK ahci0$$' /tmp/hadeed-storage.log && echo STORAGE_CHECK=PASS
 
@@ -492,7 +496,7 @@ check-storage: $(IMAGE) $(BUILD)/fat32-d.img
 partition-boot: $(IMAGE) $(BUILD)/fat32-d.img
 	python3 tests/two_partitions.py $(BUILD)/fat32-d.img $(BUILD)/partition.img
 	@set -eu; log=$(BUILD)/partition-boot.log; \
-	$(QEMU) -machine pc,accel=tcg -m 64M -vga std -nic none -snapshot \
+	$(QEMU) -machine pc,accel=tcg -m 256M -vga std -nic none -snapshot \
 	    -drive file=$(IMAGE),format=raw,if=ide,index=0,media=disk \
 	    -drive file=$(BUILD)/partition.img,format=raw,if=none,id=d \
 	    -device ich9-ahci,id=ahci -device ide-hd,drive=d,bus=ahci.0 \
@@ -515,7 +519,7 @@ win32-file-boot: $(IMAGE) $(BUILD)/fat32-d.img
 	cp $$b/fat32-d.img $$img; : > $$log; \
 	mcopy -i $$img ../build/win32_probes/del.exe ::/DEL.EXE; mcopy -i $$img ../build/win32_probes/ctl.exe ::/CTL.EXE; \
 	mcopy -i $$img $$b/hello.txt ::/VICTIM.TXT; mcopy -i $$img $$b/multi.bin ::/GONE.BIN; \
-	timeout -k 2 $(BOOT_TEST_TIMEOUT) $(QEMU) -machine pc,accel=tcg -m 64M -vga std -nic none \
+	timeout -k 2 $(BOOT_TEST_TIMEOUT) $(QEMU) -machine pc,accel=tcg -m 512M -vga std -nic none \
 	    -drive file=$(IMAGE),format=raw,if=ide,index=0,media=disk,snapshot=on \
 	    -drive file=$$img,format=raw,if=ide,index=1,media=disk -boot c \
 	    -fw_cfg name=opt/hadeed/win32-file-test,string=1 -display none -serial none -monitor none \

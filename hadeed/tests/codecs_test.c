@@ -3,6 +3,7 @@
  * The Viewer's decoders on the host, with the real libraries: known pictures,
  * documents and archives, then thousands of damaged copies of each. */
 #include "codecs.h"
+#include "stb_ttf.h"
 #include <miniz.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -158,6 +159,49 @@ static void archives(void)
 
 static _Alignas(16) unsigned char arena[CODEC_ARENA_BYTES];
 
+static unsigned ttf_lit_pixels;
+static void ttf_count_plot(void *ctx, int px, int py, unsigned alpha)
+{
+    (void)ctx;
+    if (px >= -64 && px < 1024 && py >= -64 && py < 256 && alpha > 0U) ++ttf_lit_pixels;
+}
+
+static unsigned char *read_font_file(const char *path, size_t *out_sz)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return NULL; }
+    long sz = ftell(f);
+    if (sz <= 0 || fseek(f, 0, SEEK_SET) != 0) { fclose(f); return NULL; }
+    unsigned char *buf = (unsigned char *)malloc((size_t)sz);
+    if (!buf) { fclose(f); return NULL; }
+    if (fread(buf, 1, (size_t)sz, f) != (size_t)sz) { free(buf); fclose(f); return NULL; }
+    fclose(f);
+    *out_sz = (size_t)sz;
+    return buf;
+}
+
+static void truetype_fonts(void)
+{
+    size_t lat_sz = 0U, ar_sz = 0U;
+    unsigned char *lat_bytes = read_font_file("desktop/third_party/fonts/NotoSans-Regular.ttf", &lat_sz);
+    unsigned char *ar_bytes = read_font_file("desktop/third_party/fonts/NotoSansArabic-Regular.ttf", &ar_sz);
+    CHECK(lat_bytes != NULL && ar_bytes != NULL);
+    if (lat_bytes && ar_bytes) {
+        hadeed_ttf_font_t lat_f, ar_f;
+        CHECK(hadeed_ttf_init(&lat_f, lat_bytes, lat_sz) == 0);
+        CHECK(hadeed_ttf_init(&ar_f, ar_bytes, ar_sz) == 0);
+        ttf_lit_pixels = 0U;
+        const int en_w = hadeed_ttf_draw_utf8(&lat_f, &ar_f, "Hadeed OS", 24, 0, 10, 40, ttf_count_plot, NULL);
+        CHECK(en_w > 40 && ttf_lit_pixels > 100U);
+        ttf_lit_pixels = 0U;
+        const int ar_w = hadeed_ttf_draw_utf8(&lat_f, &ar_f, "\xd8\xad\xd8\xaf\xd9\x8a\xd8\xaf", 24, 1, 10, 40, ttf_count_plot, NULL);
+        CHECK(ar_w > 15 && ttf_lit_pixels > 40U);
+    }
+    free(lat_bytes);
+    free(ar_bytes);
+}
+
 int main(void)
 {
     int w, h;
@@ -167,6 +211,7 @@ int main(void)
     pictures();
     documents();
     archives();
+    truetype_fonts();
     printf("codecs-test: %d failures\n", failures);
     return failures != 0;
 }

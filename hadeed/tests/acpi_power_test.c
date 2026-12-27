@@ -66,7 +66,11 @@ static void build(int revision)
     m(RSDP)[15] = (uint8_t)revision;
     w32(RSDP + 16, RSDT);
     fix(RSDP, 20, 8);
-    if (revision >= 2) w64(RSDP + 24, XSDT);
+    if (revision >= 2) {
+        w32(RSDP + 20, 36);
+        w64(RSDP + 24, XSDT);
+        fix(RSDP, 36, 32);
+    }
 }
 
 int main(void)
@@ -106,6 +110,14 @@ int main(void)
     build(2);
     m(RSDP)[9] ^= 1;
     CHECK(!acpi_power_read(RSDP, END, &p) && !acpi_find_rsdp(BASE, END));
+    /* Corrupted ACPI v2 extended checksum rejects XSDT and falls back to RSDT. */
+    build(2);
+    w32(RSDP + 16, 0); /* remove RSDT fallback so only XSDT could succeed */
+    fix(RSDP, 20, 8);
+    fix(RSDP, 36, 32);
+    CHECK(acpi_power_read(RSDP, END, &p) && p.can_power_off);
+    m(RSDP)[32] ^= 1; /* break extended checksum */
+    CHECK(!acpi_power_read(RSDP, END, &p));
 
     /* Random damage to the FADT and the AML, with the checksum repaired. The
      * two table addresses in the FADT stay inside the mapping, as every

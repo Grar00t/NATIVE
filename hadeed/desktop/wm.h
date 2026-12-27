@@ -46,6 +46,14 @@ void wm_init(
     int taskbar_y
 );
 
+/* Updates screen geometry on dynamic display resize, clamping open windows. */
+void wm_resize(
+    struct wm *manager,
+    int width,
+    int height,
+    int taskbar_y
+);
+
 int wm_create(
     struct wm *manager,
     uint32_t id,

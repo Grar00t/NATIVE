@@ -84,6 +84,7 @@ static int issue(int port,uint8_t command,uint64_t lba,uint16_t count,uint32_t b
 }
 static int ahci_read(void*ctx,uint64_t lba,uint32_t count,void*buf){
     (void)ctx; uint8_t*out=(uint8_t*)buf;
+    if(!buf||!count||lba>=ahci_dev.sectors||count>ahci_dev.sectors-lba) return -1;
     while(count){
         uint32_t n=count>8u?8u:count;
         if(issue(ahci_port,0x25,lba,(uint16_t)n,n*512u)) return -1;
@@ -107,6 +108,7 @@ static int ahci_write(void*ctx,uint64_t lba,uint32_t count,const void*buf){
 }
 static int ahci_flush(void*ctx){
     (void)ctx;
+    if(!flush_command) return -1;
     return issue_dir(ahci_port,flush_command,0,0,0,0,60000000u)?-1:0;
 }
 int ahci_probe_debug(void){

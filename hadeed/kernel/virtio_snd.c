@@ -506,6 +506,25 @@ int virtio_snd_set_capture(bool enabled)
         return 0;
     }
     (void)pcm_cmd(SND_R_PCM_STOP, g_rx_stream_id);
+    /* Drain all in-flight RX buffers returned by the device on STOP so
+     * subsequent capture start/stop cycles never leak virtqueue descriptors. */
+    for (uint32_t spin = 0U; spin < 200000U; ++spin) {
+        uint32_t id = 0U, len = 0U;
+        while (virtio_vq_pop_used(&g_rxq, &id, &len) == 1) {
+            virtio_vq_free_chain(&g_rxq, (uint16_t)id);
+            for (uint32_t s = 0U; s < TX_SLOTS; ++s) {
+                if (g_rx_in_flight[s] && (uint32_t)g_rx_head[s] == id) {
+                    g_rx_in_flight[s] = false;
+                    g_rx_head[s] = NO_HEAD;
+                }
+            }
+        }
+        bool any_left = false;
+        for (uint32_t s = 0U; s < TX_SLOTS; ++s)
+            if (g_rx_in_flight[s]) any_left = true;
+        if (!any_left) break;
+        hw_io_delay();
+    }
     g_rx_running = false;
     hw_debug_str("AUDIO_VIRTIO_RX stop\n");
     return 0;

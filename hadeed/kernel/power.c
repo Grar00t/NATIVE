@@ -4,10 +4,14 @@
 #include "boot_info.h"
 #include "delay.h"
 #include "hw_io.h"
+#include "memory.h"
 #include <stddef.h>
 
-/* The kernel identity maps the first GiB. */
-#define MAPPED_LIMIT 0x40000000ULL
+/* Identity-map limit: 1 GiB initially, expanded up to 4 GiB on demand if
+ * BIOS ACPI tables reside above 1 GiB. */
+#define LOW_MAPPED_LIMIT 0x40000000ULL
+#define ACPI_MAPPED_LIMIT 0x100000000ULL
+#define KERNEL_PDPT_ADDR 0x0000a000UL
 #define EBDA_SEGMENT 0x40eU
 #define EBDA_SEARCH 1024U
 #define BIOS_AREA 0xe0000ULL
@@ -29,6 +33,37 @@
 
 static struct acpi_power acpi;
 
+static uint64_t ensure_acpi_identity_4g(uint64_t rsdp)
+{
+    if (!rsdp || rsdp >= LOW_MAPPED_LIMIT) return LOW_MAPPED_LIMIT;
+    const uint8_t *r = (const uint8_t *)(uintptr_t)rsdp;
+    const uint32_t rsdt = (uint32_t)r[16] | ((uint32_t)r[17] << 8) |
+                          ((uint32_t)r[18] << 16) | ((uint32_t)r[19] << 24);
+    uint64_t xsdt = 0ULL;
+    if (r[15] >= 2U) {
+        const uint32_t lo = (uint32_t)r[24] | ((uint32_t)r[25] << 8) |
+                            ((uint32_t)r[26] << 16) | ((uint32_t)r[27] << 24);
+        const uint32_t hi = (uint32_t)r[28] | ((uint32_t)r[29] << 8) |
+                            ((uint32_t)r[30] << 16) | ((uint32_t)r[31] << 24);
+        xsdt = (uint64_t)lo | ((uint64_t)hi << 32);
+    }
+    if ((uint64_t)rsdt < LOW_MAPPED_LIMIT && xsdt < LOW_MAPPED_LIMIT) {
+        return LOW_MAPPED_LIMIT;
+    }
+    volatile uint64_t *pdpt = (volatile uint64_t *)(uintptr_t)KERNEL_PDPT_ADDR;
+    for (unsigned g = 1U; g < 4U; ++g) {
+        if ((pdpt[g] & 1ULL) != 0ULL) continue;
+        const u64 pd_phys = page_alloc(0U);
+        if (!pd_phys) return (uint64_t)g << 30;
+        volatile uint64_t *pd = (volatile uint64_t *)(usize)pd_phys;
+        for (unsigned i = 0U; i < 512U; ++i) {
+            pd[i] = (((uint64_t)g << 30) | ((uint64_t)i << 21)) | 0x083ULL;
+        }
+        pdpt[g] = pd_phys | 0x003ULL;
+    }
+    return ACPI_MAPPED_LIMIT;
+}
+
 void power_init(void)
 {
     const volatile struct boot_info *info = (const volatile struct boot_info *)BOOT_INFO_ADDR;
@@ -43,7 +78,8 @@ void power_init(void)
         uint64_t rsdp = ebda >= 0x80000U && ebda < 0xa0000U
                             ? acpi_find_rsdp(ebda, ebda + EBDA_SEARCH) : 0U;
         if (!rsdp) rsdp = acpi_find_rsdp(BIOS_AREA, BIOS_AREA_END);
-        (void)acpi_power_read(rsdp, MAPPED_LIMIT, &acpi);
+        const uint64_t scan_limit = ensure_acpi_identity_4g(rsdp);
+        (void)acpi_power_read(rsdp, scan_limit, &acpi);
     }
     hw_debug_str("POWER_ACPI off=");
     hw_debug_dec(acpi.can_power_off);

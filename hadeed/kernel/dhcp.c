@@ -98,12 +98,14 @@ static int send_message(dhcp_client_t *c, net_iface_t *iface, uint8_t type)
     at = put_option(m, at, OPT_MSG_TYPE, 1U, &type);
     if (type == DHCP_REQUEST && !renewing) {
         at = put_option32(m, at, OPT_REQUESTED_IP, c->offered_ip);
-        at = put_option32(m, at, OPT_SERVER_ID, c->server_id);
+        if (c->server_id != 0U)
+            at = put_option32(m, at, OPT_SERVER_ID, c->server_id);
     }
-    if (type == DHCP_RELEASE) at = put_option32(m, at, OPT_SERVER_ID, c->server_id);
+    if (type == DHCP_RELEASE && c->server_id != 0U)
+        at = put_option32(m, at, OPT_SERVER_ID, c->server_id);
     if (type != DHCP_RELEASE) at = put_option(m, at, OPT_PARAM_LIST, sizeof params, params);
     m[at] = OPT_END;
-    const uint32_t dst = renewing ? c->server_id : NET_IPV4_BROADCAST;
+    const uint32_t dst = (renewing && c->server_id != 0U) ? c->server_id : NET_IPV4_BROADCAST;
     return net_udp_send(iface, dst, DHCP_CLIENT_PORT, DHCP_SERVER_PORT, m, sizeof m);
 }
 
@@ -161,6 +163,7 @@ static void receive(void *ctx, net_iface_t *iface, uint32_t src_ip, uint16_t src
     if (m.type != DHCP_ACK || m.yiaddr == 0U) return;
     c->offered_ip = m.yiaddr;
     if (m.server_id) c->server_id = m.server_id;
+    else if (c->server_id == 0U && src_ip != 0U) c->server_id = src_ip;
     c->netmask = m.netmask ? m.netmask : NET_IPV4(255, 255, 255, 0);
     c->router = m.router;
     c->dns = m.dns;

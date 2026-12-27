@@ -603,17 +603,19 @@ void tcp_tick(tcp_stack_t *t, uint32_t now_ms)
             c->rtt_timing = false;                         /* Karn */
             if (syn_phase) {
                 c->snd_nxt = c->iss;
+            } else if (c->snd_wnd == 0U && c->tx_len && flight <= 1U) {
+                /* Zero-window probe: send (or resend) one byte past the window. */
+                const uint32_t probe_seq = c->snd_una;
+                if (send_on(t, c, probe_seq, FLAG_ACK, c->tx + (probe_seq - c->tx_seq), 1U) ==
+                        NET_OK &&
+                    flight == 0U)
+                    c->snd_nxt += 1U;
             } else if (flight) {
                 c->ssthresh = max32(flight / 2U, 2U * c->peer_mss);  /* RFC 5681 (4) */
                 c->cwnd = c->peer_mss;
                 if (c->fin_sent && !fin_acked(c)) c->fin_sent = false;
                 c->snd_nxt = c->snd_una;
                 ++t->retransmits;
-            } else if (c->snd_wnd == 0U && c->tx_len) {
-                /* Zero-window probe: one byte past the window. */
-                if (send_on(t, c, c->snd_nxt, FLAG_ACK, c->tx + (c->snd_nxt - c->tx_seq), 1U) ==
-                    NET_OK)
-                    c->snd_nxt += 1U;
             }
             arm(t, c, c->rto);
         }

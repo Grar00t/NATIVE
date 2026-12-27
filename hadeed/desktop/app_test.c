@@ -446,8 +446,8 @@ static void layout_test(void)
         CHECK(same_box(task_box(slot, 1), box_mirror_rtl(boot_slots[slot], SCREEN_W, 1)));
     }
     CHECK(same_box(layout_launcher_menu(SCREEN_W, SCREEN_H, 0), (struct box){0, 298, 220, 432}));
-    CHECK(same_box(launcher_row_box(0, 0), (struct box){8, 306, 204, 32}));
-    CHECK(same_box(launcher_row_box(4, 1), (struct box){1024 - 8 - 204, 434, 204, 32}));
+    CHECK(same_box(launcher_row_box(0, 0), (struct box){8, 332, 204, 30}));
+    CHECK(same_box(launcher_row_box(4, 1), (struct box){1024 - 8 - 204, 452, 204, 30}));
     CHECK(same_box(layout_build_stamp(SCREEN_W, SCREEN_H, 0), (struct box){812, 702, 200, 16}));
     CHECK(same_box(layout_task_box(TASK_SLOT_COUNT, SCREEN_W, SCREEN_H, 0), (struct box){0, 0, 0, 0}));
 

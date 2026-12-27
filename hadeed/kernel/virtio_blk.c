@@ -42,6 +42,7 @@ static uint64_t g_hdr_phys;
 static uint64_t g_data_phys;
 static struct blkdev g_blkdev;
 static int g_ready;
+static int g_dead;
 
 static void copy_bytes(void *dst, const void *src, uint32_t n)
 {
@@ -53,7 +54,7 @@ static void copy_bytes(void *dst, const void *src, uint32_t n)
 
 static int vblk_submit(uint32_t type, uint64_t sector, uint32_t data_bytes, int is_write)
 {
-    if (!g_ready)
+    if (!g_ready || g_dead)
         return -1;
     volatile vblk_req_hdr_t *hdr = (volatile vblk_req_hdr_t *)(uintptr_t)g_hdr_phys;
     volatile uint8_t *status = (volatile uint8_t *)(uintptr_t)(g_hdr_phys + sizeof(*hdr));
@@ -104,9 +105,11 @@ static int vblk_submit(uint32_t type, uint64_t sector, uint32_t data_bytes, int 
             break;
         __asm__ volatile("pause");
     }
-    virtio_vq_free_chain(&g_q, d0);
-    if (rc != 1 || used_id != d0)
+    if (rc != 1 || used_id != d0) {
+        g_dead = 1;
         return -3;
+    }
+    virtio_vq_free_chain(&g_q, d0);
     return (*status == VBLK_S_OK) ? 0 : -4;
 }
 
@@ -208,6 +211,7 @@ int virtio_blk_probe_debug(void)
     g_blkdev.flush = has_flush ? vblk_flush : NULL;
     g_blkdev.ctx = NULL;
     g_ready = 1;
+    g_dead = 0;
 
     if (disk_register(&g_blkdev) != 0) {
         g_ready = 0;

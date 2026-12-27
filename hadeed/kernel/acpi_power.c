@@ -119,7 +119,13 @@ int acpi_power_read(uint64_t rsdp, uint64_t limit, struct acpi_power *out)
 
     uint32_t root_bytes = 0, fadt_bytes = 0, bytes = 0, entry = 8;
     const uint8_t *root = 0, *fadt = 0;
-    if (at(rsdp)[15] >= 2U) root = table(rd64(at(rsdp) + 24), limit, &root_bytes);
+    if (at(rsdp)[15] >= 2U) {
+        const uint32_t ext_len = rd32(at(rsdp) + 20);
+        if (ext_len >= 36U && ext_len <= 1024U && ext_len <= limit - rsdp &&
+            sums_to_zero(at(rsdp), ext_len)) {
+            root = table(rd64(at(rsdp) + 24), limit, &root_bytes);
+        }
+    }
     if (!root) {
         root = table(rd32(at(rsdp) + 16), limit, &root_bytes);
         entry = 4;

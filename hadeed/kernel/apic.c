@@ -1,4 +1,11 @@
 #include "apic.h"
+#include "memory.h"
+#include "virtual_map.h"
+
+/* Note: desktop/Makefile keeps IRQ routing on legacy PIC + PIT because
+ * ACPI MADT parsing (needed for real IOAPIC interrupt-source overrides)
+ * is not implemented yet. These routines map LAPIC/IOAPIC into uncacheable
+ * virtual pages before any MMIO access so they never fault above 1 GiB. */
 
 typedef unsigned long apic_usize;
 
@@ -110,8 +117,9 @@ static int lapic_wait_icr_idle(void)
 int lapic_init(uint64_t mmio_base)
 {
     if (mmio_base == 0ULL) return -1;
+    if (map_mmio_pages_4k(mmio_base & ~0xFFFULL, APIC_LAPIC_VA, 1U) != 0) return -1;
 
-    lapic_mmio = (volatile uint32_t *)(apic_usize)mmio_base;
+    lapic_mmio = (volatile uint32_t *)(apic_usize)(APIC_LAPIC_VA + (mmio_base & 0xFFFULL));
     lapic_destination_id = (uint8_t)(lapic_read32(LAPIC_REG_ID) >> 24U);
     lapic_write32(LAPIC_REG_SVR, LAPIC_SVR_ENABLE | LAPIC_SVR_VECTOR);
     if (lapic_wait_icr_idle() != 0) return -1;
@@ -128,8 +136,9 @@ int lapic_init(uint64_t mmio_base)
 int ioapic_init(uint64_t mmio_base)
 {
     if (mmio_base == 0ULL) return -1;
+    if (map_mmio_pages_4k(mmio_base & ~0xFFFULL, APIC_IOAPIC_VA, 1U) != 0) return -1;
 
-    ioapic_mmio = (volatile uint32_t *)(apic_usize)mmio_base;
+    ioapic_mmio = (volatile uint32_t *)(apic_usize)(APIC_IOAPIC_VA + (mmio_base & 0xFFFULL));
     ioapic_entries = 0U;
 
     const uint32_t version = ioapic_read(IOAPIC_REG_VER);
@@ -159,6 +168,10 @@ int apic_init(void)
     __asm__ volatile ("rdmsr" : "=a" (lo), "=d" (hi) : "c" (0x1BU));
     base = ((uint64_t)lo & 0xFFFFF000ULL) | ((uint64_t)(hi & 0x000FFFFFU) << 32U);
     if (base == 0ULL) base = APIC_LAPIC_DEFAULT_BASE;
+    if ((lo & 0x800U) == 0U) {
+        lo |= 0x800U; /* IA32_APIC_BASE.EN: APIC Global Enable */
+        __asm__ volatile ("wrmsr" : : "a" (lo), "d" (hi), "c" (0x1BU));
+    }
 
     if (lapic_init(base) != 0) return -1;
     if (ioapic_init(APIC_IOAPIC_DEFAULT_BASE) != 0) return -1;

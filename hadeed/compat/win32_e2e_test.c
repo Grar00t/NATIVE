@@ -359,40 +359,21 @@ static uint32_t hook_protect_memory(void *ctx, uint64_t addr, uint64_t size,
 #endif
 
 static const win32_platform_hooks_t g_e2e_hooks = {
-    NULL,
-    hook_log_text,
-    hook_console_write,
-    hook_file_read,
-    hook_fb_fill_rect,
-    hook_fb_blit_pixels,
-    hook_fb_text_out,
-    hook_fb_width,
-    hook_fb_height,
-    NULL,
-    NULL,
-    NULL,  /* tick_ms: virtual clock, deterministic guest timing */
-    NULL,  /* unix_ms */
-    NULL,  /* sleep_ms */
-    hook_console_read,  /* console_read: canned line, then EOF */
+    .ctx = NULL,
+    .log_text = hook_log_text,
+    .console_write = hook_console_write,
+    .file_read = hook_file_read,
+    .fb_fill_rect = hook_fb_fill_rect,
+    .fb_blit_pixels = hook_fb_blit_pixels,
+    .fb_text_out = hook_fb_text_out,
+    .fb_width = hook_fb_width,
+    .fb_height = hook_fb_height,
+    .console_read = hook_console_read,
 #ifdef PE_FREESTANDING
-    hook_protect_memory,  /* ELF page-table backend above */
+    .protect_memory = hook_protect_memory,
 #else
-    win32_host_protect_memory,
+    .protect_memory = win32_host_protect_memory,
 #endif
-    NULL,  /* wait_input: no event source, GetMessage ends with WM_QUIT */
-    NULL,  /* file_create, file_sync, file_delete, file_write: read-only files */
-    NULL,
-    NULL,
-    NULL,
-    NULL,  /* text_measure: an 8 by 16 cell */
-    NULL,  /* mem_text_out, fb_restore, fb_read_row, wait_input_for, zone_minutes */
-    NULL,
-    NULL,
-    NULL,
-    NULL,
-    NULL,  /* path_info, dir_entry, dir_create: no directories */
-    NULL,
-    NULL
 };
 
 static int str_contains(const char *haystack, const char *needle) {

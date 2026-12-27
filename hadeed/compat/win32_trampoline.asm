@@ -9,6 +9,7 @@ extern win32_dispatch_invoke
 extern win32_unresolved_trap
 
 global win32_trampoline_sse
+global win32_trampoline_xmm
 global win32_guest_stack_top
 global win32_call_guest
 global win32_guest_exit
@@ -21,6 +22,8 @@ global win32_get_unresolved_ptr
 section .bss
 alignb 8
 win32_trampoline_sse:  resd 1
+alignb 8
+win32_trampoline_xmm:  resq 4   ; xmm0..xmm3 low 64 bits captured on entry (SSE on)
 alignb 8
 win32_root_unwind_rsp: resq 1
 win32_guest_stack_top: resq 1   ; the first call into the guest switches to it, unless 0
@@ -133,6 +136,10 @@ win32_thunk_common:
 
     cmp     dword [rel win32_trampoline_sse], 0
     je      .skip_xmm_save
+    movq    qword [rel win32_trampoline_xmm + 0],  xmm0
+    movq    qword [rel win32_trampoline_xmm + 8],  xmm1
+    movq    qword [rel win32_trampoline_xmm + 16], xmm2
+    movq    qword [rel win32_trampoline_xmm + 24], xmm3
     movdqu  [rsp + 128],  xmm6
     movdqu  [rsp + 144], xmm7
     movdqu  [rsp + 160], xmm8

@@ -254,7 +254,7 @@ static void take_report(struct hid *h, unsigned length, struct input_queue *queu
         if (!keyboard_seen) {
             keyboard_seen = 1;
             hw_debug_str("XHCI_KBD_REPORT usage=");
-            hw_debug_hex(r[2], 2);
+            hw_debug_hex(length >= 3U ? r[2] : 0U, 2);
             hw_debug_str("\n");
         }
         if (queue && input_queue_key_space(queue) >= INPUT_HID_REPORT_EVENTS)
@@ -265,7 +265,7 @@ static void take_report(struct hid *h, unsigned length, struct input_queue *queu
     if (!mouse_seen) {
         mouse_seen = 1;
         hw_debug_str("XHCI_MOUSE_REPORT dx=");
-        hw_debug_hex(r[1], 2);
+        hw_debug_hex(length >= 2U ? r[1] : 0U, 2);
         hw_debug_str("\n");
     }
     if (!queue) return;
@@ -732,8 +732,9 @@ static int give_scratchpads(uint32_t hcs2)
 {
     const unsigned count = ((hcs2 >> 21) & 0x1fU) << 5 | ((hcs2 >> 27) & 0x1fU);
     if (!count) return 1;
+    if (count > MAX_SCRATCHPADS) return 0;
     const uint64_t list = zeroed_page();
-    if (!list || count > MAX_SCRATCHPADS) return 0;
+    if (!list) return 0;
     for (unsigned i = 0; i < count; ++i) {
         const uint64_t page = zeroed_page();
         if (!page) return 0;

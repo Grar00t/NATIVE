@@ -135,7 +135,49 @@ typedef struct {
     uint32_t (*dir_entry)(void *ctx, const char *path, uint32_t index, win32_path_info_t *out);
     /* Makes one directory; its parent must exist. NULL: not possible. */
     uint32_t (*dir_create)(void *ctx, const char *path);
+    /* Bitmask of mounted drives (bit 0 = A:, bit 2 = C:, bit 3 = D:).
+     * NULL: drive enumeration is not supported. */
+    uint32_t (*drive_mask)(void *ctx);
+    /* Real physical memory totals in bytes. NULL: not supported. */
+    void (*mem_info)(void *ctx, uint64_t *total_bytes, uint64_t *avail_bytes);
+    /* Removes one empty directory. NULL: not supported. */
+    uint32_t (*dir_remove)(void *ctx, const char *path);
+    /* Renames/moves a file or directory on a mounted FAT32 volume. NULL: not supported. */
+    uint32_t (*file_move)(void *ctx, const char *old_path, const char *new_path);
+    /* Network / HTTP / Audio hooks (NULL when unavailable). */
+    uint32_t (*net_resolve)(void *ctx, const char *name, uint32_t *out_ipv4);
+    uint32_t (*net_tcp_open)(void *ctx, uint32_t ipv4, uint16_t port, int *out_handle);
+    uint32_t (*net_tcp_send)(void *ctx, int handle, const uint8_t *data, size_t len, size_t *out_sent);
+    uint32_t (*net_tcp_recv)(void *ctx, int handle, uint8_t *buf, size_t cap, uint32_t timeout_ms, size_t *out_got);
+    void (*net_tcp_close)(void *ctx, int handle);
+    void (*net_poll)(void *ctx);
+    uint32_t (*http_get)(void *ctx, uint32_t ipv4, uint16_t port, const char *host, const char *path,
+                         uint8_t *body, size_t cap, size_t *out_len, uint32_t *out_status);
+    uint32_t (*https_get)(void *ctx, uint32_t ipv4, uint16_t port, const char *host, const char *path,
+                          uint8_t *body, size_t cap, size_t *out_len, uint32_t *out_status);
+    uint32_t (*audio_write)(void *ctx, const int16_t *pcm_stereo, uint32_t frames, uint32_t *out_written);
+    void (*audio_set_volume)(void *ctx, uint32_t percent);
+    uint32_t (*audio_get_volume)(void *ctx);
+    /* Direct offset-based streaming read from FAT32 (eliminates whole-file RAM caches). */
+    uint32_t (*file_read_at)(void *ctx, const char *path, uint64_t offset,
+                             uint8_t *buf, size_t max_bytes, size_t *out_read);
+    /* Kernel native_object.c handle lifecycle hooks (file/console/socket/device/thread). */
+    uint32_t (*obj_open)(void *ctx, uint32_t kind, const char *name, uint64_t meta);
+    void (*obj_close)(void *ctx, uint32_t obj_id);
+    /* Threading hooks backed by kernel/user_mode.c. */
+    uint32_t (*thread_create)(void *ctx, uint64_t entry, uint64_t param,
+                              void *stack_base, size_t stack_bytes, uint32_t *out_tid);
+    uint32_t (*thread_wait)(void *ctx, uint32_t tid, uint32_t timeout_ms, uint32_t *out_exit_code);
+    void (*thread_yield)(void *ctx);
+    uint32_t (*thread_current_id)(void *ctx);
+    uint32_t (*thread_exit_code)(void *ctx, uint32_t tid, uint32_t *out_code);
 } win32_platform_hooks_t;
+
+#define WIN32_OBJ_FILE    1U
+#define WIN32_OBJ_DEVICE  2U
+#define WIN32_OBJ_CONSOLE 3U
+#define WIN32_OBJ_SOCKET  4U
+#define WIN32_OBJ_THREAD  5U
 
 #ifndef PE_FREESTANDING
 /* Host mprotect backend for protect_memory. */
@@ -214,6 +256,13 @@ const win32_export_entry_t *win32_extra_dlls1_exports(size_t *out_count);
 const win32_export_entry_t *win32_shlwapi_exports(size_t *out_count);
 const win32_export_entry_t *win32_shell32_exports(size_t *out_count);
 const win32_export_entry_t *win32_msvcp60_exports(size_t *out_count);
+const win32_export_entry_t *win32_media_net_exports(size_t *out_count);
+void win32_media_net_reset(void);
+uint64_t win32_load_disk_dll(win32_runtime_t *rt, const char *dll_name);
+int win32_free_disk_dll(win32_runtime_t *rt, uint64_t handle);
+void *win32_disk_dll_proc(win32_runtime_t *rt, uint64_t handle, const char *func_name, uint32_t ordinal);
+int win32_is_disk_dll_handle(uint64_t handle);
+const char *win32_disk_dll_path(uint64_t handle);
 const void *win32_msvcp60_lookup_data(const char *dll_name, const char *func_name);
 void win32_msvcp60_reset(void);
 void *win32_msvcrt_lookup_data(const char *dll_name, const char *func_name);

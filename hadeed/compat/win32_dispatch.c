@@ -16,6 +16,191 @@ static uint32_t              g_unresolved_slots[WIN32_MAX_UNRESOLVED_SLOTS];
 static uint32_t              g_unresolved_count = 0U;
 static win32_last_shim_t     g_last_shim;
 
+#define WIN32_MAX_DISK_DLLS 16U
+typedef struct {
+    int               loaded;
+    uint32_t          ref_count;
+    char              name[64];
+    char              path[260];
+    pe_loaded_image_t image;
+} win32_disk_dll_t;
+
+static win32_disk_dll_t g_disk_dlls[WIN32_MAX_DISK_DLLS];
+
+static const char *win32_dll_basename(const char *p)
+{
+    const char *base = p;
+    if (p == NULL) return "";
+    for (; *p != '\0'; ++p) {
+        if (*p == '\\' || *p == '/') base = p + 1;
+    }
+    return base;
+}
+
+static int win32_disk_dll_reader(void *ctx, const char *dll_name, uint8_t *buf, size_t cap, size_t *out_size)
+{
+    win32_runtime_t *rt = (win32_runtime_t *)ctx;
+    if (rt == NULL || rt->hooks == NULL || rt->hooks->file_read == NULL || dll_name == NULL) {
+        return ERR_INVALID_ARG;
+    }
+    char cand[260];
+    static const char *const prefixes[] = { "", "D:\\", "C:\\" };
+    const size_t nlen = w32_strlen(dll_name);
+    int has_ext = 0;
+    for (size_t i = nlen; i > 0U; --i) {
+        if (dll_name[i - 1U] == '\\' || dll_name[i - 1U] == '/') break;
+        if (dll_name[i - 1U] == '.') { has_ext = 1; break; }
+    }
+    for (size_t p = 0U; p < 3U; ++p) {
+        if (p > 0U && nlen >= 2U && dll_name[1] == ':') continue;
+        for (int add_dll = 0; add_dll < (has_ext ? 1 : 2); ++add_dll) {
+            size_t pos = 0U;
+            const char *pre = prefixes[p];
+            while (*pre != '\0' && pos + 1U < sizeof(cand)) cand[pos++] = *pre++;
+            for (size_t k = 0U; dll_name[k] != '\0' && pos + 1U < sizeof(cand); ++k)
+                cand[pos++] = dll_name[k];
+            if (add_dll) {
+                static const char ext[] = ".dll";
+                for (size_t k = 0U; ext[k] != '\0' && pos + 1U < sizeof(cand); ++k)
+                    cand[pos++] = ext[k];
+            }
+            cand[pos] = '\0';
+            size_t got = 0U;
+            if (rt->hooks->file_read(rt->hooks->ctx, cand, buf, cap, &got) == WIN32_ERROR_SUCCESS &&
+                got > 0U && got <= cap) {
+                if (out_size != NULL) *out_size = got;
+                return ERR_OK;
+            }
+        }
+    }
+    return ERR_MODULE_NOT_FOUND;
+}
+
+uint64_t win32_load_disk_dll(win32_runtime_t *rt, const char *dll_name)
+{
+    if (rt == NULL || rt->pool == NULL || rt->hooks == NULL || rt->hooks->file_read == NULL ||
+        dll_name == NULL || dll_name[0] == '\0') {
+        return 0ULL;
+    }
+    const char *base = win32_dll_basename(dll_name);
+    for (uint32_t i = 0U; i < WIN32_MAX_DISK_DLLS; ++i) {
+        if (g_disk_dlls[i].loaded &&
+            (w32_strieq(g_disk_dlls[i].name, base) || w32_strieq(g_disk_dlls[i].path, dll_name))) {
+            ++g_disk_dlls[i].ref_count;
+            return (uint64_t)(uintptr_t)g_disk_dlls[i].image.image_base;
+        }
+    }
+    uint32_t slot = WIN32_MAX_DISK_DLLS;
+    for (uint32_t i = 0U; i < WIN32_MAX_DISK_DLLS; ++i) {
+        if (!g_disk_dlls[i].loaded) { slot = i; break; }
+    }
+    if (slot == WIN32_MAX_DISK_DLLS) return 0ULL;
+
+    pe_loaded_image_t img;
+    memset(&img, 0, sizeof(img));
+    if (pe_load_dll_on_disk(dll_name, win32_disk_dll_reader, rt, rt->pool,
+                            win32_import_resolver, rt, &img) != ERR_OK) {
+        return 0ULL;
+    }
+    if (rt->hooks->protect_memory != NULL) {
+        for (uint32_t p = 0U; p < img.permissions.count; ++p) {
+            const uint8_t f = img.permissions.flags[p];
+            uint32_t prot = 0x01U; /* PAGE_NOACCESS */
+            if ((f & PE_PERM_EXEC) != 0U) {
+                prot = ((f & PE_PERM_WRITE) != 0U) ? 0x40U : 0x20U;
+            } else if ((f & PE_PERM_WRITE) != 0U) {
+                prot = 0x04U;
+            } else if ((f & PE_PERM_READ) != 0U) {
+                prot = 0x02U;
+            }
+            if (rt->hooks->protect_memory(rt->hooks->ctx,
+                                          (uint64_t)(uintptr_t)(img.image_base + (size_t)p * PE_PERM_PAGE_SIZE),
+                                          PE_PERM_PAGE_SIZE, prot) != WIN32_ERROR_SUCCESS) {
+                return 0ULL;
+            }
+        }
+    }
+    win32_disk_dll_t *d = &g_disk_dlls[slot];
+    memset(d, 0, sizeof(*d));
+    d->loaded = 1;
+    d->ref_count = 1U;
+    d->image = img;
+    w32_strlcpy(d->name, base, sizeof(d->name));
+    w32_strlcpy(d->path, dll_name, sizeof(d->path));
+
+    if (img.entry_point_rva != 0U) {
+        const void *entry = img.image_base + img.entry_point_rva;
+        const uint64_t ok = win32_call_guest(entry, (uint64_t)(uintptr_t)img.image_base, 1ULL, 0ULL, 0ULL);
+        if (ok == 0ULL) {
+            d->loaded = 0;
+            return 0ULL;
+        }
+    }
+    return (uint64_t)(uintptr_t)img.image_base;
+}
+
+int win32_is_disk_dll_handle(uint64_t handle)
+{
+    if (handle == 0ULL) return 0;
+    for (uint32_t i = 0U; i < WIN32_MAX_DISK_DLLS; ++i) {
+        if (g_disk_dlls[i].loaded &&
+            (uint64_t)(uintptr_t)g_disk_dlls[i].image.image_base == handle) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+const char *win32_disk_dll_path(uint64_t handle)
+{
+    for (uint32_t i = 0U; i < WIN32_MAX_DISK_DLLS; ++i) {
+        if (g_disk_dlls[i].loaded &&
+            (uint64_t)(uintptr_t)g_disk_dlls[i].image.image_base == handle) {
+            return g_disk_dlls[i].path;
+        }
+    }
+    return NULL;
+}
+
+int win32_free_disk_dll(win32_runtime_t *rt, uint64_t handle)
+{
+    (void)rt;
+    for (uint32_t i = 0U; i < WIN32_MAX_DISK_DLLS; ++i) {
+        win32_disk_dll_t *d = &g_disk_dlls[i];
+        if (d->loaded && (uint64_t)(uintptr_t)d->image.image_base == handle) {
+            if (d->ref_count > 1U) {
+                --d->ref_count;
+                return 1;
+            }
+            if (d->image.entry_point_rva != 0U) {
+                const void *entry = d->image.image_base + d->image.entry_point_rva;
+                (void)win32_call_guest(entry, handle, 0ULL, 0ULL, 0ULL);
+            }
+            d->loaded = 0;
+            d->ref_count = 0U;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+void *win32_disk_dll_proc(win32_runtime_t *rt, uint64_t handle, const char *func_name, uint32_t ordinal)
+{
+    (void)rt;
+    for (uint32_t i = 0U; i < WIN32_MAX_DISK_DLLS; ++i) {
+        const win32_disk_dll_t *d = &g_disk_dlls[i];
+        if (!d->loaded || (uint64_t)(uintptr_t)d->image.image_base != handle) continue;
+        void *addr = NULL;
+        const char *fwd = NULL;
+        if (pe_find_export(&d->image, func_name, 0xFFFFU, ordinal, &addr, &fwd) == ERR_OK &&
+            addr != NULL) {
+            return addr;
+        }
+        return NULL;
+    }
+    return NULL;
+}
+
 #define WIN32_MAX_PROTECT_RANGES 64U
 static win32_protect_range_t g_protect_ranges[WIN32_MAX_PROTECT_RANGES];
 static size_t                g_protect_range_count;
@@ -356,6 +541,12 @@ static const win32_export_entry_t *win32_lookup_export(
     }
 
     tbl = win32_msvcp60_exports(&n);
+    hit = lookup_in_table(tbl, n, dll_name, func_name, ordinal);
+    if (hit != NULL) {
+        return hit;
+    }
+
+    tbl = win32_media_net_exports(&n);
     return lookup_in_table(tbl, n, dll_name, func_name, ordinal);
 }
 
@@ -472,6 +663,7 @@ int win32_runtime_init(
     memset(g_diags, 0, sizeof(g_diags));
     memset(g_unresolved_slots, 0, sizeof(g_unresolved_slots));
     memset(&g_last_shim, 0, sizeof(g_last_shim));
+    memset(g_disk_dlls, 0, sizeof(g_disk_dlls));
 
     g_active_rt = rt;
     win32_protect_track_reset();
@@ -480,6 +672,7 @@ int win32_runtime_init(
     win32_user32_gdi_reset(rt);
     win32_msvcrt_reset(rt);
     win32_msvcp60_reset();
+    win32_media_net_reset();
     return ERR_OK;
 }
 
@@ -519,6 +712,18 @@ void *win32_import_resolver(
             win32_module_note_import(dll_name);
         }
         return thunk;
+    }
+
+    /* Fall back to loading an on-disk PE32+ .dll and resolving its export table. */
+    if (rt->hooks != NULL && rt->hooks->file_read != NULL) {
+        const uint64_t hmod = win32_load_disk_dll(rt, dll_name);
+        if (hmod != 0ULL) {
+            void *proc = win32_disk_dll_proc(rt, hmod, func_name, (uint32_t)ordinal);
+            if (proc != NULL) {
+                *error = 0;
+                return proc;
+            }
+        }
     }
 
     if (rt->strict_imports) {

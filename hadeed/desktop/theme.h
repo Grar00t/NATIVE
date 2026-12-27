@@ -80,4 +80,20 @@ static void frame(Olivec_Canvas c, struct box b, u32 color)
     fill(c, (struct box){b.x + b.w - 1, b.y, 1, b.h}, color);
 }
 
+/* Classic-meets-modern 1 px crisp bevel: light top/left, dark bottom/right. */
+static void bevel_raised(Olivec_Canvas c, struct box b, u32 light_edge, u32 dark_edge)
+{
+    if (b.w < 2 || b.h < 2) return;
+    fill(c, (struct box){b.x, b.y, b.w - 1, 1}, light_edge);
+    fill(c, (struct box){b.x, b.y, 1, b.h - 1}, light_edge);
+    fill(c, (struct box){b.x, b.y + b.h - 1, b.w, 1}, dark_edge);
+    fill(c, (struct box){b.x + b.w - 1, b.y, 1, b.h}, dark_edge);
+}
+
+/* Recessed 1 px bezel for active tabs and the status/clock tray well. */
+static void bevel_sunken(Olivec_Canvas c, struct box b, u32 dark_edge, u32 light_edge)
+{
+    bevel_raised(c, b, dark_edge, light_edge);
+}
+
 #endif

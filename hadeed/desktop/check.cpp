@@ -184,10 +184,10 @@ class Desktop {
      * header, so a generator defect cannot agree with its own output. */
     struct Colors {Pixel background,grid,surface,panel,border,accent,term_bg,cursor_edge,cursor_fill;};
     static const Colors &colors(bool dark_theme) {
-        static const Colors light={{0xE9,0xED,0xF3},{0xE0,0xE5,0xED},{0xFF,0xFF,0xFF},{0xF3,0xF5,0xF9},
-            {0x77,0x82,0x8F},{0xB5,0x47,0x08},{0xFF,0xFF,0xFF},{0x0F,0x17,0x2A},{0xFF,0xFF,0xFF}};
-        static const Colors night={{0x0F,0x11,0x15},{0x18,0x1B,0x21},{0x1B,0x1F,0x27},{0x26,0x2B,0x36},
-            {0x6B,0x74,0x88},{0xE0,0x7A,0x3F},{0x14,0x16,0x1B},{0x16,0x18,0x1D},{0xE6,0xE9,0xEF}};
+        static const Colors light={{0xDC,0xE3,0xEC},{0xCD,0xD6,0xE2},{0xFF,0xFF,0xFF},{0xEC,0xEF,0xF4},
+            {0x5B,0x68,0x78},{0x1D,0x4E,0xD8},{0x0F,0x17,0x2A},{0x11,0x18,0x27},{0xFF,0xFF,0xFF}};
+        static const Colors night={{0x0D,0x11,0x17},{0x17,0x1E,0x29},{0x16,0x1B,0x22},{0x21,0x26,0x2D},
+            {0x76,0x83,0x90},{0x58,0xA6,0xFF},{0x0B,0x0F,0x14},{0x0D,0x11,0x17},{0xE6,0xED,0xF3}};
         return dark_theme?night:light;
     }
     bool dark=false,rtl=true;
@@ -230,7 +230,7 @@ class Desktop {
         settings_theme{681,116,104,36},files_tab{408,734,144,30},
         files_first_row{147,112,546,26},files_up{255,74,60,32};
     static Box icon(int action) {return {16+action%3*60,16+action/3*60,48,48};}
-    static Box launcher_row(int row) {return {8,306+row*32,204,32};}
+    static Box launcher_row(int row) {return {8,332+row*30,204,30};}
     static Box window_button(Box window,int button,bool right_to_left) {
         return {window.x+(right_to_left?3+button*25:window.w-25-button*25),window.y+3,22,22};
     }
@@ -247,18 +247,17 @@ class Desktop {
         for(int y=b.y;y<b.y+b.h;++y)for(int x=b.x;x<b.x+b.w;++x)if(f.pixel(x,y)!=color)return false;
         return true;
     }
-    /* A window with nothing drawn over its edges. Active: 3 px accent strip and a
-     * surface titlebar. Inactive: a border top edge and a panel titlebar. */
+    /* A window with nothing drawn over its edges. Active: border frame and
+     * accent titlebar. Inactive: border frame and panel titlebar. */
     bool window_at(const Frame &f,Box b,bool active) const {
         const auto &c=now();
-        const int top=active?3:1;
-        return solid(f,{b.x,b.y,b.w,top},active?c.accent:c.border)
-            &&f.pixel(b.x+b.w/2,b.y+top)==(active?c.surface:c.panel)
-            &&solid(f,{b.x,b.y+3,1,b.h-3},c.border)&&solid(f,{b.x+b.w-1,b.y+3,1,b.h-3},c.border)
+        return solid(f,{b.x,b.y,b.w,1},c.border)
+            &&f.pixel(b.x+b.w/2,b.y+1)==(active?c.accent:c.panel)
+            &&solid(f,{b.x,b.y+1,1,b.h-1},c.border)&&solid(f,{b.x+b.w-1,b.y+1,1,b.h-1},c.border)
             &&solid(f,{b.x,b.y+b.h-1,b.w,1},c.border);
     }
     bool indicator(const Frame &f,Box tab_ltr) const {
-        Box b=placed(tab_ltr);return solid(f,{b.x+1,b.y+b.h-2,b.w-2,2},now().accent);
+        Box b=placed(tab_ltr);return solid(f,{b.x+1,b.y+b.h-3,b.w-2,3},now().accent);
     }
     Frame settle(const std::string &name,const std::function<bool(const Frame&)> &pred) {return wait_frame(name,pred);}
     /* The guest logs a state change before it draws it. Wait for the drawing to
@@ -300,13 +299,16 @@ class Desktop {
     void golden(const Frame &f,const std::string &name) {
         struct G {const char *name,*expected;};
         static const G recorded[]={
-            {"ar-light-desktop","f8d8e82cb875e81e"},{"ar-light-memory","7a3dac4b82ea7b09"},
-            {"en-light-memory","9234c346b5f91400"},{"en-dark-launcher","0cc456fbff2fb43a"},{"ar-light-document","f5c3274f232601a5"}};
+            {"ar-light-desktop","0a1a36d4a1f79179"},{"ar-light-memory","c994f7f774d0f5c4"},
+            {"en-light-memory","7a1534b88cfc0946"},{"en-dark-launcher","c99425127aa2bac5"},{"ar-light-document","8806550e4c46358e"}};
         Bytes bytes=f.data;const Box clock=placed(clock_box);
         for(int y=clock.y;y<clock.y+clock.h;++y)
             std::fill_n(bytes.begin()+3*(y*1024+clock.x),3*clock.w,0);
         const auto actual=hash(bytes);
         fs::copy_file(artifacts/"golden.ppm",artifacts/(name+".ppm"),fs::copy_options::overwrite_existing);
+        if(const char *p=std::getenv("HADEED_PRINT_GOLDENS");p&&p[0]=='1') {
+            std::cerr<<"GOLDEN_ACTUAL {\""<<name<<"\",\""<<actual<<"\"}\n";
+        }
         for(const auto &g:recorded) if(name==g.name) {
             if(actual!=g.expected)golden_failures.push_back(name+": "+actual+" expected "+g.expected);
             return;
@@ -317,7 +319,7 @@ class Desktop {
         fs::create_directories(artifacts);write_file(debug_path,{});
         auto cmd=split_command(std::getenv("QEMU")?std::getenv("QEMU"):"qemu-system-x86_64");
         std::string path;for(char c:image.string()){path+=c;if(c==',')path+=',';}
-        const std::vector<std::string> args={"-machine","pc,accel=tcg","-m","64M","-vga","std","-nic","none","-rtc","base=2026-12-15T09:42:00,clock=vm","-snapshot",
+        const std::vector<std::string> args={"-machine","pc,accel=tcg","-m","512M","-vga","std","-nic","none","-rtc","base=2026-12-15T09:42:00,clock=vm","-snapshot",
             "-drive","file="+path+",format=raw,if=ide,index=0,media=disk","-boot","c","-display","none","-serial","none","-monitor","none","-no-reboot",
             "-qmp","stdio","-debugcon","file:"+debug_path.string(),"-global","isa-debugcon.iobase=0xe9","-fw_cfg","name=opt/hadeed/self-test,string=1",
             "-device","isa-debug-exit,iobase=0xf4,iosize=0x04"};
@@ -538,7 +540,7 @@ public:
         tap_ltr(memory_tab,"DESKTOP_WINDOW_OPEN");
         drag(536,56,744,56);
         const Box over_icons{544,46,400,302};
-        park();settle("memory-over-icons",[&](const Frame &f){return solid(f,{544,46,400,3},now().accent);});
+        park();settle("memory-over-icons",[&](const Frame &f){return window_at(f,{544,46,400,302},true);});
         move(920,100);silent([this]{click();},"DESKTOP_THEME");
         tap(close_of(over_icons,true),"DESKTOP_WINDOW_CLOSE");
         move(920,100);change([this]{click();},"DESKTOP_THEME dark");
@@ -550,7 +552,7 @@ public:
         pass("TRAY_THEME_TOGGLE");
         const Box panel=placed(launcher),inside{panel.x+1,panel.y+1,panel.w-2,panel.h-2};
         tap_ltr(start_button,"DESKTOP_LAUNCHER_OPEN");park();
-        auto alone=settle("launcher-alone",[&](const Frame &f){return solid(f,{panel.x+2,panel.y+2,4,4},now().surface);});
+        auto alone=settle("launcher-alone",[&](const Frame &f){return solid(f,{panel.x+2,panel.y+2,4,4},now().accent);});
         need(solid(alone,{panel.x,panel.y,panel.w,1},now().border),"launcher border");
         tap_ltr(start_button,"DESKTOP_LAUNCHER_CLOSE");
         tap_ltr(terminal_tab,"DESKTOP_TERMINAL_OPEN");
@@ -558,7 +560,7 @@ public:
         const Box low{360,362,664,368};
         park();settle("terminal-behind",[&](const Frame &f){return window_at(f,low,true)&&f.pixel(900,700)==now().term_bg;});
         tap_ltr(start_button,"DESKTOP_LAUNCHER_OPEN");park();
-        auto over=settle("launcher-over-terminal",[&](const Frame &f){return solid(f,{panel.x+2,panel.y+2,4,4},now().surface);});
+        auto over=settle("launcher-over-terminal",[&](const Frame &f){return solid(f,{panel.x+2,panel.y+2,4,4},now().accent);});
         need(alone.region(inside.x,inside.y,inside.w,inside.h)==over.region(inside.x,inside.y,inside.w,inside.h),"launcher is opaque");
         pass("LAUNCHER_OPAQUE");
         move(500,650);change([this]{click();},"DESKTOP_LAUNCHER_CLOSE");
@@ -591,7 +593,7 @@ public:
         change([this]{key("esc");},"DESKTOP_WINDOW_CLOSE");
         tap_ltr(theme_toggle,"DESKTOP_THEME dark");
         tap_ltr(start_button,"DESKTOP_LAUNCHER_OPEN");park();
-        golden(settle("golden",[&](const Frame &f){return solid(f,{2,300,4,4},now().surface);}),"en-dark-launcher");
+        golden(settle("golden",[&](const Frame &f){return solid(f,{2,300,4,4},now().accent);}),"en-dark-launcher");
         tap_ltr(start_button,"DESKTOP_LAUNCHER_CLOSE");
         tap_ltr(terminal_tab,"DESKTOP_TERMINAL_OPEN");
         type("win32 test.exe","DESKTOP_WIN32_EXIT 42");
@@ -687,9 +689,9 @@ public:
         settle("edge-left",[&](const Frame &f){return window_at(f,{0,362,664,368},true);});
         pass("WINDOW_TO_EDGE");
         const Box tab=placed(terminal_tab);
-        const Box menu{rtl?tab.x+tab.w-160:tab.x,586,160,144};
+        const Box menu{rtl?tab.x+tab.w-160:tab.x,594,160,136};
         auto open_menu=[&]{move(tab.x+tab.w/2,744);change([this]{right_click();},"DESKTOP_TAB_MENU 1");};
-        auto pick=[&](int row,const std::string &m){tap({menu.x+8,menu.y+8+row*32,144,32},m);};
+        auto pick=[&](int row,const std::string &m){tap({menu.x+8,menu.y+8+row*30,144,30},m);};
         open_menu();park();
         settle("tab-menu",[&](const Frame &f){return solid(f,{menu.x,menu.y,menu.w,1},now().border)
             &&solid(f,{menu.x+2,menu.y+2,4,4},now().surface);});
@@ -703,7 +705,7 @@ public:
         pass("TASKBAR_TAB_MENU");
         change([&]{key("meta_l");},"DESKTOP_LAUNCHER_OPEN");
         for(auto k:{"d","o","c"})key(k);
-        park();settle("launcher-search",[&](const Frame &f){return solid(f,{placed(launcher).x,265,220,1},now().accent);});
+        park();settle("launcher-search",[&](const Frame &f){return solid(f,{placed(launcher).x,267,220,1},now().accent);});
         change([&]{key("ret");},"DESKTOP_DOCUMENT_OPEN");
         pass("LAUNCHER_SEARCH");
         change([&]{ctrl("n");},"DESKTOP_DOCUMENT_NEW");

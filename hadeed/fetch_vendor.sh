@@ -15,6 +15,7 @@ check_only=0
 
 # name | url | commit
 pins='
+bearssl|https://www.bearssl.org/git/BearSSL|7bea48e5e850ab4cafbe68d3765cdaba13a86d6f
 clay|https://github.com/nicbarker/clay.git|e6cc36941ab2af5d81107617039d6f527a1c660b
 harfbuzz|https://github.com/harfbuzz/harfbuzz.git|8b91135df759d0a43ae1774ca9a9f4d2e07eb7fd
 imgui|https://github.com/ocornut/imgui.git|0774d9816289a6e1dbf635b4f246a4fd3376b52f
