@@ -1,0 +1,34 @@
+{
+  "UTC_timestamp": "2026-12-27T12:05:34Z",
+  "commit": "d728aadd72692d23bed1a1553943afbd4ebd4189",
+  "baseline_commit": "103c728",
+  "environment": {
+    "fixture": "host ASan+UBSan",
+    "staging": "QEMU x86_64",
+    "device": "Gigabyte H510M-H (last tested at 08d8309; NOT_RUN for 103c728+)"
+  },
+  "runtime_versions": {
+    "qemu": "QEMU emulator version 10.2.1 (Debian 1:10.2.1+ds-1ubuntu3.4)",
+    "gcc": "gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0",
+    "nasm": "NASM version 3.01",
+    "mingw": "x86_64-w64-mingw32-gcc (GCC) 13-win32"
+  },
+  "test_references": {
+    "assertions_matrix": "hadeed/tests/assertions.json",
+    "negative_controls": "hadeed/tests/negative_controls.json",
+    "desktop_check_token": "HADEED_DESKTOP_CHECK=PASS",
+    "compat_exports_verified": 547
+  },
+  "sha256sum": {
+    "kernel.bin": "36cf76a6217d4e77565bcb693429059e5e1f3c396982bf529b39370e92ff7000",
+    "hadeed-desktop.img": "8e22b5aa6e5214283e18f9fe6cea636e6eda6156c38dee55d2968a58d71ca577",
+    "BOOTX64.EFI": "750b9c9e50166f53ed40a1f42dca4a44c1643328e1c6b7c5bc264bbbbb4ad32a"
+  },
+  "NOT_RUN": [
+    "physical_H510M_H_boot_post_103c728",
+    "physical_RTL8168_network_traffic",
+    "physical_HDA_audible_audio",
+    "physical_FAT32_restart_persistence",
+    "physical_Win32_PE64_execution"
+  ]
+}
