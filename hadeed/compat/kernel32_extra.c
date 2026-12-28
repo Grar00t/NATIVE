@@ -8,6 +8,7 @@
 #define K32X_CMDLINE_W_CAP 1024U
 #define K32X_WIDE_TMP_CAP 128U
 #define K32X_ENV_BLOCK_CAP 512U
+#define K32X_PATH_MAX      260U
 #define K32X_CONSOLE_SCRATCH 256U
 #define K32X_CONSOLE_MODE_MASK 0x000002FFU
 #define K32X_CONSOLE_LINE_ECHO 0x00000006U /* ENABLE_LINE_INPUT, ENABLE_ECHO_INPUT */
@@ -103,8 +104,11 @@ static const k32x_env_entry_t g_env_entries[] = {
 #define K32X_ENV_ENTRY_COUNT (sizeof(g_env_entries) / sizeof(g_env_entries[0]))
 
 static uint16_t g_env_block[K32X_ENV_BLOCK_CAP];
+static char g_cwd[K32X_PATH_MAX];
+static char g_drive_cwd[26][K32X_PATH_MAX];
 static uint64_t g_console_in_mode = K32X_DEFAULT_CONSOLE_MODE;
 static uint64_t g_console_out_mode = K32X_DEFAULT_CONSOLE_MODE;
+static uint32_t g_error_mode;
 
 
 static win32_api_fn_t k32x_base_export(const char *name)
@@ -389,6 +393,26 @@ void win32_module_note_import(const char *dll_name)
     }
 }
 
+static void k32x_cwd_ensure_init(void)
+{
+    if (g_cwd[0] == '\0') {
+        g_cwd[0] = 'D';
+        g_cwd[1] = ':';
+        g_cwd[2] = '\\';
+        g_cwd[3] = '\0';
+        g_drive_cwd['D' - 'A'][0] = 'D';
+        g_drive_cwd['D' - 'A'][1] = ':';
+        g_drive_cwd['D' - 'A'][2] = '\\';
+        g_drive_cwd['D' - 'A'][3] = '\0';
+    }
+}
+
+static const char *k32x_cwd(void)
+{
+    k32x_cwd_ensure_init();
+    return g_cwd;
+}
+
 static void k32x_env_put_char(size_t *pos, uint16_t wc)
 {
     if ((*pos + 1U) < K32X_ENV_BLOCK_CAP) {
@@ -401,6 +425,25 @@ static void k32x_build_environment(void)
 {
     size_t pos = 0U;
 
+    k32x_cwd_ensure_init();
+    for (size_t d = 0U; d < 26U; ++d) {
+        if (g_drive_cwd[d][0] == '\0') {
+            continue;
+        }
+        const char *val = g_drive_cwd[d];
+        const size_t need = 4U + w32_strlen(val) + 1U;
+        if (pos + need + 1U >= K32X_ENV_BLOCK_CAP) {
+            break;
+        }
+        k32x_env_put_char(&pos, (uint16_t)'=');
+        k32x_env_put_char(&pos, (uint16_t)('A' + (char)d));
+        k32x_env_put_char(&pos, (uint16_t)':');
+        k32x_env_put_char(&pos, (uint16_t)'=');
+        for (size_t i = 0U; val[i] != '\0'; ++i) {
+            k32x_env_put_char(&pos, (uint16_t)(uint8_t)val[i]);
+        }
+        k32x_env_put_char(&pos, 0U);
+    }
     for (size_t e = 0U; e < K32X_ENV_ENTRY_COUNT; ++e) {
         const char *name = g_env_entries[e].name;
         const char *value = g_env_entries[e].value;
@@ -419,17 +462,28 @@ static void k32x_build_environment(void)
     }
 }
 
-static const k32x_env_entry_t *k32x_find_env_a(const char *name)
+static const char *k32x_lookup_env_value_a(const char *name)
 {
+    if (name == NULL) {
+        return NULL;
+    }
     for (size_t i = 0U; i < K32X_ENV_ENTRY_COUNT; ++i) {
         if (w32_strieq(name, g_env_entries[i].name)) {
-            return &g_env_entries[i];
+            return g_env_entries[i].value;
+        }
+    }
+    if (name[0] == '=' && name[1] != '\0' && name[2] == ':' && name[3] == '\0') {
+        const char c = w32_tolower(name[1]);
+        if (c >= 'a' && c <= 'z') {
+            k32x_cwd_ensure_init();
+            const char *val = g_drive_cwd[(size_t)(c - 'a')];
+            return val[0] != '\0' ? val : NULL;
         }
     }
     return NULL;
 }
 
-static const k32x_env_entry_t *k32x_find_env_w(const uint16_t *name)
+static const char *k32x_lookup_env_value_w(const uint16_t *name)
 {
     if (name == NULL) {
         return NULL;
@@ -441,7 +495,7 @@ static const k32x_env_entry_t *k32x_find_env_w(const uint16_t *name)
             const char c = g_env_entries[e].name[i];
             if (wc == 0U || c == '\0') {
                 if (wc == 0U && c == '\0') {
-                    return &g_env_entries[e];
+                    return g_env_entries[e].value;
                 }
                 break;
             }
@@ -452,6 +506,15 @@ static const k32x_env_entry_t *k32x_find_env_w(const uint16_t *name)
                 break;
             }
             ++i;
+        }
+    }
+    if (name[0] == (uint16_t)'=' && name[1] <= 0x7FU &&
+        name[2] == (uint16_t)':' && name[3] == 0U) {
+        const char c = w32_tolower((char)name[1]);
+        if (c >= 'a' && c <= 'z') {
+            k32x_cwd_ensure_init();
+            const char *val = g_drive_cwd[(size_t)(c - 'a')];
+            return val[0] != '\0' ? val : NULL;
         }
     }
     return NULL;
@@ -592,6 +655,12 @@ static uint64_t k32x_GetSystemInfo(const uint64_t *args)
 static uint64_t k32x_GetNativeSystemInfo(const uint64_t *args)
 {
     return k32x_GetSystemInfo(args);
+}
+
+static uint64_t k32x_GetVersion(const uint64_t *args)
+{
+    (void)args;
+    return 0x0ECE0205ULL;
 }
 
 static uint64_t k32x_GetVersionExA(const uint64_t *args)
@@ -2148,7 +2217,7 @@ static uint64_t k32x_GetEnvironmentVariableA(const uint64_t *args)
     const char *name = (const char *)(uintptr_t)args[0];
     char *buf = (char *)(uintptr_t)args[1];
     const uint32_t size = (uint32_t)args[2];
-    const k32x_env_entry_t *entry;
+    const char *value;
     size_t value_len;
     size_t required;
 
@@ -2160,13 +2229,13 @@ static uint64_t k32x_GetEnvironmentVariableA(const uint64_t *args)
         win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
         return 0ULL;
     }
-    entry = k32x_find_env_a(name);
-    if (entry == NULL) {
+    value = k32x_lookup_env_value_a(name);
+    if (value == NULL) {
         win32_set_last_error(rt, WIN32_ERROR_ENVVAR_NOT_FOUND);
         return 0ULL;
     }
 
-    value_len = w32_strlen(entry->value);
+    value_len = w32_strlen(value);
     required = value_len + 1U;
     if (buf == NULL) {
         win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
@@ -2176,7 +2245,7 @@ static uint64_t k32x_GetEnvironmentVariableA(const uint64_t *args)
         win32_set_last_error(rt, WIN32_ERROR_INSUFFICIENT_BUFFER);
         return (uint64_t)required;
     }
-    memcpy(buf, entry->value, required);
+    memcpy(buf, value, required);
     win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
     return (uint64_t)value_len;
 }
@@ -2187,7 +2256,7 @@ static uint64_t k32x_GetEnvironmentVariableW(const uint64_t *args)
     const uint16_t *name = (const uint16_t *)(uintptr_t)args[0];
     uint16_t *buf = (uint16_t *)(uintptr_t)args[1];
     const uint32_t size = (uint32_t)args[2];
-    const k32x_env_entry_t *entry;
+    const char *value;
     size_t value_len;
     size_t required;
 
@@ -2199,13 +2268,13 @@ static uint64_t k32x_GetEnvironmentVariableW(const uint64_t *args)
         win32_set_last_error(rt, WIN32_ERROR_INVALID_PARAMETER);
         return 0ULL;
     }
-    entry = k32x_find_env_w(name);
-    if (entry == NULL) {
+    value = k32x_lookup_env_value_w(name);
+    if (value == NULL) {
         win32_set_last_error(rt, WIN32_ERROR_ENVVAR_NOT_FOUND);
         return 0ULL;
     }
 
-    value_len = w32_strlen(entry->value);
+    value_len = w32_strlen(value);
     required = value_len + 1U;
     if (buf == NULL) {
         win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
@@ -2216,7 +2285,7 @@ static uint64_t k32x_GetEnvironmentVariableW(const uint64_t *args)
         return (uint64_t)required;
     }
     for (size_t i = 0U; i < required; ++i) {
-        buf[i] = (uint16_t)(uint8_t)entry->value[i];
+        buf[i] = (uint16_t)(uint8_t)value[i];
     }
     win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
     return (uint64_t)value_len;
@@ -2377,6 +2446,202 @@ static uint64_t k32x_GetWindowsDirectoryA(const uint64_t *args) { return k32x_di
 static uint64_t k32x_GetWindowsDirectoryW(const uint64_t *args) { return k32x_directory_impl(args, 1, "C:\\Windows"); }
 static uint64_t k32x_GetSystemWindowsDirectoryA(const uint64_t *args) { return k32x_directory_impl(args, 0, "C:\\Windows"); }
 static uint64_t k32x_GetSystemWindowsDirectoryW(const uint64_t *args) { return k32x_directory_impl(args, 1, "C:\\Windows"); }
+static int k32x_path_char_invalid(unsigned char ch)
+{
+    return ch < 0x20U || ch == '<' || ch == '>' || ch == '"' ||
+           ch == '|' || ch == '?' || ch == '*' || ch == ':';
+}
+
+static int k32x_append_path_segments(const char *src, char *out, size_t cap,
+                                     size_t *out_len, uint32_t *out_err)
+{
+    const char *p = src;
+    while (*p != '\0') {
+        while (*p == '\\' || *p == '/') {
+            ++p;
+        }
+        if (*p == '\0') {
+            break;
+        }
+        const char *seg = p;
+        size_t seg_len = 0U;
+        while (*p != '\0' && *p != '\\' && *p != '/') {
+            if (k32x_path_char_invalid((unsigned char)*p)) {
+                *out_err = WIN32_ERROR_INVALID_NAME;
+                return 0;
+            }
+            ++p;
+            ++seg_len;
+        }
+        if (seg_len == 1U && seg[0] == '.') {
+            continue;
+        }
+        if (seg_len == 2U && seg[0] == '.' && seg[1] == '.') {
+            /* Never pop past "<DRIVE>:\" (length 3). */
+            if (*out_len > 3U) {
+                size_t n = *out_len;
+                while (n > 3U && out[n - 1U] != '\\') {
+                    --n;
+                }
+                *out_len = (n > 3U) ? (n - 1U) : 3U;
+                out[*out_len] = '\0';
+            }
+            continue;
+        }
+        const size_t need_sep = (*out_len > 3U) ? 1U : 0U;
+        if (*out_len + need_sep + seg_len >= cap) {
+            *out_err = WIN32_ERROR_FILENAME_EXCED_RANGE;
+            return 0;
+        }
+        if (need_sep != 0U) {
+            out[*out_len] = '\\';
+            *out_len += 1U;
+        }
+        memcpy(out + *out_len, seg, seg_len);
+        *out_len += seg_len;
+        out[*out_len] = '\0';
+    }
+    return 1;
+}
+
+static int k32x_resolve_dir_path(const char *input, char *out, size_t cap,
+                                 uint32_t *out_err)
+{
+    char drive;
+    const char *base = "";
+    const char *rest = input;
+
+    if (input == NULL || input[0] == '\0' || cap < 4U) {
+        *out_err = WIN32_ERROR_INVALID_NAME;
+        return 0;
+    }
+    k32x_cwd_ensure_init();
+
+    const char c0 = w32_tolower(input[0]);
+    if (c0 >= 'a' && c0 <= 'z' && input[1] == ':') {
+        drive = (char)('A' + (c0 - 'a'));
+        rest = input + 2;
+        if (rest[0] == '\\' || rest[0] == '/') {
+            base = "";
+            ++rest;
+        } else {
+            const char *dcwd = g_drive_cwd[(size_t)(drive - 'A')];
+            base = (dcwd[0] != '\0' && dcwd[1] == ':' && dcwd[2] == '\\')
+                       ? (dcwd + 3) : "";
+        }
+    } else if (input[0] == '\\' || input[0] == '/') {
+        if (input[1] == '\\' || input[1] == '/') {
+            *out_err = WIN32_ERROR_INVALID_NAME;
+            return 0;
+        }
+        drive = g_cwd[0];
+        base = "";
+        rest = input + 1;
+    } else {
+        drive = g_cwd[0];
+        base = (g_cwd[0] != '\0' && g_cwd[1] == ':' && g_cwd[2] == '\\')
+                   ? (g_cwd + 3) : "";
+        rest = input;
+    }
+
+    out[0] = drive;
+    out[1] = ':';
+    out[2] = '\\';
+    out[3] = '\0';
+    size_t len = 3U;
+
+    if (base[0] != '\0' &&
+        !k32x_append_path_segments(base, out, cap, &len, out_err)) {
+        return 0;
+    }
+    if (!k32x_append_path_segments(rest, out, cap, &len, out_err)) {
+        return 0;
+    }
+    *out_err = WIN32_ERROR_SUCCESS;
+    return 1;
+}
+
+static uint64_t k32x_set_current_directory_impl(const char *input)
+{
+    win32_runtime_t *rt = win32_runtime_active();
+    char resolved[K32X_PATH_MAX];
+    uint32_t err = WIN32_ERROR_INVALID_NAME;
+    win32_path_info_t info;
+
+    if (!k32x_resolve_dir_path(input, resolved, sizeof(resolved), &err)) {
+        win32_set_last_error(rt, err);
+        return WIN32_FALSE;
+    }
+
+    err = win32_path_info(resolved, &info);
+    if (err != WIN32_ERROR_SUCCESS) {
+        win32_set_last_error(rt, err);
+        return WIN32_FALSE;
+    }
+    if ((info.attributes & WIN32_FILE_ATTRIBUTE_DIRECTORY) == 0U) {
+        win32_set_last_error(rt, WIN32_ERROR_DIRECTORY);
+        return WIN32_FALSE;
+    }
+
+    const size_t n = w32_strlen(resolved) + 1U;
+    memcpy(g_cwd, resolved, n);
+    if (resolved[0] >= 'A' && resolved[0] <= 'Z') {
+        memcpy(g_drive_cwd[(size_t)(resolved[0] - 'A')], resolved, n);
+    }
+    k32x_build_environment();
+    win32_set_last_error(rt, WIN32_ERROR_SUCCESS);
+    return WIN32_TRUE;
+}
+
+static uint64_t k32x_GetCurrentDirectoryA(const uint64_t *args)
+{
+    const uint64_t swapped[2] = { args[1], args[0] };
+    return k32x_directory_impl(swapped, 0, k32x_cwd());
+}
+
+static uint64_t k32x_GetCurrentDirectoryW(const uint64_t *args)
+{
+    const uint64_t swapped[2] = { args[1], args[0] };
+    return k32x_directory_impl(swapped, 1, k32x_cwd());
+}
+
+static uint64_t k32x_SetCurrentDirectoryA(const uint64_t *args)
+{
+    const char *path = (const char *)(uintptr_t)args[0];
+    if (path == NULL || path[0] == '\0') {
+        win32_set_last_error(win32_runtime_active(), WIN32_ERROR_INVALID_NAME);
+        return WIN32_FALSE;
+    }
+    return k32x_set_current_directory_impl(path);
+}
+
+static uint64_t k32x_SetErrorMode(const uint64_t *args)
+{
+    const uint32_t prev = g_error_mode;
+    g_error_mode = (uint32_t)args[0];
+    return (uint64_t)prev;
+}
+
+static uint64_t k32x_SetCurrentDirectoryW(const uint64_t *args)
+{
+    const uint16_t *wide = (const uint16_t *)(uintptr_t)args[0];
+    char utf8[K32X_PATH_MAX * 3U + 1U];
+
+    if (wide == NULL || wide[0] == 0U) {
+        win32_set_last_error(win32_runtime_active(), WIN32_ERROR_INVALID_NAME);
+        return WIN32_FALSE;
+    }
+    size_t wlen = 0U;
+    while (wlen < K32X_PATH_MAX && wide[wlen] != 0U) {
+        ++wlen;
+    }
+    if (wlen >= K32X_PATH_MAX) {
+        win32_set_last_error(win32_runtime_active(), WIN32_ERROR_FILENAME_EXCED_RANGE);
+        return WIN32_FALSE;
+    }
+    (void)u32_text_in(args[0], 1, -1, utf8, sizeof(utf8));
+    return k32x_set_current_directory_impl(utf8);
+}
 
 static uint64_t k32x_GetModuleHandleW(const uint64_t *args)
 {
@@ -3453,6 +3718,7 @@ static const win32_export_entry_t g_kernel32_extra_exports[] = {
     { "kernel32.dll", "GetThreadId", 0U, 1U, k32x_GetThreadId },
     { "kernel32.dll", "GetSystemInfo", 0U, 1U, k32x_GetSystemInfo },
     { "kernel32.dll", "GetNativeSystemInfo", 0U, 1U, k32x_GetNativeSystemInfo },
+    { "kernel32.dll", "GetVersion", 0U, 0U, k32x_GetVersion },
     { "kernel32.dll", "GetVersionExA", 0U, 1U, k32x_GetVersionExA },
     { "kernel32.dll", "GetModuleFileNameA", 0U, 3U, k32x_GetModuleFileNameA },
     { "kernel32.dll", "GetModuleFileNameW", 0U, 3U, k32x_GetModuleFileNameW },
@@ -3535,6 +3801,11 @@ static const win32_export_entry_t g_kernel32_extra_exports[] = {
     { "kernel32.dll", "GetWindowsDirectoryW", 0U, 2U, k32x_GetWindowsDirectoryW },
     { "kernel32.dll", "GetSystemWindowsDirectoryA", 0U, 2U, k32x_GetSystemWindowsDirectoryA },
     { "kernel32.dll", "GetSystemWindowsDirectoryW", 0U, 2U, k32x_GetSystemWindowsDirectoryW },
+    { "kernel32.dll", "GetCurrentDirectoryA", 0U, 2U, k32x_GetCurrentDirectoryA },
+    { "kernel32.dll", "GetCurrentDirectoryW", 0U, 2U, k32x_GetCurrentDirectoryW },
+    { "kernel32.dll", "SetCurrentDirectoryA", 0U, 1U, k32x_SetCurrentDirectoryA },
+    { "kernel32.dll", "SetCurrentDirectoryW", 0U, 1U, k32x_SetCurrentDirectoryW },
+    { "kernel32.dll", "SetErrorMode", 0U, 1U, k32x_SetErrorMode },
     { "kernel32.dll", "GetModuleHandleW", 0U, 1U, k32x_GetModuleHandleW },
     { "kernel32.dll", "GetFileType", 0U, 1U, k32x_GetFileType },
     { "kernel32.dll", "GetConsoleMode", 0U, 2U, k32x_GetConsoleMode },
@@ -3587,6 +3858,7 @@ void win32_kernel32_extra_reset(void)
     memset(g_tls_values, 0, sizeof(g_tls_values));
     g_console_in_mode = K32X_DEFAULT_CONSOLE_MODE;
     g_console_out_mode = K32X_DEFAULT_CONSOLE_MODE;
+    g_error_mode = 0U;
     g_unhandled_filter = 0ULL;
     memset(g_global_blocks, 0, sizeof(g_global_blocks));
     g_pointer_cookie = 0ULL;
@@ -3597,6 +3869,9 @@ void win32_kernel32_extra_reset(void)
         g_modules[i].load_count = 0U;
         g_modules[i].import_ref = 0U;
     }
+    memset(g_cwd, 0, sizeof(g_cwd));
+    memset(g_drive_cwd, 0, sizeof(g_drive_cwd));
+    k32x_cwd_ensure_init();
     k32x_build_environment();
 }
 

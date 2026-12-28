@@ -831,6 +831,15 @@ static uint64_t msv_atexit(const uint64_t *args)
     return 0ULL;
 }
 
+static uint64_t msv_onexit(const uint64_t *args)
+{
+    if (args[0] == 0ULL || g_atexit_count >= MSV_MAX_ATEXIT) {
+        return 0ULL;
+    }
+    g_atexit_fns[g_atexit_count++] = args[0];
+    return args[0];
+}
+
 static void msv_wr_u64(uint8_t *p, uint64_t v)
 {
     for (uint32_t i = 0U; i < 8U; ++i) {
@@ -932,6 +941,17 @@ static uint64_t msv_exit(const uint64_t *args)
     if (!msv_flush_files()) {
         w32_log(rt, "MSVCRT_EXIT a file could not be written\n");
     }
+    if (rt != NULL) {
+        rt->exited = 1;
+        rt->exit_code = code;
+    }
+    win32_guest_exit(code);
+}
+
+static uint64_t msv_u_exit(const uint64_t *args)
+{
+    win32_runtime_t *rt = win32_runtime_active();
+    const uint32_t code = (uint32_t)args[0];
     if (rt != NULL) {
         rt->exited = 1;
         rt->exit_code = code;
@@ -3351,6 +3371,8 @@ static uint64_t msv_fsetpos(const uint64_t *args)
 }
 
 static const win32_export_entry_t g_msvcrt_exports[] = {
+    { "msvcrt.dll", "??2@YAPEAX_K@Z",       0U, 1U, msv_malloc },
+    { "msvcrt.dll", "??3@YAXPEAX@Z",        0U, 1U, msv_free },
     { "msvcrt.dll", "__C_specific_handler", 0U, 4U, msv_C_specific_handler },
     { "msvcrt.dll", "___lc_codepage_func",  0U, 0U, msv_lc_codepage_func },
     { "msvcrt.dll", "___mb_cur_max_func",   0U, 0U, msv_mb_cur_max_func },
@@ -3362,10 +3384,12 @@ static const win32_export_entry_t g_msvcrt_exports[] = {
     { "msvcrt.dll", "_cexit",               0U, 0U, msv_cexit },
     { "msvcrt.dll", "_close",               0U, 1U, msv_close },
     { "msvcrt.dll", "_errno",               0U, 0U, msv_errno },
+    { "msvcrt.dll", "_exit",                0U, 1U, msv_u_exit },
     { "msvcrt.dll", "_fdopen",              0U, 2U, msv_fdopen },
     { "msvcrt.dll", "_filelengthi64",       0U, 1U, msv_filelengthi64 },
     { "msvcrt.dll", "_fileno",              0U, 1U, msv_fileno },
     { "msvcrt.dll", "_initterm",            0U, 2U, msv_initterm },
+    { "msvcrt.dll", "_onexit",              0U, 1U, msv_onexit },
     { "msvcrt.dll", "_strtoi64",            0U, 3U, msv_strtoi64 },
     { "msvcrt.dll", "_strtoui64",           0U, 3U, msv_strtoui64 },
     { "msvcrt.dll", "_time64",              0U, 1U, msv_time64 },

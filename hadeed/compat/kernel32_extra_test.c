@@ -520,11 +520,38 @@ static int memory_test(win32_runtime_t *rt)
     return 0;
 }
 
+static uint32_t cwd_mock_path_info(void *ctx, const char *path, win32_path_info_t *out)
+{
+    (void)ctx;
+    if (path == NULL || out == NULL) {
+        return WIN32_ERROR_INVALID_PARAMETER;
+    }
+    memset(out, 0, sizeof(*out));
+    if (strcmp(path, "C:\\") == 0 ||
+        strcmp(path, "D:\\") == 0 ||
+        strcmp(path, "C:\\sub") == 0 ||
+        strcmp(path, "C:\\sub\\nested") == 0 ||
+        strcmp(path, "D:\\work") == 0) {
+        out->attributes = WIN32_FILE_ATTRIBUTE_DIRECTORY;
+        return WIN32_ERROR_SUCCESS;
+    }
+    if (strcmp(path, "C:\\note.txt") == 0 ||
+        strcmp(path, "C:\\sub\\file.bin") == 0) {
+        out->attributes = WIN32_FILE_ATTRIBUTE_NORMAL;
+        out->size = 12U;
+        return WIN32_ERROR_SUCCESS;
+    }
+    if (strncmp(path, "C:\\missing\\", 11U) == 0) {
+        return WIN32_ERROR_PATH_NOT_FOUND;
+    }
+    return WIN32_ERROR_FILE_NOT_FOUND;
+}
+
 int main(void)
 {
     static const char *const required[] = {
         "GetCurrentProcessId", "GetCurrentThreadId", "GetCurrentProcess", "GetCurrentThread",
-        "GetProcessId", "GetThreadId", "GetSystemInfo", "GetNativeSystemInfo", "GetVersionExA",
+        "GetProcessId", "GetThreadId", "GetSystemInfo", "GetNativeSystemInfo", "GetVersion", "GetVersionExA",
         "GetModuleFileNameA", "GetModuleFileNameW", "GetCommandLineW", "GetStartupInfoA",
         "GetStartupInfoW", "GetTickCount", "GetTickCount64", "GetSystemTimeAsFileTime",
         "QueryPerformanceCounter", "QueryPerformanceFrequency", "GetACP", "GetOEMCP",
@@ -541,6 +568,9 @@ int main(void)
         "ExpandEnvironmentStringsW", "GetSystemDirectoryA",
         "GetSystemDirectoryW", "GetWindowsDirectoryA", "GetWindowsDirectoryW",
         "GetSystemWindowsDirectoryA", "GetSystemWindowsDirectoryW",
+        "GetCurrentDirectoryA", "GetCurrentDirectoryW",
+        "SetCurrentDirectoryA", "SetCurrentDirectoryW",
+        "SetErrorMode",
         "GetModuleHandleW", "GetFileType", "GetConsoleMode",
         "SetConsoleMode", "WriteConsoleA", "WriteConsoleW", "ReadConsoleA",
         "ReadConsoleW", "VirtualProtect", "VirtualQuery", "AddAtomA",
@@ -591,6 +621,7 @@ int main(void)
     CHECK(find_api(tbl, count, "GetNativeSystemInfo")(si_args) == 0ULL, 12);
     CHECK(si.dwPageSize == 4096U, 13);
 
+    CHECK(find_api(tbl, count, "GetVersion")(NULL) == 0x0ECE0205ULL, 14);
     WIN32_OSVERSIONINFOA os;
     memset(&os, 0, sizeof(os));
     os.dwOSVersionInfoSize = (uint32_t)sizeof(os);
@@ -2385,10 +2416,12 @@ int main(void)
         const win32_api_fn_t fn_windir_w = find_api(tbl, count, "GetWindowsDirectoryW");
         const win32_api_fn_t fn_syswin_a = find_api(tbl, count, "GetSystemWindowsDirectoryA");
         const win32_api_fn_t fn_syswin_w = find_api(tbl, count, "GetSystemWindowsDirectoryW");
+        const win32_api_fn_t fn_curdir_w = find_api(tbl, count, "GetCurrentDirectoryW");
         CHECK(fn_expand_a != NULL && fn_expand_w != NULL &&
               fn_sysdir_a != NULL && fn_sysdir_w != NULL &&
               fn_windir_a != NULL && fn_windir_w != NULL &&
-              fn_syswin_a != NULL && fn_syswin_w != NULL, 1800);
+              fn_syswin_a != NULL && fn_syswin_w != NULL &&
+              fn_curdir_w != NULL, 1800);
 
         char buf[128] = { 0 };
         uint64_t args3[3] = { (uint64_t)(uintptr_t)"%SystemRoot%\\System32",
@@ -2503,6 +2536,150 @@ int main(void)
         args2[1] = 128ULL;
         CHECK(fn_syswin_w(args2) == (uint64_t)strlen("C:\\Windows") &&
               wide_equals_ascii(wbuf, "C:\\Windows"), 1824);
+
+        args2[0] = 0ULL;
+        args2[1] = 0ULL;
+        CHECK(fn_curdir_w(args2) == (uint64_t)strlen("D:\\") + 1ULL &&
+              win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 1825);
+        args2[0] = 1ULL;
+        args2[1] = 0ULL;
+        CHECK(fn_curdir_w(args2) == 0ULL &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_PARAMETER, 1826);
+        widen_ascii("sentinel", wbuf, 128U);
+        args2[0] = (uint64_t)strlen("D:\\");
+        args2[1] = (uint64_t)(uintptr_t)wbuf;
+        CHECK(fn_curdir_w(args2) == (uint64_t)strlen("D:\\") + 1ULL &&
+              wide_equals_ascii(wbuf, "sentinel") &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INSUFFICIENT_BUFFER, 1827);
+        args2[0] = (uint64_t)strlen("D:\\") + 1ULL;
+        args2[1] = (uint64_t)(uintptr_t)wbuf;
+        CHECK(fn_curdir_w(args2) == (uint64_t)strlen("D:\\") &&
+              wide_equals_ascii(wbuf, "D:\\") &&
+              win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 1828);
+        args2[0] = 128ULL;
+        args2[1] = (uint64_t)(uintptr_t)wbuf;
+        CHECK(fn_curdir_w(args2) == (uint64_t)strlen("D:\\") &&
+              wide_equals_ascii(wbuf, "D:\\"), 1829);
+
+        /* SetCurrentDirectoryW/A + GetCurrentDirectoryW/A + =X: drive env. */
+        const win32_api_fn_t fn_curdir_a = find_api(tbl, count, "GetCurrentDirectoryA");
+        const win32_api_fn_t fn_setdir_a = find_api(tbl, count, "SetCurrentDirectoryA");
+        const win32_api_fn_t fn_setdir_w = find_api(tbl, count, "SetCurrentDirectoryW");
+        CHECK(fn_curdir_a != NULL && fn_setdir_a != NULL && fn_setdir_w != NULL, 1830);
+
+        const win32_platform_hooks_t saved_cwd_hooks = g_test_hooks;
+        g_test_hooks.path_info = cwd_mock_path_info;
+
+        /* NULL and empty path -> ERROR_INVALID_NAME (123). */
+        uint64_t sarg[1] = { 0ULL };
+        CHECK(fn_setdir_w(sarg) == WIN32_FALSE &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_NAME, 1831);
+        wsrc[0] = 0U;
+        sarg[0] = (uint64_t)(uintptr_t)wsrc;
+        CHECK(fn_setdir_w(sarg) == WIN32_FALSE &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_NAME, 1832);
+        sarg[0] = 0ULL;
+        CHECK(fn_setdir_a(sarg) == WIN32_FALSE &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_NAME, 1833);
+        sarg[0] = (uint64_t)(uintptr_t)"";
+        CHECK(fn_setdir_a(sarg) == WIN32_FALSE &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_NAME, 1834);
+
+        /* Drive root C:\ */
+        widen_ascii("C:\\", wsrc, 128U);
+        sarg[0] = (uint64_t)(uintptr_t)wsrc;
+        CHECK(fn_setdir_w(sarg) == WIN32_TRUE &&
+              win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 1835);
+        args2[0] = 128ULL;
+        args2[1] = (uint64_t)(uintptr_t)wbuf;
+        CHECK(fn_curdir_w(args2) == 3ULL && wide_equals_ascii(wbuf, "C:\\"), 1836);
+        args2[0] = (uint64_t)sizeof(buf);
+        args2[1] = (uint64_t)(uintptr_t)buf;
+        CHECK(fn_curdir_a(args2) == 3ULL && strcmp(buf, "C:\\") == 0, 1837);
+
+        /* Drive env variable =C: updated. */
+        args3[0] = (uint64_t)(uintptr_t)"=C:";
+        args3[1] = (uint64_t)(uintptr_t)buf;
+        args3[2] = (uint64_t)sizeof(buf);
+        CHECK(fn_getenv_a(args3) == 3ULL && strcmp(buf, "C:\\") == 0, 1838);
+
+        /* Relative subdir + trailing slash + forward slashes + .. clamping at root. */
+        widen_ascii("sub\\", wsrc, 128U);
+        sarg[0] = (uint64_t)(uintptr_t)wsrc;
+        CHECK(fn_setdir_w(sarg) == WIN32_TRUE, 1839);
+        args2[0] = (uint64_t)sizeof(buf);
+        args2[1] = (uint64_t)(uintptr_t)buf;
+        CHECK(fn_curdir_a(args2) == (uint64_t)strlen("C:\\sub") &&
+              strcmp(buf, "C:\\sub") == 0, 1840);
+
+        widen_ascii("nested/", wsrc, 128U);
+        sarg[0] = (uint64_t)(uintptr_t)wsrc;
+        CHECK(fn_setdir_w(sarg) == WIN32_TRUE, 1841);
+        CHECK(fn_curdir_a(args2) == (uint64_t)strlen("C:\\sub\\nested") &&
+              strcmp(buf, "C:\\sub\\nested") == 0, 1842);
+
+        widen_ascii("..", wsrc, 128U);
+        sarg[0] = (uint64_t)(uintptr_t)wsrc;
+        CHECK(fn_setdir_w(sarg) == WIN32_TRUE, 1843);
+        CHECK(fn_curdir_a(args2) == (uint64_t)strlen("C:\\sub") &&
+              strcmp(buf, "C:\\sub") == 0, 1844);
+
+        /* .. past root must clamp at C:\ */
+        widen_ascii("..\\..\\..", wsrc, 128U);
+        sarg[0] = (uint64_t)(uintptr_t)wsrc;
+        CHECK(fn_setdir_w(sarg) == WIN32_TRUE, 1845);
+        CHECK(fn_curdir_a(args2) == 3ULL && strcmp(buf, "C:\\") == 0, 1846);
+
+        /* Forward-slash absolute path with trailing slash. */
+        widen_ascii("c:/sub/./nested/", wsrc, 128U);
+        sarg[0] = (uint64_t)(uintptr_t)wsrc;
+        CHECK(fn_setdir_w(sarg) == WIN32_TRUE, 1847);
+        CHECK(fn_curdir_a(args2) == (uint64_t)strlen("C:\\sub\\nested") &&
+              strcmp(buf, "C:\\sub\\nested") == 0, 1848);
+        args3[0] = (uint64_t)(uintptr_t)"=C:";
+        args3[1] = (uint64_t)(uintptr_t)buf;
+        args3[2] = (uint64_t)sizeof(buf);
+        CHECK(fn_getenv_a(args3) == (uint64_t)strlen("C:\\sub\\nested") &&
+              strcmp(buf, "C:\\sub\\nested") == 0, 1849);
+
+        /* Nonexistent directory -> ERROR_FILE_NOT_FOUND (2), cwd unchanged. */
+        widen_ascii("C:\\nope", wsrc, 128U);
+        sarg[0] = (uint64_t)(uintptr_t)wsrc;
+        CHECK(fn_setdir_w(sarg) == WIN32_FALSE &&
+              win32_get_last_error(&rt) == WIN32_ERROR_FILE_NOT_FOUND, 1850);
+        CHECK(fn_curdir_a(args2) == (uint64_t)strlen("C:\\sub\\nested") &&
+              strcmp(buf, "C:\\sub\\nested") == 0, 1851);
+
+        /* Nonexistent parent -> ERROR_PATH_NOT_FOUND (3), cwd unchanged. */
+        widen_ascii("C:\\missing\\child", wsrc, 128U);
+        sarg[0] = (uint64_t)(uintptr_t)wsrc;
+        CHECK(fn_setdir_w(sarg) == WIN32_FALSE &&
+              win32_get_last_error(&rt) == WIN32_ERROR_PATH_NOT_FOUND, 1852);
+
+        /* Regular file instead of directory -> ERROR_DIRECTORY (267), cwd unchanged. */
+        widen_ascii("C:\\note.txt", wsrc, 128U);
+        sarg[0] = (uint64_t)(uintptr_t)wsrc;
+        CHECK(fn_setdir_w(sarg) == WIN32_FALSE &&
+              win32_get_last_error(&rt) == WIN32_ERROR_DIRECTORY, 1853);
+        CHECK(fn_curdir_a(args2) == (uint64_t)strlen("C:\\sub\\nested") &&
+              strcmp(buf, "C:\\sub\\nested") == 0, 1854);
+
+        /* Restore D:\ via SetCurrentDirectoryA and restore hooks. */
+        sarg[0] = (uint64_t)(uintptr_t)"D:\\";
+        CHECK(fn_setdir_a(sarg) == WIN32_TRUE &&
+              win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 1855);
+        CHECK(fn_curdir_a(args2) == 3ULL && strcmp(buf, "D:\\") == 0, 1856);
+        g_test_hooks = saved_cwd_hooks;
+
+        /* SetErrorMode returns previous mode and persists new mode. */
+        const win32_api_fn_t fn_errmode = find_api(tbl, count, "SetErrorMode");
+        CHECK(fn_errmode != NULL, 1857);
+        sarg[0] = 0x8001ULL; /* SEM_NOOPENFILEERRORBOX | SEM_FAILCRITICALERRORS */
+        CHECK(fn_errmode(sarg) == 0ULL, 1858);
+        sarg[0] = 0x0002ULL; /* SEM_NOGPFAULTERRORBOX */
+        CHECK(fn_errmode(sarg) == 0x8001ULL, 1859);
+        sarg[0] = 0ULL;
+        CHECK(fn_errmode(sarg) == 0x0002ULL, 1860);
     }
 
     /* Mutex and event objects. */

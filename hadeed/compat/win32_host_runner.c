@@ -352,6 +352,9 @@ static int print_thunk_list(
         }
 
         void *data_ptr = (!is_ordinal) ? win32_msvcrt_lookup_data(dll_name, sym) : NULL;
+        if (data_ptr == NULL && !is_ordinal) {
+            data_ptr = (void *)(uintptr_t)win32_msvcp60_lookup_data(dll_name, sym);
+        }
         const win32_export_entry_t *exp = lookup_export_local(dll_name, sym, ordinal);
         const char *status = NULL;
         if (data_ptr != NULL) {
@@ -680,6 +683,53 @@ static uint32_t try_read_host_file(const char *path, uint8_t *buf, size_t cap, s
     return 0U;
 }
 
+static uint32_t try_stat_host_path(const char *host_path, win32_path_info_t *out) {
+    struct stat st;
+    if (stat(host_path, &st) != 0) {
+        if (errno == EACCES) return WIN32_ERROR_ACCESS_DENIED;
+        if (errno == ENOTDIR) return WIN32_ERROR_PATH_NOT_FOUND;
+        return WIN32_ERROR_FILE_NOT_FOUND;
+    }
+    memset(out, 0, sizeof(*out));
+    out->attributes = S_ISDIR(st.st_mode) ? WIN32_FILE_ATTRIBUTE_DIRECTORY : WIN32_FILE_ATTRIBUTE_NORMAL;
+    out->size = S_ISDIR(st.st_mode) ? 0ULL : (uint64_t)st.st_size;
+    const char *bn = base_name(host_path);
+    size_t i = 0U;
+    for (; bn[i] != '\0' && i + 1U < sizeof(out->name); ++i) {
+        out->name[i] = bn[i];
+    }
+    out->name[i] = '\0';
+    return WIN32_ERROR_SUCCESS;
+}
+
+static uint32_t hook_path_info(void *ctx, const char *path, win32_path_info_t *out) {
+    runner_state_t *state = (runner_state_t *)ctx;
+    if (path == NULL || path[0] == '\0' || out == NULL) {
+        return WIN32_ERROR_INVALID_PARAMETER;
+    }
+    char *converted = convert_win_path(path);
+    if (converted == NULL) {
+        return WIN32_ERROR_NOT_ENOUGH_MEMORY;
+    }
+    uint32_t rc = WIN32_ERROR_FILE_NOT_FOUND;
+    if (converted[0] == '\0') {
+        rc = try_stat_host_path(state->pe_dir != NULL ? state->pe_dir : ".", out);
+    } else {
+        if (state->pe_dir != NULL) {
+            char *candidate = join_path(state->pe_dir, converted);
+            if (candidate != NULL) {
+                rc = try_stat_host_path(candidate, out);
+                free(candidate);
+            }
+        }
+        if (rc == WIN32_ERROR_FILE_NOT_FOUND) {
+            rc = try_stat_host_path(converted, out);
+        }
+    }
+    free(converted);
+    return rc;
+}
+
 static uint32_t hook_file_read(void *ctx, const char *path, uint8_t *buf, size_t cap, size_t *out_size) {
     runner_state_t *state = (runner_state_t *)ctx;
     if (path == NULL || buf == NULL || out_size == NULL) {
@@ -954,6 +1004,7 @@ int main(int argc, char **argv) {
     hooks.console_read = hook_console_read;
     hooks.protect_memory = win32_host_protect_memory;
     hooks.file_read = hook_file_read;
+    hooks.path_info = hook_path_info;
     hooks.fb_fill_rect = hook_fb_fill_rect;
     hooks.fb_blit_pixels = hook_fb_blit_pixels;
     hooks.fb_text_out = hook_fb_text_out;
