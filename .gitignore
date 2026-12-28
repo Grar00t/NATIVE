@@ -57,3 +57,5 @@ apps/native-launcher-bin
 hadeed/vendor/
 # Stray tokenizer files written by test runs from the repo root
 /niyah_tokenizer_v1*.bin
+# Unsloth compiled cache — never commit
+/unsloth_compiled_cache/
