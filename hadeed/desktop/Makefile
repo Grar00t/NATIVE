@@ -36,13 +36,13 @@ CXXFLAGS := $(filter-out -std=c11 -Wpedantic,$(CFLAGS)) -std=c++20 -fno-exceptio
             -fno-threadsafe-statics -Iui
 
 C_SOURCES := kernel/idt.c kernel/pic.c kernel/pit.c kernel/memory.c kernel/klog.c \
-             kernel/heap.c kernel/ata.c kernel/fat32.c kernel/pci.c kernel/pci_cfg.c kernel/disk.c kernel/ahci.c kernel/nvme.c kernel/virtio_blk.c kernel/delay.c kernel/acpi_power.c kernel/power.c kernel/hid_mouse.c kernel/xhci.c \
+             kernel/heap.c kernel/ata.c kernel/fat32.c kernel/pci.c kernel/pci_cfg.c kernel/disk.c kernel/ahci.c kernel/nvme.c kernel/virtio_blk.c kernel/delay.c kernel/acpi_power.c kernel/acpi_madt.c kernel/power.c kernel/hid_mouse.c kernel/xhci.c \
              desktop/document.c desktop/media.c desktop/shell_line.c desktop/shell_text.c desktop/main.c desktop/input.c desktop/input_decode.c desktop/wm.c desktop/window_manager.c desktop/win32_input.c desktop/pe_info.c desktop/codec_arena.c desktop/llm.c desktop/third_party_wiring.c desktop/plutovg_stubs.c \
              kernel/native_object.c tests/exclusive_harness.c tests/fat32_persist.c \
-             kernel/user_mode.c kernel/net_stack.c kernel/dhcp.c kernel/tcp.c kernel/dns.c kernel/http.c kernel/tls.c kernel/net_dev.c kernel/e1000.c kernel/rtl8168.c kernel/virtio_net.c kernel/virtio_pci.c kernel/virtio_gpu.c kernel/virtio_snd.c kernel/apic.c kernel/dma.c kernel/fw_cfg.c \
+             kernel/user_mode.c kernel/net_stack.c kernel/dhcp.c kernel/tcp.c kernel/dns.c kernel/http.c kernel/tls.c kernel/net_dev.c kernel/e1000.c kernel/rtl8168.c kernel/virtio_net.c kernel/virtio_pci.c kernel/virtio_gpu.c kernel/virtio_snd.c kernel/apic.c kernel/smp.c kernel/dma.c kernel/fw_cfg.c \
              kernel/audio_ring.c kernel/audio_dev.c kernel/hda.c
 CXX_SOURCES := ui/formula.cpp ui/sheet_model.cpp ui/view.cpp ui/apps.cpp ui/viewer.cpp
-ASM_SOURCES := kernel/entry.asm kernel/isr.asm desktop/ps2_irq.asm kernel/user_entry.asm desktop/user_programs.asm
+ASM_SOURCES := kernel/entry.asm kernel/isr.asm kernel/smp_trampoline.asm desktop/ps2_irq.asm kernel/user_entry.asm desktop/user_programs.asm
 COMPAT_C_SOURCES := compat/mem_pool.c compat/pe_loader.c compat/pe_page_permissions.c compat/test_pe_loader.c \
                     compat/win32_dispatch.c compat/kernel32_stubs.c compat/kernel32_extra.c compat/user32_gdi_bridge.c \
                     compat/user32_controls.c compat/user32_text.c compat/gdi32_draw.c compat/msvcrt_stubs.c compat/win32_crt_more.c \
@@ -311,6 +311,81 @@ $(BUILD)/klog-test: tests/klog_test.c kernel/klog.c kernel/klog.h
 klog-test: $(BUILD)/klog-test
 	$(BUILD)/klog-test
 
+$(BUILD)/acpi-madt-test: tests/acpi_madt_test.c kernel/acpi_madt.c kernel/acpi_madt.h kernel/apic.h
+	mkdir -p $(dir $@)
+	$(HOSTCC) -std=c11 -O2 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
+	    -Wall -Wextra -Wpedantic -Werror -Ikernel tests/acpi_madt_test.c kernel/acpi_madt.c -o $@
+
+.PHONY: acpi-madt-test
+acpi-madt-test: $(BUILD)/acpi-madt-test
+	$(BUILD)/acpi-madt-test
+
+.PHONY: smp-boot
+smp-boot: $(IMAGE)
+	@set -eu; b=$(abspath $(BUILD)); \
+	for machine in pc q35; do \
+	log=$$b/smp-boot-$$machine.log; : > $$log; \
+	case $$machine in pc) disk="-drive file=$(IMAGE),format=raw,if=ide,snapshot=on";; \
+	q35) disk="-drive file=$(IMAGE),format=raw,if=none,id=b,snapshot=on -device piix3-ide,id=p -device ide-hd,drive=b,bus=p.0";; esac; \
+	timeout -k 2 $(BOOT_TEST_TIMEOUT) $(QEMU) -machine $$machine,accel=tcg -smp 4 -m 256M -vga std -nic none $$disk -boot c \
+	    -fw_cfg name=opt/hadeed/power-off-test,string=1 -display none -serial none -monitor none \
+	    -debugcon file:$$log -global isa-debugcon.iobase=0xe9 -no-reboot || \
+	    { echo "smp-boot: $$machine: QEMU did not power off" >&2; tail -n 20 $$log >&2; exit 1; }; \
+	grep -q "^LAPIC_CAL src=pit " $$log || { echo "smp-boot: $$machine: no LAPIC_CAL src=pit" >&2; cat $$log >&2; exit 1; }; \
+	grep -q "^APIC_MODE ioapic+lapic_timer pic_masked=1 " $$log || { echo "smp-boot: $$machine: no APIC_MODE pic_masked=1" >&2; cat $$log >&2; exit 1; }; \
+	grep -q "^SMP_ONLINE 4/4 " $$log || { echo "smp-boot: $$machine: expected SMP_ONLINE 4/4" >&2; cat $$log >&2; exit 1; }; \
+	grep -q "NONUSABLE_MAPPED 0" $$log || { echo "smp-boot: $$machine: nonusable mapped" >&2; cat $$log >&2; exit 1; }; \
+	grep -q "^POWER_OFF$$" $$log || { echo "smp-boot: $$machine: no POWER_OFF" >&2; cat $$log >&2; exit 1; }; \
+	echo "smp-boot: $$machine -smp 4 passed (ioapic+lapic_timer, pic_masked=1, SMP_ONLINE 4/4)"; done; \
+	log=$$b/smp-boot-corrupt-madt.log; : > $$log; \
+	timeout -k 2 $(BOOT_TEST_TIMEOUT) $(QEMU) -machine pc,accel=tcg -m 64M -vga std -nic none \
+	    -drive file=$(IMAGE),format=raw,if=ide,snapshot=on -boot c \
+	    -fw_cfg name=opt/hadeed/corrupt-madt,string=1 -fw_cfg name=opt/hadeed/power-off-test,string=1 \
+	    -display none -serial none -monitor none -debugcon file:$$log -global isa-debugcon.iobase=0xe9 -no-reboot || \
+	    { echo "smp-boot: corrupt-madt: QEMU did not power off" >&2; cat $$log >&2; exit 1; }; \
+	grep -q "^APIC_MODE pic_fallback=1$$" $$log || { echo "smp-boot: corrupt-madt: expected APIC_MODE pic_fallback=1" >&2; cat $$log >&2; exit 1; }; \
+	grep -q "^POWER_OFF$$" $$log || { echo "smp-boot: corrupt-madt: no POWER_OFF" >&2; cat $$log >&2; exit 1; }; \
+	echo "smp-boot: corrupt-madt fallback passed (APIC_MODE pic_fallback=1)"; \
+	log=$$b/smp-boot-hpet-cal.log; : > $$log; \
+	timeout -k 2 $(BOOT_TEST_TIMEOUT) $(QEMU) -machine q35,accel=tcg -smp 2 -m 128M -vga std -nic none \
+	    -drive file=$(IMAGE),format=raw,if=none,id=b,snapshot=on -device piix3-ide,id=p -device ide-hd,drive=b,bus=p.0 -boot c \
+	    -fw_cfg name=opt/hadeed/lapic-cal-skip-pit,string=1 -fw_cfg name=opt/hadeed/power-off-test,string=1 \
+	    -display none -serial none -monitor none -debugcon file:$$log -global isa-debugcon.iobase=0xe9 -no-reboot || \
+	    { echo "smp-boot: hpet-cal: QEMU did not power off" >&2; cat $$log >&2; exit 1; }; \
+	grep -q "^LAPIC_CAL src=hpet " $$log || { echo "smp-boot: hpet-cal: expected LAPIC_CAL src=hpet" >&2; cat $$log >&2; exit 1; }; \
+	grep -q "^SMP_ONLINE 2/2 " $$log || { echo "smp-boot: hpet-cal: expected SMP_ONLINE 2/2" >&2; cat $$log >&2; exit 1; }; \
+	echo "smp-boot: hpet-cal passed (LAPIC_CAL src=hpet, SMP_ONLINE 2/2)"; \
+	log=$$b/smp-boot-x2apic.log; : > $$log; \
+	if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then accel=kvm; cpu="host,+x2apic"; else accel=tcg; cpu="max,+x2apic"; fi; \
+	timeout -k 2 $(BOOT_TEST_TIMEOUT) $(QEMU) -machine q35,accel=$$accel -cpu $$cpu -smp 4 -m 256M -vga std -nic none \
+	    -drive file=$(IMAGE),format=raw,if=none,id=b,snapshot=on -device piix3-ide,id=p -device ide-hd,drive=b,bus=p.0 -boot c \
+	    -fw_cfg name=opt/hadeed/force-x2apic,string=1 -fw_cfg name=opt/hadeed/power-off-test,string=1 \
+	    -display none -serial none -monitor none -debugcon file:$$log -global isa-debugcon.iobase=0xe9 -no-reboot || \
+	    { echo "smp-boot: x2apic ($$accel): QEMU did not power off" >&2; cat $$log >&2; exit 1; }; \
+	grep -q "^APIC_MODE ioapic+lapic_timer pic_masked=1 x2apic=1 " $$log || { echo "smp-boot: x2apic: expected x2apic=1" >&2; cat $$log >&2; exit 1; }; \
+	grep -q "^SMP_ONLINE 4/4 " $$log || { echo "smp-boot: x2apic: expected SMP_ONLINE 4/4" >&2; cat $$log >&2; exit 1; }; \
+	echo "smp-boot: x2apic ($$accel -cpu $$cpu) -smp 4 passed (x2apic=1, SMP_ONLINE 4/4)"; \
+	if grep -h "^SMP_AP_ONLINE " $$b/smp-boot-pc.log $$b/smp-boot-q35.log $$log | grep -qv " cr0=0x80000011$$"; then \
+	    echo "smp-boot: an AP runs with its caches off" >&2; exit 1; fi; \
+	for case in \
+	  "stray-vector:stray-vector:^APIC_MODE ioapic:^SMP_ONLINE 4/4 " \
+	  "timer-dead:lapic-timer-dead:^LAPIC_TIMER no interrupt$$:^APIC_MODE pic_fallback=1$$" \
+	  "hpet-stuck:lapic-cal-skip-pit hpet-stuck:^LAPIC_CAL hpet timeout$$:^APIC_MODE pic_fallback=1$$" \
+	  "bad-cpus:madt-bad-cpus:^SMP_AP_SKIP id=255$$:^SMP_AP_SKIP id=256$$:^SMP_AP_SKIP id=9$$:^SMP_ONLINE 4/4 " \
+	  "late-ap:late-ap:^SMP_AP_TIMEOUT id=1 parked$$:^SMP_AP_ONLINE id=2 online=2 :^SMP_ONLINE 3/4 bsp=0 arrived=2$$"; do \
+	name=$${case%%:*}; rest=$${case#*:}; hooks=$${rest%%:*}; wants=$${rest#*:}; \
+	log=$$b/smp-boot-$$name.log; : > $$log; set --; \
+	for hook in $$hooks tick-test power-off-test; do set -- "$$@" -fw_cfg name=opt/hadeed/$$hook,string=1; done; \
+	timeout -k 2 $(BOOT_TEST_TIMEOUT) $(QEMU) -machine q35,accel=tcg -smp 4 -m 256M -vga std -nic none \
+	    -drive file=$(IMAGE),format=raw,if=none,id=b,snapshot=on -device piix3-ide,id=p -device ide-hd,drive=b,bus=p.0 -boot c \
+	    "$$@" -display none -serial none -monitor none -debugcon file:$$log -global isa-debugcon.iobase=0xe9 -no-reboot || \
+	    { echo "smp-boot: $$name: QEMU did not power off" >&2; tail -n 30 $$log >&2; exit 1; }; \
+	wants="$$wants:^TICKS_IN_200_MS [1-9]:^POWER_OFF$$"; \
+	while [ -n "$$wants" ]; do want=$${wants%%:*}; \
+	    grep -q "$$want" $$log || { echo "smp-boot: $$name: no line matches $$want" >&2; cat $$log >&2; exit 1; }; \
+	    case $$wants in *:*) wants=$${wants#*:};; *) wants=;; esac; done; \
+	echo "smp-boot: $$name passed ($$(grep '^TICKS_IN' $$log))"; done
+
 .PHONY: acpi-power-test
 acpi-power-test: $(BUILD)/acpi-power-test
 	$(BUILD)/acpi-power-test
@@ -449,7 +524,7 @@ fat32-persist-boot: $(IMAGE) $(BUILD)/fat32-d.img $(BUILD)/fat32-persist-host
 	done; echo "fat32-persist-boot: $$dev passed"; done; \
 	test "$$golden" = "$$(sha256sum < $$b/fat32-d.img)"
 
-check: $(IMAGE) text-test ui-test codecs-test llm-test ai-guard-test rtc-test shell-test rtl8168-test memory-test klog-test acpi-power-test power-boot quiet-boot check-storage partition-boot wm-test win32-input-test app-test net-stack-test ring3-boot fat32-test fat32-write-test $(BUILD)/desktop-check $(BUILD)/generate-tokens
+check: $(IMAGE) text-test ui-test codecs-test llm-test ai-guard-test rtc-test shell-test rtl8168-test memory-test klog-test acpi-power-test acpi-madt-test power-boot smp-boot quiet-boot check-storage partition-boot wm-test win32-input-test app-test net-stack-test ring3-boot fat32-test fat32-write-test $(BUILD)/desktop-check $(BUILD)/generate-tokens
 	$(BUILD)/generate-icons --test desktop/icons.txt
 	$(BUILD)/generate-tokens --test desktop/identity/tokens/c11.tokens.json
 	$(MAKE) -C compat test

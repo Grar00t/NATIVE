@@ -17,6 +17,7 @@
 struct boot_info {
     uint64_t magic;            /* BOOT_INFO_UEFI */
     struct acpi_power power;   /* all zero without ACPI tables */
+    uint64_t rsdp;             /* ACPI RSDP physical address, or 0 */
 };
 _Static_assert(BOOT_INFO_ADDR + sizeof(struct boot_info) <= BOOT_INFO_END, "boot info fits");
 

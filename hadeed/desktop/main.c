@@ -55,7 +55,10 @@ static int screen_w = 1024, screen_h = 768;
 #include "net_dev.h"
 #include "native_object.h"
 #include "audio_dev.h"
+#include "acpi_madt.h"
+#include "delay.h"
 #include "apic.h"
+#include "smp.h"
 #include "virtio_gpu.h"
 #include "fw_cfg.h"
 #include "virtual_map.h"
@@ -6294,21 +6297,53 @@ void kmain(void)
     boot_substage_mark(4);
     pic_remap_irq0();
     boot_substage_mark(5);
-    desktop_input_irq_enable();
-    boot_substage_mark(6);
-    pit_init_100hz();
-    boot_substage_mark(7);
     {
         uint32_t eax = 1U, ebx = 0U, ecx = 0U, edx = 0U;
+        uint64_t hpet_mmio = 0ULL;
+        static struct acpi_madt madt;
+        const int force_x2apic = fw_cfg_has_file("opt/hadeed/force-x2apic");
+        const int corrupt_madt = fw_cfg_has_file("opt/hadeed/corrupt-madt");
+        /* QEMU-only: faults of real machines, for smp-boot. */
+        const unsigned apic_faults =
+            (fw_cfg_has_file("opt/hadeed/lapic-cal-skip-pit") ? APIC_TEST_SKIP_PIT : 0U) |
+            (fw_cfg_has_file("opt/hadeed/lapic-timer-dead") ? APIC_TEST_DEAD_TIMER : 0U) |
+            (fw_cfg_has_file("opt/hadeed/hpet-stuck") ? APIC_TEST_STUCK_HPET : 0U);
         __asm__ volatile ("cpuid" : "+a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx));
-        if ((edx & (1U << 9)) != 0U && apic_init() == 0)
-            debug_text("APIC_MAPPED (IOAPIC masked; IRQ routing on PIC+PIT pending MADT)\n");
+        if (force_x2apic) (void)apic_enable_x2apic();
+        (void)power_read_hpet(&hpet_mmio);
+        if ((edx & (1U << 9)) != 0U &&
+            power_read_madt_checked(&madt, corrupt_madt) &&
+            apic_init_madt(&madt, hpet_mmio, apic_faults) == 0) {
+            if (fw_cfg_has_file("opt/hadeed/madt-bad-cpus")) {
+                /* The broadcast ID, one that is CPU 0 in 8 bits, one not present. */
+                static const struct acpi_madt_cpu bad[] = {
+                    {0U, 0xFFU, ACPI_MADT_CPU_ENABLED}, {0U, 0x100U, ACPI_MADT_CPU_ENABLED}, {0U, 9U, 2U}};
+                for (unsigned i = 0U; i < 3U && madt.cpu_count < ACPI_MADT_MAX_CPUS; ++i)
+                    madt.cpus[madt.cpu_count++] = bad[i];
+            }
+            desktop_input_irq_enable();
+            boot_substage_mark(6);
+            (void)smp_boot_aps(&madt, fw_cfg_has_file("opt/hadeed/late-ap"));
+            if (fw_cfg_has_file("opt/hadeed/stray-vector")) apic_send_self(0x40U);
+            boot_substage_mark(7);
+        } else {
+            desktop_input_irq_enable();
+            boot_substage_mark(6);
+            pit_init_100hz();
+            boot_substage_mark(7);
+            debug_text("APIC_MODE pic_fallback=1\n");
+        }
     }
     const int ring3_status = user_init();
     boot_substage_mark(8);
     if (ring3_status != 0) debug_value("RING3_INIT_FAILED ", (u64)(-ring3_status));
     boot_stage_mark(15);
     __asm__ volatile ("sti" : : : "memory");
+    /* QEMU-only: whether timer interrupts keep coming. */
+    if (fw_cfg_has_file("opt/hadeed/tick-test")) {
+        delay_ms(200U);
+        debug_value("TICKS_IN_200_MS ", g_ticks);
+    }
     /* QEMU-only: the ring 3 programs, then the desktop carries on. */
     if (fw_cfg_has_file("opt/hadeed/ring3-test") && user_self_test(debug_line) != 0)
         fail("ring3_test");

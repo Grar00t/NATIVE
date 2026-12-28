@@ -1,5 +1,6 @@
 /* Copyright (c) 2026 Sulaiman Alshammari. MIT; see ../LICENSE. */
 #include "power.h"
+#include "acpi_madt.h"
 #include "acpi_power.h"
 #include "boot_info.h"
 #include "delay.h"
@@ -127,11 +128,17 @@ static void unmap_bios_acpi_tables(struct acpi_temp_map *tm)
 static uint64_t map_bios_acpi_tables(uint64_t rsdp, struct acpi_temp_map *tm)
 {
     tm->count = 0U;
-    if (!rsdp || rsdp >= LOW_MAPPED_LIMIT || LOW_MAPPED_LIMIT - rsdp < ACPI_TABLE_HEADER)
+    if (!rsdp || rsdp >= ACPI_MAPPED_LIMIT || ACPI_MAPPED_LIMIT - rsdp < ACPI_TABLE_HEADER)
         return LOW_MAPPED_LIMIT;
+    if (acpi_temp_map_range(tm, rsdp, ACPI_TABLE_HEADER) != 0) {
+        unmap_bios_acpi_tables(tm);
+        return LOW_MAPPED_LIMIT;
+    }
     const uint8_t *r = (const uint8_t *)(uintptr_t)rsdp;
-    if (!acpi_sig_eq(r, "RSD PTR ") || !acpi_checksum_ok(r, ACPI_RSDP_BYTES))
+    if (!acpi_sig_eq(r, "RSD PTR ") || !acpi_checksum_ok(r, ACPI_RSDP_BYTES)) {
+        unmap_bios_acpi_tables(tm);
         return LOW_MAPPED_LIMIT;
+    }
 
     uint64_t root_addr = 0ULL;
     uint32_t root_len = 0U;
@@ -139,19 +146,24 @@ static uint64_t map_bios_acpi_tables(uint64_t rsdp, struct acpi_temp_map *tm)
 
     if (r[15] >= 2U) {
         const uint32_t ext_len = acpi_rd32(r + 20);
-        if (ext_len >= 36U && ext_len <= 1024U && ext_len <= LOW_MAPPED_LIMIT - rsdp &&
-            acpi_checksum_ok(r, ext_len)) {
-            const uint64_t xsdt = acpi_rd64(r + 24);
-            if (xsdt && xsdt < ACPI_MAPPED_LIMIT) {
-                uint32_t len = 0U;
-                if (acpi_temp_map_table(tm, xsdt, &len) != 0) {
-                    unmap_bios_acpi_tables(tm);
-                    return LOW_MAPPED_LIMIT;
-                }
-                if (len >= ACPI_TABLE_HEADER &&
-                    acpi_checksum_ok((const uint8_t *)(uintptr_t)xsdt, len)) {
-                    root_addr = xsdt;
-                    root_len = len;
+        if (ext_len >= 36U && ext_len <= 1024U && ext_len <= ACPI_MAPPED_LIMIT - rsdp) {
+            if (acpi_temp_map_range(tm, rsdp, ext_len) != 0) {
+                unmap_bios_acpi_tables(tm);
+                return LOW_MAPPED_LIMIT;
+            }
+            if (acpi_checksum_ok(r, ext_len)) {
+                const uint64_t xsdt = acpi_rd64(r + 24);
+                if (xsdt && xsdt < ACPI_MAPPED_LIMIT) {
+                    uint32_t len = 0U;
+                    if (acpi_temp_map_table(tm, xsdt, &len) != 0) {
+                        unmap_bios_acpi_tables(tm);
+                        return LOW_MAPPED_LIMIT;
+                    }
+                    if (len >= ACPI_TABLE_HEADER &&
+                        acpi_checksum_ok((const uint8_t *)(uintptr_t)xsdt, len)) {
+                        root_addr = xsdt;
+                        root_len = len;
+                    }
                 }
             }
         }
@@ -205,6 +217,60 @@ static uint64_t map_bios_acpi_tables(uint64_t rsdp, struct acpi_temp_map *tm)
     return ACPI_MAPPED_LIMIT;
 }
 
+static uint64_t find_rsdp_phys(void)
+{
+    const volatile struct boot_info *info = (const volatile struct boot_info *)BOOT_INFO_ADDR;
+    if (info->magic == BOOT_INFO_UEFI) {
+        return info->rsdp;
+    }
+    uint16_t segment;
+    __asm__ volatile("movw (%1), %0" : "=r"(segment) : "r"((uintptr_t)EBDA_SEGMENT) : "memory");
+    const uint64_t ebda = (uint64_t)segment << 4;
+    uint64_t rsdp = ebda >= 0x80000U && ebda < 0xa0000U
+                        ? acpi_find_rsdp(ebda, ebda + EBDA_SEARCH) : 0U;
+    if (!rsdp) rsdp = acpi_find_rsdp(BIOS_AREA, BIOS_AREA_END);
+    return rsdp;
+}
+
+int power_read_madt_checked(struct acpi_madt *out, int simulate_corrupt)
+{
+    if (!out) return 0;
+    const uint64_t rsdp = find_rsdp_phys();
+    if (!rsdp) return 0;
+    const uint64_t scan_limit = map_bios_acpi_tables(rsdp, &acpi_tm);
+    int ok = 0;
+    if (!simulate_corrupt) {
+        ok = acpi_madt_read(rsdp, scan_limit, out);
+    } else {
+        /* Copy the real MADT (or synthetic header) and flip its checksum bit to test rejection. */
+        static uint8_t bad_madt[64];
+        for (unsigned i = 0U; i < sizeof bad_madt; ++i) bad_madt[i] = 0U;
+        bad_madt[0] = 'A'; bad_madt[1] = 'P'; bad_madt[2] = 'I'; bad_madt[3] = 'C';
+        bad_madt[4] = 44U;
+        bad_madt[9] = 0x5AU; /* invalid checksum */
+        ok = acpi_madt_parse(bad_madt, 44U, out);
+    }
+    unmap_bios_acpi_tables(&acpi_tm);
+    return ok;
+}
+
+int power_read_madt(struct acpi_madt *out)
+{
+    return power_read_madt_checked(out, 0);
+}
+
+int power_read_hpet(uint64_t *out_mmio_addr)
+{
+    if (!out_mmio_addr) return 0;
+    *out_mmio_addr = 0ULL;
+    const uint64_t rsdp = find_rsdp_phys();
+    if (!rsdp) return 0;
+    const uint64_t scan_limit = map_bios_acpi_tables(rsdp, &acpi_tm);
+    const int ok = acpi_hpet_read(rsdp, scan_limit, out_mmio_addr);
+    unmap_bios_acpi_tables(&acpi_tm);
+    return ok;
+}
+
 void power_init(void)
 {
     const volatile struct boot_info *info = (const volatile struct boot_info *)BOOT_INFO_ADDR;
@@ -214,12 +280,7 @@ void power_init(void)
         uint8_t *to = (uint8_t *)&acpi;
         for (size_t i = 0; i < sizeof acpi; ++i) to[i] = from[i];
     } else {
-        uint16_t segment;
-        __asm__ volatile("movw (%1), %0" : "=r"(segment) : "r"((uintptr_t)EBDA_SEGMENT) : "memory");
-        const uint64_t ebda = (uint64_t)segment << 4;
-        uint64_t rsdp = ebda >= 0x80000U && ebda < 0xa0000U
-                            ? acpi_find_rsdp(ebda, ebda + EBDA_SEARCH) : 0U;
-        if (!rsdp) rsdp = acpi_find_rsdp(BIOS_AREA, BIOS_AREA_END);
+        const uint64_t rsdp = find_rsdp_phys();
         const uint64_t scan_limit = map_bios_acpi_tables(rsdp, &acpi_tm);
         (void)acpi_power_read(rsdp, scan_limit, &acpi);
         unmap_bios_acpi_tables(&acpi_tm);

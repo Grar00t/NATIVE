@@ -104,6 +104,7 @@ static uint8_t e820[E820_MAX * E820_ENTRY_SIZE] __attribute__((aligned(8)));
 static uint32_t e820_count;
 /* Read from the ACPI tables before boot services end, for the kernel. */
 static struct acpi_power power;
+static uint64_t rsdp_address;
 static uint64_t loader_pml4;
 static uint64_t fb_base;
 static uint32_t fb_pitch;
@@ -403,6 +404,7 @@ __attribute__((noreturn)) static void finish(void)
     struct boot_info *boot = (struct boot_info *)(uintptr_t)BOOT_INFO_ADDR;
     boot->magic = BOOT_INFO_UEFI;
     copy_bytes((uint8_t *)&boot->power, (const uint8_t *)&power, sizeof power);
+    boot->rsdp = rsdp_address;
 
     uint8_t *gdt = (uint8_t *)(uintptr_t)GDT_ADDRESS;
     for (unsigned i = 0; i < GDT_WORDS; ++i) wr64(gdt + i * 8U, gdt_words[i]);
@@ -804,7 +806,8 @@ efi_status efi_main(efi_handle image, efi_system_table *system_table)
     }
     if (!boot_menu()) return EFI_SUCCESS;
     /* The firmware maps every ACPI table; the kernel may not reach them. */
-    if (!acpi_power_read(find_rsdp(), ~0ULL, &power))
+    rsdp_address = find_rsdp();
+    if (!acpi_power_read(rsdp_address, ~0ULL, &power))
         say("HADEED_UEFI_NOTE no ACPI power tables\n");
 
     const uint64_t stack = allocate_outside(STACK_PAGES);

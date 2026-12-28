@@ -15,6 +15,7 @@
 #define RTL_VA             0xffff80010a000000UL
 #define APIC_LAPIC_VA      0xffff80010b000000UL
 #define APIC_IOAPIC_VA     0xffff80010b001000UL
+#define APIC_HPET_VA       0xffff80010b002000UL
 #define CODEC_VIRTUAL      0xffff80010c000000UL
 #define PAGING_TEST_VA     0xffff800110000000UL /* check_high_paging, 20 pages 2 MiB apart */
 

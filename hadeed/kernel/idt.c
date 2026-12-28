@@ -54,6 +54,20 @@ extern void pic_send_eoi(u8 irq);
 
 __attribute__((used, section(".idt"), aligned(16)))
 static struct idt_gate idt[IDT_ENTRIES];
+static void (*irq_eoi_fn)(u8);
+
+void idt_set_eoi(void (*fn)(u8))
+{
+    irq_eoi_fn = fn;
+}
+
+void idt_load_current(void)
+{
+    struct idtr descriptor;
+    descriptor.limit = (u16)(sizeof idt - 1UL);
+    descriptor.base = (u64)(usize)&idt[0];
+    __asm__ volatile ("lidt %0" : : "m" (descriptor) : "memory");
+}
 
 static void debug_putc(char c)
 {
@@ -129,14 +143,20 @@ void isr_dispatch(u64 vector, struct trap_frame *frame)
     (void)frame;
     if (vector == 32UL) {
         ++g_ticks;
-        pic_send_eoi(0U);
+        if (irq_eoi_fn) irq_eoi_fn(0U);
+        else pic_send_eoi(0U);
         return;
     }
     if (vector >= 33UL && vector <= 47UL) {
-        pic_send_eoi((u8)(vector - 32UL));
+        if (irq_eoi_fn) irq_eoi_fn((u8)(vector - 32UL));
+        else pic_send_eoi((u8)(vector - 32UL));
         return;
     }
     if (vector < 32UL) {
         exception_halt();
     }
+    /* isr_default stands for every vector from 48 up. With the APIC in charge
+     * a real interrupt there (one the firmware left pending) must be ended, or
+     * it blocks every lower vector for good. The PIC never delivers these. */
+    if (irq_eoi_fn) irq_eoi_fn((u8)vector);
 }

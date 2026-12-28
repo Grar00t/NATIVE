@@ -1,3 +1,4 @@
+#include "apic.h"
 #include "xhci.h"
 /* Interrupt driven i8042/PS/2 input for the HADEED desktop. See ../LICENSE. */
 #include "input.h"
@@ -161,7 +162,8 @@ void desktop_input_irq(unsigned irq)
     controller_drain();
     unsigned *count = &irq_count[irq == MOUSE_IRQ];
     __atomic_store_n(count, *count + 1U, __ATOMIC_RELAXED);
-    pic_send_eoi((unsigned char)irq);
+    if (apic_is_active()) lapic_eoi();
+    else pic_send_eoi((unsigned char)irq);
 }
 
 unsigned desktop_input_irq_count(int mouse)
@@ -188,9 +190,14 @@ void desktop_input_irq_enable(void)
 {
     gate_point(KEYBOARD_IRQ, desktop_irq1);
     gate_point(MOUSE_IRQ, desktop_irq12);
-    /* Line 2 of the master carries every interrupt of the slave. */
-    input_out(PIC_MASTER_MASK, input_in(PIC_MASTER_MASK) & (input_u8)~0x06U);
-    input_out(PIC_SLAVE_MASK, input_in(PIC_SLAVE_MASK) & (input_u8)~0x10U);
+    if (apic_is_active()) {
+        (void)apic_route_isa_irq(KEYBOARD_IRQ, (uint8_t)(IRQ_VECTOR_BASE + KEYBOARD_IRQ));
+        (void)apic_route_isa_irq(MOUSE_IRQ, (uint8_t)(IRQ_VECTOR_BASE + MOUSE_IRQ));
+    } else {
+        /* Line 2 of the master carries every interrupt of the slave. */
+        input_out(PIC_MASTER_MASK, input_in(PIC_MASTER_MASK) & (input_u8)~0x06U);
+        input_out(PIC_SLAVE_MASK, input_in(PIC_SLAVE_MASK) & (input_u8)~0x10U);
+    }
 }
 
 /* Decodes waiting controller bytes into the queue while it has room. A byte
