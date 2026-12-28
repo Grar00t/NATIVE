@@ -7,11 +7,20 @@
 #include "memory.h"
 #include <stddef.h>
 
-/* Identity-map limit: 1 GiB initially, expanded up to 4 GiB on demand if
- * BIOS ACPI tables reside above 1 GiB. */
+/* Identity-map limit: 1 GiB initially. When BIOS ACPI tables live above 1 GiB
+ * (regardless of E820 type, e.g. SeaBIOS E820_RESERVED), map only the exact
+ * 4 KiB pages reached by RSDP -> RSDT/XSDT -> entries (FADT/SSDT) -> DSDT as
+ * temporary read-only uncacheable (PCD|PWT) pages, excluding allocator-owned
+ * E820_USABLE pages, and unmap them immediately after acpi_power_read(). */
 #define LOW_MAPPED_LIMIT 0x40000000ULL
-#define ACPI_MAPPED_LIMIT 0x100000000ULL
-#define KERNEL_PDPT_ADDR 0x0000a000UL
+#define ACPI_MAPPED_LIMIT (HADEED_MAX_PHYS_PAGES * HADEED_PAGE_SIZE)
+#define ACPI_RSDP_BYTES 20U
+#define ACPI_TABLE_HEADER 36U
+#define ACPI_TABLE_MAX (4U << 20)
+#define ACPI_FADT_DSDT 40U
+#define ACPI_FADT_BYTES_V1 116U
+#define ACPI_FADT_X_DSDT 140U
+#define ACPI_TEMP_MAX_PAGES 512U
 #define EBDA_SEGMENT 0x40eU
 #define EBDA_SEARCH 1024U
 #define BIOS_AREA 0xe0000ULL
@@ -33,33 +42,165 @@
 
 static struct acpi_power acpi;
 
-static uint64_t ensure_acpi_identity_4g(uint64_t rsdp)
+struct acpi_temp_map {
+    u64 pages[ACPI_TEMP_MAX_PAGES];
+    u32 count;
+};
+
+static struct acpi_temp_map acpi_tm;
+
+static uint32_t acpi_rd32(const uint8_t *p)
 {
-    if (!rsdp || rsdp >= LOW_MAPPED_LIMIT) return LOW_MAPPED_LIMIT;
-    const uint8_t *r = (const uint8_t *)(uintptr_t)rsdp;
-    const uint32_t rsdt = (uint32_t)r[16] | ((uint32_t)r[17] << 8) |
-                          ((uint32_t)r[18] << 16) | ((uint32_t)r[19] << 24);
-    uint64_t xsdt = 0ULL;
-    if (r[15] >= 2U) {
-        const uint32_t lo = (uint32_t)r[24] | ((uint32_t)r[25] << 8) |
-                            ((uint32_t)r[26] << 16) | ((uint32_t)r[27] << 24);
-        const uint32_t hi = (uint32_t)r[28] | ((uint32_t)r[29] << 8) |
-                            ((uint32_t)r[30] << 16) | ((uint32_t)r[31] << 24);
-        xsdt = (uint64_t)lo | ((uint64_t)hi << 32);
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static uint64_t acpi_rd64(const uint8_t *p)
+{
+    return (uint64_t)acpi_rd32(p) | ((uint64_t)acpi_rd32(p + 4) << 32);
+}
+
+static int acpi_sig_eq(const uint8_t *p, const char *s)
+{
+    while (*s) {
+        if (*p++ != (uint8_t)*s++) return 0;
     }
-    if ((uint64_t)rsdt < LOW_MAPPED_LIMIT && xsdt < LOW_MAPPED_LIMIT) {
+    return 1;
+}
+
+static int acpi_checksum_ok(const uint8_t *p, uint32_t bytes)
+{
+    uint8_t sum = 0U;
+    while (bytes--) sum = (uint8_t)(sum + *p++);
+    return sum == 0U;
+}
+
+static int acpi_temp_map_page(struct acpi_temp_map *tm, u64 page_addr)
+{
+    page_addr &= ~(HADEED_PAGE_SIZE - 1UL);
+    if (page_addr < LOW_MAPPED_LIMIT) return 0;
+    if (page_addr >= ACPI_MAPPED_LIMIT) return -1;
+    if (memory_page_is_usable(page_addr)) return 0;
+    for (u32 i = 0U; i < tm->count; ++i) {
+        if (tm->pages[i] == page_addr) return 0;
+    }
+    if (tm->count >= ACPI_TEMP_MAX_PAGES) return -1;
+    if (map_ro_uc_pages_4k(page_addr, page_addr, 1U) != 0) return -1;
+    tm->pages[tm->count++] = page_addr;
+    return 0;
+}
+
+static int acpi_temp_map_range(struct acpi_temp_map *tm, u64 addr, u64 bytes)
+{
+    if (!addr || bytes == 0UL || addr >= ACPI_MAPPED_LIMIT ||
+        bytes > ACPI_MAPPED_LIMIT - addr)
+        return -1;
+    u64 p = addr & ~(HADEED_PAGE_SIZE - 1UL);
+    const u64 end = (addr + bytes + HADEED_PAGE_SIZE - 1UL) & ~(HADEED_PAGE_SIZE - 1UL);
+    for (; p < end; p += HADEED_PAGE_SIZE) {
+        if (acpi_temp_map_page(tm, p) != 0) return -1;
+    }
+    return 0;
+}
+
+static int acpi_temp_map_table(struct acpi_temp_map *tm, u64 addr, uint32_t *out_len)
+{
+    *out_len = 0U;
+    if (acpi_temp_map_range(tm, addr, ACPI_TABLE_HEADER) != 0) return -1;
+    const uint8_t *t = (const uint8_t *)(uintptr_t)addr;
+    const uint32_t len = acpi_rd32(t + 4);
+    if (len < ACPI_TABLE_HEADER || len > ACPI_TABLE_MAX || len > ACPI_MAPPED_LIMIT - addr)
+        return 0;
+    if (acpi_temp_map_range(tm, addr, len) != 0) return -1;
+    *out_len = len;
+    return 0;
+}
+
+static void unmap_bios_acpi_tables(struct acpi_temp_map *tm)
+{
+    for (u32 i = 0U; i < tm->count; ++i) {
+        unmap_pages_4k(tm->pages[i], 1U);
+    }
+    tm->count = 0U;
+}
+
+static uint64_t map_bios_acpi_tables(uint64_t rsdp, struct acpi_temp_map *tm)
+{
+    tm->count = 0U;
+    if (!rsdp || rsdp >= LOW_MAPPED_LIMIT || LOW_MAPPED_LIMIT - rsdp < ACPI_TABLE_HEADER)
         return LOW_MAPPED_LIMIT;
-    }
-    volatile uint64_t *pdpt = (volatile uint64_t *)(uintptr_t)KERNEL_PDPT_ADDR;
-    for (unsigned g = 1U; g < 4U; ++g) {
-        if ((pdpt[g] & 1ULL) != 0ULL) continue;
-        const u64 pd_phys = page_alloc(0U);
-        if (!pd_phys) return (uint64_t)g << 30;
-        volatile uint64_t *pd = (volatile uint64_t *)(usize)pd_phys;
-        for (unsigned i = 0U; i < 512U; ++i) {
-            pd[i] = (((uint64_t)g << 30) | ((uint64_t)i << 21)) | 0x083ULL;
+    const uint8_t *r = (const uint8_t *)(uintptr_t)rsdp;
+    if (!acpi_sig_eq(r, "RSD PTR ") || !acpi_checksum_ok(r, ACPI_RSDP_BYTES))
+        return LOW_MAPPED_LIMIT;
+
+    uint64_t root_addr = 0ULL;
+    uint32_t root_len = 0U;
+    uint32_t entry_size = 8U;
+
+    if (r[15] >= 2U) {
+        const uint32_t ext_len = acpi_rd32(r + 20);
+        if (ext_len >= 36U && ext_len <= 1024U && ext_len <= LOW_MAPPED_LIMIT - rsdp &&
+            acpi_checksum_ok(r, ext_len)) {
+            const uint64_t xsdt = acpi_rd64(r + 24);
+            if (xsdt && xsdt < ACPI_MAPPED_LIMIT) {
+                uint32_t len = 0U;
+                if (acpi_temp_map_table(tm, xsdt, &len) != 0) {
+                    unmap_bios_acpi_tables(tm);
+                    return LOW_MAPPED_LIMIT;
+                }
+                if (len >= ACPI_TABLE_HEADER &&
+                    acpi_checksum_ok((const uint8_t *)(uintptr_t)xsdt, len)) {
+                    root_addr = xsdt;
+                    root_len = len;
+                }
+            }
         }
-        pdpt[g] = pd_phys | 0x003ULL;
+    }
+    if (!root_addr) {
+        const uint64_t rsdt = acpi_rd32(r + 16);
+        entry_size = 4U;
+        if (rsdt && rsdt < ACPI_MAPPED_LIMIT) {
+            uint32_t len = 0U;
+            if (acpi_temp_map_table(tm, rsdt, &len) != 0) {
+                unmap_bios_acpi_tables(tm);
+                return LOW_MAPPED_LIMIT;
+            }
+            if (len >= ACPI_TABLE_HEADER &&
+                acpi_checksum_ok((const uint8_t *)(uintptr_t)rsdt, len)) {
+                root_addr = rsdt;
+                root_len = len;
+            }
+        }
+    }
+    if (!root_addr) return LOW_MAPPED_LIMIT;
+
+    const uint8_t *root = (const uint8_t *)(uintptr_t)root_addr;
+    for (uint32_t i = ACPI_TABLE_HEADER; i + entry_size <= root_len; i += entry_size) {
+        const uint64_t a = entry_size == 8U ? acpi_rd64(root + i) : acpi_rd32(root + i);
+        uint32_t tlen = 0U;
+        if (!a || a >= ACPI_MAPPED_LIMIT) continue;
+        if (acpi_temp_map_table(tm, a, &tlen) != 0) {
+            unmap_bios_acpi_tables(tm);
+            return LOW_MAPPED_LIMIT;
+        }
+        if (tlen >= ACPI_FADT_BYTES_V1 &&
+            acpi_sig_eq((const uint8_t *)(uintptr_t)a, "FACP") &&
+            acpi_checksum_ok((const uint8_t *)(uintptr_t)a, tlen)) {
+            const uint8_t *fadt = (const uint8_t *)(uintptr_t)a;
+            const uint64_t x_dsdt = tlen >= ACPI_FADT_X_DSDT + 8U ? acpi_rd64(fadt + ACPI_FADT_X_DSDT) : 0ULL;
+            const uint64_t dsdt = acpi_rd32(fadt + ACPI_FADT_DSDT);
+            uint32_t dlen = 0U;
+            if (x_dsdt && x_dsdt < ACPI_MAPPED_LIMIT &&
+                acpi_temp_map_table(tm, x_dsdt, &dlen) != 0) {
+                unmap_bios_acpi_tables(tm);
+                return LOW_MAPPED_LIMIT;
+            }
+            if (dsdt && dsdt < ACPI_MAPPED_LIMIT &&
+                acpi_temp_map_table(tm, dsdt, &dlen) != 0) {
+                unmap_bios_acpi_tables(tm);
+                return LOW_MAPPED_LIMIT;
+            }
+        }
     }
     return ACPI_MAPPED_LIMIT;
 }
@@ -67,6 +208,7 @@ static uint64_t ensure_acpi_identity_4g(uint64_t rsdp)
 void power_init(void)
 {
     const volatile struct boot_info *info = (const volatile struct boot_info *)BOOT_INFO_ADDR;
+    const u64 tables_before = memory_table_pages();
     if (info->magic == BOOT_INFO_UEFI) {
         const volatile uint8_t *from = (const volatile uint8_t *)&info->power;
         uint8_t *to = (uint8_t *)&acpi;
@@ -78,9 +220,12 @@ void power_init(void)
         uint64_t rsdp = ebda >= 0x80000U && ebda < 0xa0000U
                             ? acpi_find_rsdp(ebda, ebda + EBDA_SEARCH) : 0U;
         if (!rsdp) rsdp = acpi_find_rsdp(BIOS_AREA, BIOS_AREA_END);
-        const uint64_t scan_limit = ensure_acpi_identity_4g(rsdp);
+        const uint64_t scan_limit = map_bios_acpi_tables(rsdp, &acpi_tm);
         (void)acpi_power_read(rsdp, scan_limit, &acpi);
+        unmap_bios_acpi_tables(&acpi_tm);
     }
+    const u64 tables_after = memory_table_pages();
+    const u64 tables_delta = tables_after >= tables_before ? tables_after - tables_before : tables_before - tables_after;
     hw_debug_str("POWER_ACPI off=");
     hw_debug_dec(acpi.can_power_off);
     hw_debug_str(" pm1a=");
@@ -89,6 +234,8 @@ void power_init(void)
     hw_debug_dec(acpi.s5_type_a);
     hw_debug_str(" reset=");
     hw_debug_hex(acpi.reset_port, 4);
+    hw_debug_str(" tbl_delta=");
+    hw_debug_dec(tables_delta);
     hw_debug_str("\n");
 }
 

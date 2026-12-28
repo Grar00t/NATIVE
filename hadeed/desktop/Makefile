@@ -208,8 +208,20 @@ power-boot: $(IMAGE)
 	    -fw_cfg name=opt/hadeed/$${want%%:*}-test,string=1 -display none -serial none -monitor none \
 	    -debugcon file:$$log -global isa-debugcon.iobase=0xe9 -no-reboot || \
 	    { echo "power-boot: $$machine $$want: QEMU did not end by itself" >&2; grep POWER $$log >&2; exit 1; }; \
+	grep -q "^POWER_ACPI off=1 " $$log || { echo "power-boot: $$machine 64M: expected POWER_ACPI off=1" >&2; grep POWER $$log >&2; exit 1; }; \
 	grep -q "^$${want##*:}$$" $$log || { echo "power-boot: $$machine: no $${want##*:}" >&2; exit 1; }; \
-	echo "power-boot: $$machine $${want%%:*} passed"; done; done
+	echo "power-boot: $$machine 64M $${want%%:*} passed"; done; done; \
+	for ram in 4G 8G; do for machine in pc q35; do \
+	log=$$b/power-boot-$$machine-$$ram.log; : > $$log; \
+	case $$machine in pc) disk="-drive file=$(IMAGE),format=raw,if=ide,snapshot=on";; \
+	q35) disk="-drive file=$(IMAGE),format=raw,if=none,id=b,snapshot=on -device piix3-ide,id=p -device ide-hd,drive=b,bus=p.0";; esac; \
+	timeout -k 2 $(BOOT_TEST_TIMEOUT) $(QEMU) -machine $$machine,accel=tcg -m $$ram -vga std -nic none $$disk -boot c \
+	    -fw_cfg name=opt/hadeed/power-off-test,string=1 -display none -serial none -monitor none \
+	    -debugcon file:$$log -global isa-debugcon.iobase=0xe9 -no-reboot || \
+	    { echo "power-boot: $$machine $$ram power-off: QEMU did not end by itself" >&2; grep POWER $$log >&2; exit 1; }; \
+	grep -q "^POWER_ACPI off=1 .*tbl_delta=0$$" $$log || { echo "power-boot: $$machine $$ram: expected POWER_ACPI off=1 tbl_delta=0" >&2; grep POWER $$log >&2; exit 1; }; \
+	grep -q "^POWER_OFF$$" $$log || { echo "power-boot: $$machine $$ram: no POWER_OFF" >&2; exit 1; }; \
+	echo "power-boot: $$machine $$ram power-off passed (off=1 tbl_delta=0)"; done; done
 
 $(BUILD)/shell-test: tests/shell_test.c desktop/shell_line.c desktop/shell_line.h desktop/shell_text.c desktop/shell_text.h
 	mkdir -p $(dir $@)
@@ -280,6 +292,15 @@ $(BUILD)/rtl8168-test: tests/rtl8168_test.c kernel/rtl8168.c kernel/rtl8168.h
 .PHONY: rtl8168-test
 rtl8168-test: $(BUILD)/rtl8168-test
 	$(BUILD)/rtl8168-test
+
+$(BUILD)/memory-test: tests/memory_test.c kernel/memory.c kernel/memory.h kernel/dma.c kernel/dma.h
+	mkdir -p $(dir $@)
+	$(HOSTCC) -std=c11 -O2 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
+	    -DHADEED_HOST_TEST -Wall -Wextra -Wpedantic -Werror -Ikernel tests/memory_test.c kernel/memory.c kernel/dma.c -o $@
+
+.PHONY: memory-test
+memory-test: $(BUILD)/memory-test
+	$(BUILD)/memory-test
 
 $(BUILD)/klog-test: tests/klog_test.c kernel/klog.c kernel/klog.h
 	mkdir -p $(dir $@)
@@ -428,7 +449,7 @@ fat32-persist-boot: $(IMAGE) $(BUILD)/fat32-d.img $(BUILD)/fat32-persist-host
 	done; echo "fat32-persist-boot: $$dev passed"; done; \
 	test "$$golden" = "$$(sha256sum < $$b/fat32-d.img)"
 
-check: $(IMAGE) text-test ui-test codecs-test llm-test ai-guard-test rtc-test shell-test rtl8168-test klog-test acpi-power-test power-boot quiet-boot check-storage partition-boot wm-test win32-input-test app-test net-stack-test ring3-boot fat32-test fat32-write-test $(BUILD)/desktop-check $(BUILD)/generate-tokens
+check: $(IMAGE) text-test ui-test codecs-test llm-test ai-guard-test rtc-test shell-test rtl8168-test memory-test klog-test acpi-power-test power-boot quiet-boot check-storage partition-boot wm-test win32-input-test app-test net-stack-test ring3-boot fat32-test fat32-write-test $(BUILD)/desktop-check $(BUILD)/generate-tokens
 	$(BUILD)/generate-icons --test desktop/icons.txt
 	$(BUILD)/generate-tokens --test desktop/identity/tokens/c11.tokens.json
 	$(MAKE) -C compat test

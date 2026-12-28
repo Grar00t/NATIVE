@@ -1,6 +1,8 @@
 #include "ahci.h"
 #include "pci.h"
 #include "disk.h"
+#include "dma.h"
+#include "hw_io.h"
 #include "memory.h"
 #include "virtual_map.h"
 #include <stddef.h>
@@ -123,8 +125,12 @@ int ahci_probe_debug(void){
     if(map_mmio_pages_4k(bar&~0xFFFUL,AHCI_VA,2)){dbg("AHCI_MAP_FAIL\n");return -2;}
     hba=(volatile uint32_t*)(usize)(AHCI_VA+(bar&0xFFFu));
     wr(0x04,rd(0x04)|(1u<<31));
-    dbg("AHCI_HBA cap=");dbg_hex(rd(0x00),8);dbg(" pi=");dbg_hex(rd(0x0C),8);
+    const uint32_t cap = rd(0x00);
+    const int dma64 = (cap >> 31) & 1u;
+    const uint64_t dma_limit = dma64 ? HADEED_DMA_LIMIT_64BIT : HADEED_DMA_LIMIT_32BIT;
+    dbg("AHCI_HBA cap=");dbg_hex(cap,8);dbg(" pi=");dbg_hex(rd(0x0C),8);
     dbg(" vs=");dbg_hex(rd(0x10),8);dbg("\n");
+    hw_debug_str(dma64 ? "AHCI DMA64=1\n" : "AHCI DMA64=0\n");
     uint32_t pi=rd(0x0C);
     for(int port=0;port<32;port++){
         if(!(pi&(1u<<(unsigned)port))) continue;
@@ -134,9 +140,9 @@ int ahci_probe_debug(void){
         if((ssts&0xFu)==3u&&sig==0x00000101u){ahci_port=port;break;}
     }
     if(ahci_port<0){dbg("AHCI_NO_SATA_DISK\n");return -1;}
-    cmd_phys=page_alloc(0); data_phys=page_alloc(0);
+    cmd_phys=dma_alloc_pages_below(0u,dma_limit);
+    data_phys=dma_alloc_pages_below(0u,dma_limit);
     if(!cmd_phys||!data_phys){dbg("AHCI_ALLOC_FAIL\n");return -2;}
-    zero((void*)(usize)cmd_phys,4096); zero((void*)(usize)data_phys,4096);
     if(port_stop(ahci_port)){dbg("AHCI_STOP_FAIL\n");return -2;}
     wr(poff(ahci_port,0x00),(uint32_t)cmd_phys);
     wr(poff(ahci_port,0x04),(uint32_t)(cmd_phys>>32));

@@ -118,6 +118,12 @@ static uint64_t in_last_tick;
 static uint64_t in_captured_bytes;
 static bool has_rx;
 static bool rx_running;
+static bool hda_dma64;
+
+static uint64_t hda_dma_alloc(uint32_t order)
+{
+    return dma_alloc_pages_below(order, hda_dma64 ? HADEED_DMA_LIMIT_64BIT : HADEED_DMA_LIMIT_32BIT);
+}
 
 static uint8_t r8(uint32_t o) { return mmio[o]; }
 static uint16_t r16(uint32_t o) { return *(volatile uint16_t *)(mmio + o); }
@@ -247,7 +253,7 @@ static bool rings_start(void)
     w8(RIRBCTL, 0U);
     if (!wait8(CORBCTL, DMA_RUN, 0U) || !wait8(RIRBCTL, DMA_RUN, 0U))
         return false;
-    const uint64_t corb_phys = dma_alloc_pages(0U), rirb_phys = dma_alloc_pages(0U);
+    const uint64_t corb_phys = hda_dma_alloc(0U), rirb_phys = hda_dma_alloc(0U);
     if (!corb_phys || !rirb_phys)
         return false;
     corb = (volatile uint32_t *)(usize)corb_phys;
@@ -423,7 +429,7 @@ static bool stream_start(audio_ring_t *ring, unsigned gain_percent)
     w8(sd + SD_CTL, (uint8_t)(r8(sd + SD_CTL) & ~SD_CTL_SRST));
     if (!wait8(sd + SD_CTL, SD_CTL_SRST, 0U))
         return false;
-    const uint64_t bdl_phys = dma_alloc_pages(0U), dma_phys = dma_alloc_pages(DMA_PAGES_ORDER);
+    const uint64_t bdl_phys = hda_dma_alloc(0U), dma_phys = hda_dma_alloc(DMA_PAGES_ORDER);
     if (!bdl_phys || !dma_phys)
         return false;
     volatile hda_bdl_entry_t *bdl = (volatile hda_bdl_entry_t *)(usize)bdl_phys;
@@ -461,6 +467,8 @@ int hda_init(const struct pci_device *d)
     if (map_mmio_pages_4k(bar & ~0xfffUL, HDA_VA, HDA_MMIO_PAGES))
         return -2;
     mmio = (volatile uint8_t *)(usize)(HDA_VA + (bar & 0xfffU));
+    hda_dma64 = (r16(GCAP) & 1U) != 0U;
+    hw_debug_str(hda_dma64 ? "HDA DMA64=1\n" : "HDA DMA64=0\n");
     if (!link_reset())
         return -3;
     const uint16_t present = r16(STATESTS) & 0x7fffU;
@@ -611,7 +619,7 @@ static bool in_stream_init(uint8_t afg)
     w8(sd_in + SD_CTL, (uint8_t)(r8(sd_in + SD_CTL) & ~SD_CTL_SRST));
     if (!wait8(sd_in + SD_CTL, SD_CTL_SRST, 0U))
         return false;
-    const uint64_t bdl_phys = dma_alloc_pages(0U), dma_phys = dma_alloc_pages(DMA_PAGES_ORDER);
+    const uint64_t bdl_phys = hda_dma_alloc(0U), dma_phys = hda_dma_alloc(DMA_PAGES_ORDER);
     if (!bdl_phys || !dma_phys)
         return false;
     volatile hda_bdl_entry_t *bdl = (volatile hda_bdl_entry_t *)(usize)bdl_phys;

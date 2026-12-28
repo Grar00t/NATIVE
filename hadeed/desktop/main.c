@@ -577,16 +577,7 @@ static usize append_hex(char *out, usize used, usize size, u64 value, unsigned d
 
 static u64 free_page_count(void)
 {
-    u64 total = 0;
-    for (u32 order = 0; order <= HADEED_MAX_ORDER; ++order) {
-        const u64 blocks = HADEED_MAX_PHYS_PAGES >> order;
-        for (u64 block = 0; block < blocks; ++block) {
-            const u64 bit = buddy_order_offsets[order] + block;
-            if ((buddy_free_bitmap[bit >> 3] >> (bit & 7UL)) & 1U)
-                total += 1UL << order;
-        }
-    }
-    return total;
+    return memory_free_pages();
 }
 
 static void set_window(int value);
@@ -6345,6 +6336,12 @@ void kmain(void)
     debug_number((u64)SCREEN_H);
     debug_text(" olive.c\nUSABLE_PAGES ");
     debug_number(usable_pages);
+    debug_text("\nMEMORY_MAPPED_GIB ");
+    debug_number(memory_mapped_gib());
+    debug_text(" META_PAGES ");
+    debug_number(memory_meta_pages());
+    debug_text(" NONUSABLE_MAPPED ");
+    debug_number(memory_nonusable_mapped_above_1g());
     debug_text("\nBACKBUFFER_BYTES "); debug_number(BACK_BYTES);
     debug_text("\n");
     {

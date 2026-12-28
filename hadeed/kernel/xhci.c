@@ -6,6 +6,7 @@
  * short on a real processor. Devices behind a hub are not reached. */
 #include "xhci.h"
 #include "delay.h"
+#include "dma.h"
 #include "hid_mouse.h"
 #include "hw_io.h"
 #include "input_decode.h"
@@ -32,6 +33,7 @@
 #define CAP_HCCPARAMS1 0x10U
 #define CAP_DBOFF 0x14U
 #define CAP_RTSOFF 0x18U
+#define HCC1_AC64 0x1U
 #define HCC1_CONTEXT_64 0x4U
 
 /* Extended capability 1: the BIOS handoff (7.1). */
@@ -147,6 +149,7 @@ struct hid_interface {
 
 static volatile uint32_t *regs;
 static unsigned op_off, db_off, rt_off, context_bytes, port_count;
+static int xhci_dma64;
 static uint64_t dcbaa_phys, event_phys;
 static struct ring commands;
 static unsigned event_dequeue;
@@ -175,9 +178,7 @@ static void zero(void *memory, size_t bytes)
 
 static uint64_t zeroed_page(void)
 {
-    const uint64_t page = page_alloc(0U);
-    if (page) zero(at(page), 4096U);
-    return page;
+    return dma_alloc_pages_below(0U, xhci_dma64 ? HADEED_DMA_LIMIT_64BIT : HADEED_DMA_LIMIT_32BIT);
 }
 
 /* Waits until the bits of a register are all set (value) or all clear. */
@@ -795,6 +796,7 @@ int xhci_probe_debug(void)
     const uint32_t hcc1 = rd(CAP_HCCPARAMS1);
     port_count = hcs1 >> 24 < MAX_PORTS ? hcs1 >> 24 : MAX_PORTS;
     context_bytes = hcc1 & HCC1_CONTEXT_64 ? 64U : 32U;
+    xhci_dma64 = (hcc1 & HCC1_AC64) != 0U;
     db_off = rd(CAP_DBOFF) & ~3U;
     rt_off = rd(CAP_RTSOFF) & ~0x1fU;
     hw_debug_str("XHCI_HBA ports=");
@@ -802,6 +804,7 @@ int xhci_probe_debug(void)
     hw_debug_str(" ctx=");
     hw_debug_dec(context_bytes);
     hw_debug_str("\n");
+    hw_debug_str(xhci_dma64 ? "XHCI DMA64=1\n" : "XHCI DMA64=0\n");
     if (db_off + (MAX_SLOTS + 1U) * 4U > XHCI_BYTES || rt_off + 0x40U > XHCI_BYTES ||
         op_off + OP_PORTSC(port_count) > XHCI_BYTES) {
         hw_debug_str("XHCI_LAYOUT_FAIL\n");

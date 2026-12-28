@@ -1,6 +1,8 @@
 #include "nvme.h"
 #include "pci.h"
 #include "disk.h"
+#include "dma.h"
+#include "hw_io.h"
 #include "memory.h"
 #include "virtual_map.h"
 #include <stddef.h>
@@ -108,15 +110,15 @@ int nvme_probe_debug(void){
     stride_bytes=4u<<(unsigned)((cap>>32)&0xFu);
     dbg("NVME_CAP ");dbg_hex(cap,16);dbg(" vs=");dbg_hex(rd(0x08),8);
     dbg(" stride=");dbg_hex(stride_bytes,2);dbg("\n");
+    hw_debug_str("NVME DMA64=1\n");
     if(((cap>>48)&0xFu)!=0u||((cap&0xFFFFu)+1u)<QSIZE||stride_bytes>(3u*4096u)/4u){
         dbg("NVME_CAP_UNSUPPORTED\n");return -2;}
-    uint64_t asq=page_alloc(0),acq=page_alloc(0),iosq=page_alloc(0),
-             iocq=page_alloc(0);
-    data_phys=page_alloc(0);
+    uint64_t asq=dma_alloc_pages_below(0u,HADEED_DMA_LIMIT_64BIT),
+             acq=dma_alloc_pages_below(0u,HADEED_DMA_LIMIT_64BIT),
+             iosq=dma_alloc_pages_below(0u,HADEED_DMA_LIMIT_64BIT),
+             iocq=dma_alloc_pages_below(0u,HADEED_DMA_LIMIT_64BIT);
+    data_phys=dma_alloc_pages_below(0u,HADEED_DMA_LIMIT_64BIT);
     if(!asq||!acq||!iosq||!iocq||!data_phys){dbg("NVME_ALLOC_FAIL\n");return -2;}
-    zero((void*)(usize)asq,4096);zero((void*)(usize)acq,4096);
-    zero((void*)(usize)iosq,4096);zero((void*)(usize)iocq,4096);
-    zero((void*)(usize)data_phys,4096);
     wr(0x14,rd(0x14)&~1u);
     for(unsigned i=0;i<10000000u;i++) if(!(rd(0x1C)&1u)) goto disabled;
     dbg("NVME_DISABLE_TIMEOUT\n");return -2;

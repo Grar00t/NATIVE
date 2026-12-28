@@ -302,8 +302,8 @@ class Desktop {
     void golden(const Frame &f,const std::string &name) {
         struct G {const char *name,*expected;};
         static const G recorded[]={
-            {"ar-light-desktop","0a1a36d4a1f79179"},{"ar-light-memory","c994f7f774d0f5c4"},
-            {"en-light-memory","7a1534b88cfc0946"},{"en-dark-launcher","c99425127aa2bac5"},{"ar-light-document","8806550e4c46358e"}};
+            {"ar-light-desktop","0a1a36d4a1f79179"},{"ar-light-memory","1622974c3544feaa"},
+            {"en-light-memory","c6e39c0a5a1d7d9e"},{"en-dark-launcher","c99425127aa2bac5"},{"ar-light-document","8806550e4c46358e"}};
         Bytes bytes=f.data;const Box clock=placed(clock_box);
         for(int y=clock.y;y<clock.y+clock.h;++y)
             std::fill_n(bytes.begin()+3*(y*1024+clock.x),3*clock.w,0);
