@@ -157,12 +157,13 @@ static int title_click_window = WIN_NONE, title_click_x, title_click_y;
 /* The terminal window. */
 static struct { int theme; int rtl; } ui = {THEME_LIGHT, 1};
 #define TERM_COLS 64
+#define TERM_LINE_BYTES (TERM_COLS * 4) /* 64 characters of up to 4 UTF-8 bytes */
 #define TERM_HISTORY 300
 #define TERM_LINE 20
 #define TERM_FIRST_BASELINE (TITLE_H + 22)
 /* The lines of output over the prompt: 15 at the usual size. */
 static int term_rows(void) { return (windows[WIN_TERMINAL].r.h - TERM_FIRST_BASELINE - 8) / TERM_LINE; }
-static char term_lines[TERM_HISTORY][TERM_COLS + 1];
+static char term_lines[TERM_HISTORY][TERM_LINE_BYTES + 1];
 static int term_count;
 static int term_back; /* lines scrolled up from the newest */
 static struct shell_line term_edit;
@@ -456,6 +457,19 @@ static void write_text_in(const struct text_face *face, int x, int baseline, enu
     text_render(face, &line, x, baseline, plot_ink, &color);
 }
 
+/* Terminal text is data, not an interface string: a character the face has
+ * no glyph for is drawn as '?' (text_layout puts it there) instead of
+ * stopping the desktop, and a line it cannot lay out is skipped. */
+static void term_text(const struct text_face *face, int x, int baseline, enum align align,
+                      enum text_direction direction, const char *utf8, u32 color)
+{
+    static struct text_line line;
+    if (text_layout(face, utf8, direction, &line)) return;
+    if (align == ALIGN_CENTER) x -= line.width / 2;
+    else if (align == ALIGN_RIGHT) x -= line.width;
+    text_render(face, &line, x, baseline, plot_ink, &color);
+}
+
 static void write_text(const struct text_face *face, int x, int baseline, enum align align,
                        const char *utf8, u32 color)
 {
@@ -624,32 +638,53 @@ static int term_starts_rtl(const char *s)
     return 0;
 }
 
-/* Adds one line to the terminal history, scrolling the oldest away. */
+/* Bytes of the UTF-8 character at s (n bytes left): 1 for ASCII or a broken
+ * sequence, which then shows as one question mark. */
+static usize utf8_step(const char *s, usize n)
+{
+    const u8 c = (u8)s[0];
+    if (c < 0x80U) return 1U;
+    const usize len = c >= 0xc2U && c <= 0xdfU ? 2U : c >= 0xe0U && c <= 0xefU ? 3U
+                    : c >= 0xf0U && c <= 0xf4U ? 4U : 0U;
+    if (!len) return 1U;
+    for (usize k = 1; k < len; ++k)
+        if (k >= n || ((u8)s[k] & 0xc0U) != 0x80U) return 1U;
+    return len;
+}
+
+/* Characters (not bytes) in s[0..len). */
+static usize utf8_cols(const char *s, usize len)
+{
+    usize cols = 0;
+    for (usize i = 0; i < len; ++i)
+        if (((u8)s[i] & 0xc0U) != 0x80U) ++cols;
+    return cols;
+}
+
+/* Adds one line to the terminal history, scrolling the oldest away. A line
+ * holds up to TERM_COLS characters, so Arabic (two bytes a letter) is as long
+ * as English. UTF-8 is kept whole; a tab shows as a space, other control
+ * bytes and broken sequences as one question mark. */
 static void term_line(const char *text, usize n)
 {
     if (term_count == TERM_HISTORY) {
         for (int i = 1; i < TERM_HISTORY; ++i)
-            for (int j = 0; j <= TERM_COLS; ++j) term_lines[i - 1][j] = term_lines[i][j];
+            for (int j = 0; j <= TERM_LINE_BYTES; ++j) term_lines[i - 1][j] = term_lines[i][j];
         --term_count;
     }
-    /* UTF-8 is kept whole so Arabic and other scripts show (drawn with the
-     * interface face); a tab shows as a space, other control bytes and broken
-     * sequences as one question mark. A character is never cut at the edge. */
-    usize used = 0;
-    for (usize i = 0; i < n && used < TERM_COLS;) {
+    usize used = 0, cols = 0;
+    for (usize i = 0; i < n && cols < (usize)TERM_COLS;) {
         const u8 c = (u8)text[i];
         if (c == '\r') { ++i; continue; }
-        usize len = c < 0x80U ? 1U : c >= 0xc2U && c <= 0xdfU ? 2U : c >= 0xe0U && c <= 0xefU ? 3U
-                  : c >= 0xf0U && c <= 0xf4U ? 4U : 0U;
-        for (usize k = 1; k < len; ++k)
-            if (i + k >= n || ((u8)text[i + k] & 0xc0U) != 0x80U) len = 0U;
-        if (len <= 1U) {
+        const usize len = utf8_step(text + i, n - i);
+        if (len == 1U) {
+            if (used >= (usize)TERM_LINE_BYTES) break;
             term_lines[term_count][used++] = c == '\t' ? ' ' : c < ' ' || c > '~' ? '?' : (char)c;
-            ++i;
-            continue;
+        } else {
+            if (used + len > (usize)TERM_LINE_BYTES) break;
+            for (usize k = 0; k < len; ++k) term_lines[term_count][used++] = text[i + k];
         }
-        if (used + len > TERM_COLS) break;
-        for (usize k = 0; k < len; ++k) term_lines[term_count][used++] = text[i + k];
+        ++cols;
         i += len;
     }
     term_lines[term_count][used] = '\0';
@@ -676,7 +711,13 @@ static void term_print(const char *text)
         const char *line = text;
         usize left = n;
         do {
-            const usize take = left > TERM_COLS ? TERM_COLS : left;
+            usize take = 0, cols = 0;
+            while (take < left && cols < (usize)TERM_COLS) {
+                const usize step = utf8_step(line + take, left - take);
+                if (take + step > (usize)TERM_LINE_BYTES) break;
+                if (line[take] != '\r') ++cols;
+                take += step;
+            }
             term_line(line, take);
             line += take;
             left -= take;
@@ -2613,7 +2654,7 @@ static void win32_hook_log(void *ctx, const char *s)
 
 /* A guest program's console output. Programs write in pieces of any size, so
  * the text collects here until its line ends. */
-static char guest_line[TERM_COLS + 1];
+static char guest_line[TERM_LINE_BYTES + 1];
 static usize guest_line_len;
 static int guest_output;      /* the terminal has lines the screen does not */
 static u64 guest_output_tick; /* when the terminal was last drawn for them */
@@ -2637,7 +2678,7 @@ static void win32_hook_console(void *ctx, int is_stderr, const char *data, size_
         if (data[i] == '\n') {
             guest_line_end();
         } else if (data[i] != '\r') {
-            if (guest_line_len == TERM_COLS) guest_line_end();
+            if (guest_line_len >= (usize)TERM_LINE_BYTES) guest_line_end();
             guest_line[guest_line_len++] = data[i];
         }
     }
@@ -3167,7 +3208,9 @@ static void ai_byte(char c)
 {
     if (c == '\n') { guest_line_end(); return; }
     if ((unsigned char)c < 32U) return;
-    if (guest_line_len >= TERM_COLS - 4 && (c & 0xc0) != 0x80) {
+    if (((u8)c & 0xc0U) != 0x80U &&
+        (utf8_cols(guest_line, guest_line_len) >= (usize)TERM_COLS - 4U ||
+         guest_line_len + 4U > (usize)TERM_LINE_BYTES)) {
         usize space = guest_line_len;
         while (space && guest_line[space - 1U] != ' ') --space;
         const usize end = guest_line_len;
@@ -3177,7 +3220,7 @@ static void ai_byte(char c)
         /* The word cut off starts the next line; it is still in the buffer. */
         for (usize i = space; space && i < end; ++i) guest_line[guest_line_len++] = guest_line[i];
     }
-    if (guest_line_len >= TERM_COLS) return;
+    if (guest_line_len >= (usize)TERM_LINE_BYTES) return;
     guest_line[guest_line_len++] = c;
 }
 
@@ -4754,12 +4797,12 @@ static void draw_terminal(const struct desktop_input *input)
         if (term_lines[i][0]) {
             const u32 color = after_word(term_lines[i], "hadeed>") ? PAL->term_prompt : PAL->term_fg;
             if (term_is_ascii(term_lines[i]))
-                write_text_in(&face_mono, left, baseline, ALIGN_LEFT, TEXT_LTR, term_lines[i], color);
+                term_text(&face_mono, left, baseline, ALIGN_LEFT, TEXT_LTR, term_lines[i], color);
             else if (term_starts_rtl(term_lines[i])) /* an Arabic line reads from the right edge */
-                write_text_in(&face_ui, r.x + r.w - TEXT_INSET, baseline, ALIGN_RIGHT, TEXT_AUTO,
-                              term_lines[i], color);
+                term_text(&face_ui, r.x + r.w - TEXT_INSET, baseline, ALIGN_RIGHT, TEXT_AUTO,
+                          term_lines[i], color);
             else
-                write_text_in(&face_ui, left, baseline, ALIGN_LEFT, TEXT_AUTO, term_lines[i], color);
+                term_text(&face_ui, left, baseline, ALIGN_LEFT, TEXT_AUTO, term_lines[i], color);
         }
     write_text_in(&face_mono, left, baseline, ALIGN_LEFT, TEXT_LTR, "hadeed>", PAL->term_prompt);
     const int input_x = left + mono_width("hadeed> ");
