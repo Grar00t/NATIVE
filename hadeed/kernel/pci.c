@@ -73,3 +73,116 @@ int pci_enable_device(pci_cfg_read_fn read,pci_cfg_write_fn write,void *ctx,
     cmd=read(ctx,d->bus,d->dev,d->fn,0x04)&0xFFFFu;
     return ((cmd&0x0407u)==0x0406u)?0:-1;
 }
+
+int pci_find_capability(pci_cfg_read_fn read,void *ctx,const struct pci_device *d,
+                        uint8_t cap_id,uint8_t *out_offset){
+    uint32_t status,ptr;
+    unsigned hops=0u;
+    if(!read||!d||!out_offset) return -1;
+    status=(read(ctx,d->bus,d->dev,d->fn,0x04)>>16)&0xFFFFu;
+    if((status&PCI_STATUS_CAP_LIST)==0u) return -1;
+    ptr=read(ctx,d->bus,d->dev,d->fn,0x34)&0xFCu;
+    while(ptr>=0x40u&&hops<48u){
+        uint32_t hdr=read(ctx,d->bus,d->dev,d->fn,(uint8_t)ptr);
+        uint8_t id=(uint8_t)(hdr&0xFFu);
+        uint8_t next=(uint8_t)((hdr>>8)&0xFCu);
+        if(id==cap_id){
+            *out_offset=(uint8_t)ptr;
+            return 0;
+        }
+        if(next==ptr) break;
+        ptr=next;
+        ++hops;
+    }
+    return -1;
+}
+
+int pci_enable_msi(pci_cfg_read_fn read,pci_cfg_write_fn write,void *ctx,
+                   const struct pci_device *d,uint8_t vector,uint32_t dest_apic_id){
+    uint8_t off=0u;
+    uint32_t hdr,ctrl,addr,data,cmd;
+    int is64;
+    if(!read||!write||!d||vector<32u||dest_apic_id>0xFFu) return -1;
+    if(pci_find_capability(read,ctx,d,PCI_CAP_ID_MSI,&off)!=0) return -1;
+    if(off>0xF0u) return -1;
+    hdr=read(ctx,d->bus,d->dev,d->fn,off);
+    ctrl=(hdr>>16)&0xFFFFu;
+    is64=(ctrl&(1u<<7))!=0u;
+    if(is64&&off>0xECu) return -1;
+
+    /* Disable MSI while updating address/data registers. */
+    ctrl&=~0x0071u; /* clear Enable (bit 0) and MME (bits 6:4 -> 1 vector) */
+    write(ctx,d->bus,d->dev,d->fn,off,(hdr&0xFFFFu)|(ctrl<<16));
+
+    addr=0xFEE00000u|((dest_apic_id&0xFFu)<<12);
+    data=(uint32_t)vector; /* Fixed delivery, edge triggered */
+    write(ctx,d->bus,d->dev,d->fn,(uint8_t)(off+4u),addr);
+    if(is64){
+        write(ctx,d->bus,d->dev,d->fn,(uint8_t)(off+8u),0u);
+        write(ctx,d->bus,d->dev,d->fn,(uint8_t)(off+12u),data);
+    } else {
+        write(ctx,d->bus,d->dev,d->fn,(uint8_t)(off+8u),data);
+    }
+
+    cmd=read(ctx,d->bus,d->dev,d->fn,0x04)&0xFFFFu;
+    write(ctx,d->bus,d->dev,d->fn,0x04,cmd|PCI_CMD_INTX_DISABLE);
+
+    ctrl|=0x0001u; /* MSI Enable */
+    write(ctx,d->bus,d->dev,d->fn,off,(hdr&0xFFFFu)|(ctrl<<16));
+    hdr=read(ctx,d->bus,d->dev,d->fn,off);
+    return (((hdr>>16)&0x0001u)!=0u)?0:-1;
+}
+
+int pci_msix_inspect(pci_cfg_read_fn read,void *ctx,const struct pci_device *d,
+                     struct pci_msix_info *out){
+    uint8_t off=0u;
+    uint32_t hdr,tbl,pba;
+    if(!read||!d||!out) return -1;
+    if(pci_find_capability(read,ctx,d,PCI_CAP_ID_MSIX,&off)!=0) return -1;
+    if(off>0xF4u) return -1;
+    hdr=read(ctx,d->bus,d->dev,d->fn,off);
+    tbl=read(ctx,d->bus,d->dev,d->fn,(uint8_t)(off+4u));
+    pba=read(ctx,d->bus,d->dev,d->fn,(uint8_t)(off+8u));
+    if((tbl&7u)>=6u||(pba&7u)>=6u) return -1;
+    out->cap_off=off;
+    out->table_bir=(uint8_t)(tbl&7u);
+    out->pba_bir=(uint8_t)(pba&7u);
+    out->table_size=(uint16_t)(((hdr>>16)&0x07FFu)+1u);
+    out->table_offset=tbl&~7u;
+    out->pba_offset=pba&~7u;
+    return 0;
+}
+
+void pci_msix_write_entry(volatile void *table_mmio,uint16_t entry,
+                          uint8_t vector,uint32_t dest_apic_id,int masked){
+    volatile uint32_t *e;
+    if(!table_mmio) return;
+    e=(volatile uint32_t *)((volatile unsigned char *)table_mmio+(unsigned long)entry*16ul);
+    e[3]=1u; /* mask while updating */
+    __asm__ volatile ("" : : : "memory");
+    e[0]=0xFEE00000u|((dest_apic_id&0xFFu)<<12);
+    e[1]=0u;
+    e[2]=(uint32_t)vector;
+    __asm__ volatile ("" : : : "memory");
+    e[3]=masked?1u:0u;
+    __asm__ volatile ("" : : : "memory");
+}
+
+int pci_msix_set_enable(pci_cfg_read_fn read,pci_cfg_write_fn write,void *ctx,
+                        const struct pci_device *d,uint8_t cap_off,int enable){
+    uint32_t hdr,ctrl,cmd;
+    if(!read||!write||!d||cap_off<0x40u||cap_off>0xF4u||(cap_off&3u)!=0u) return -1;
+    hdr=read(ctx,d->bus,d->dev,d->fn,cap_off);
+    if((hdr&0xFFu)!=PCI_CAP_ID_MSIX) return -1;
+    ctrl=(hdr>>16)&0xFFFFu;
+    if(enable){
+        cmd=read(ctx,d->bus,d->dev,d->fn,0x04)&0xFFFFu;
+        write(ctx,d->bus,d->dev,d->fn,0x04,cmd|PCI_CMD_INTX_DISABLE);
+        ctrl=(ctrl&~(1u<<14))|(1u<<15); /* Enable=1, Function Mask=0 */
+    } else {
+        ctrl&=~(1u<<15);
+    }
+    write(ctx,d->bus,d->dev,d->fn,cap_off,(hdr&0xFFFFu)|(ctrl<<16));
+    hdr=read(ctx,d->bus,d->dev,d->fn,cap_off);
+    return ((((hdr>>16)&(1u<<15))!=0u)==(enable!=0))?0:-1;
+}

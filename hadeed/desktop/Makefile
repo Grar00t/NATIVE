@@ -311,6 +311,15 @@ $(BUILD)/klog-test: tests/klog_test.c kernel/klog.c kernel/klog.h
 klog-test: $(BUILD)/klog-test
 	$(BUILD)/klog-test
 
+$(BUILD)/pci-test: tests/pci_test.c kernel/pci.c kernel/pci.h
+	mkdir -p $(dir $@)
+	$(HOSTCC) -std=c11 -O2 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
+	    -Wall -Wextra -Wpedantic -Werror -Ikernel tests/pci_test.c kernel/pci.c -o $@
+
+.PHONY: pci-test
+pci-test: $(BUILD)/pci-test
+	$(BUILD)/pci-test
+
 $(BUILD)/acpi-madt-test: tests/acpi_madt_test.c kernel/acpi_madt.c kernel/acpi_madt.h kernel/apic.h
 	mkdir -p $(dir $@)
 	$(HOSTCC) -std=c11 -O2 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
@@ -524,7 +533,7 @@ fat32-persist-boot: $(IMAGE) $(BUILD)/fat32-d.img $(BUILD)/fat32-persist-host
 	done; echo "fat32-persist-boot: $$dev passed"; done; \
 	test "$$golden" = "$$(sha256sum < $$b/fat32-d.img)"
 
-check: $(IMAGE) text-test ui-test codecs-test llm-test ai-guard-test rtc-test shell-test rtl8168-test memory-test klog-test acpi-power-test acpi-madt-test power-boot smp-boot quiet-boot check-storage partition-boot wm-test win32-input-test app-test net-stack-test ring3-boot fat32-test fat32-write-test $(BUILD)/desktop-check $(BUILD)/generate-tokens
+check: $(IMAGE) text-test ui-test codecs-test llm-test ai-guard-test rtc-test shell-test rtl8168-test memory-test klog-test pci-test acpi-power-test acpi-madt-test power-boot smp-boot quiet-boot check-storage partition-boot wm-test win32-input-test app-test net-stack-test ring3-boot fat32-test fat32-write-test $(BUILD)/desktop-check $(BUILD)/generate-tokens
 	$(BUILD)/generate-icons --test desktop/icons.txt
 	$(BUILD)/generate-tokens --test desktop/identity/tokens/c11.tokens.json
 	$(MAKE) -C compat test
