@@ -73,3 +73,24 @@ Observed directly on host via `lspci -nn`, `lsusb`, `/proc/asound/card*/codec#*`
    - (a) acquiring a chipset that runs without closed firmware,
    - (b) accepting the closed `rtw8851b_fw.bin` blob (high driver effort: USB bulk + rtw89 + 802.11 + WPA2),
    - (c) using wired RTL8168 or USB Ethernet/tethering.
+
+## 5. Checkpoint (2026-12-28)
+
+### Completed Commits on `feat/win32-desktop-phase2`
+- `50153d5` `feat(desktop): wrap terminal lines by UTF-8 characters and draw missing glyphs`
+- `4359590` `feat(kernel): add boot klog dump to HADEED partition and log HDA codec vid`
+- `65ee0f7` `feat(kernel): size memory bitmaps dynamically, safely map BIOS ACPI, and enforce DMA32/64 limits`
+- `c13802e` `docs(hadeed): add quality-leap plan and ignore unsloth cache`
+- `91d582c` `feat(kernel): MADT, IOAPIC + LAPIC timer, x2APIC, AP bring-up with PIC fallback` (includes fixes #1-#7, #9, #10; `desktop/Makefile check` and `uefi-boot` green)
+
+### Preserved Local EFI Artifacts (`hadeed/build/uefi/`)
+- `BOOTX64.EFI.bak-2026-12-22`: `sha256 4c60ecd3a20e938f1d42b1015e0e7497a325410070a8cbea23e599cae431e3a9` (original installed 2026-12-22 EFI)
+- `BOOTX64-phase0-klog.EFI`: `sha256 f68c776bb461f20364eb8ebc4ac0efbbcdbf28b7ae2383526a6ec79885352305` (Phase 0 baseline build with `klog` -> `D:\BOOTLOG.TXT` on `HADEED` p6)
+- Current `BOOTX64.EFI`: rebuild with `make -C hadeed -f boot/uefi/Makefile` after `91d582c` before any Phase 1/2 physical boot.
+
+### Current Status & Next Steps After Reboot
+1. **Physical Hardware Baseline (Phase 0)**: Still `NOT_RUN` on H510M-H; ESP (`/boot/efi/EFI/hadeed/BOOTX64.EFI`) has not been modified yet. Install `BOOTX64-phase0-klog.EFI` first (backing up `/boot/efi/EFI/hadeed/BOOTX64.EFI`), record `D:\BOOTLOG.TXT` into `hadeed/tests/`, and update `hadeed/STATUS.md` section 3.
+2. **Phase 2 Follow-ups & Part 2**:
+   - Follow-ups from `91d582c` review: `#8` (give APs the same PAT setup as BSP before real work), `#11` (select owning IOAPIC by GSI range instead of assuming IOAPIC 0).
+   - Remaining Phase 2 work: MSI/MSI-X (`pci.c` + xHCI/HDA/NVMe/NIC), per-CPU data, preemptive kernel worker scheduler, and parallelizing `desktop/llm.c` matmul across APs.
+3. **Uncommitted Owner Work**: `retrieval/websearch/*` (25 files) remains staged in the git index untouched; do not include in Hadeed commits.
