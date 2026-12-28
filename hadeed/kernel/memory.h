@@ -47,6 +47,8 @@ int map_mmio_pages_4k(u64 physical_page, u64 virtual_address, usize count);
 /* Temporary read-only uncacheable mapping (PWT+PCD, no WRITE). */
 int map_ro_uc_pages_4k(u64 physical_page, u64 virtual_address, usize count);
 void memory_enable_wc_pat(void);
+void memory_sync_wc_pat_ap(void);
+int memory_wc_pat_ready(void);
 int map_wc_pages_4k(u64 physical_page, u64 virtual_address, usize count);
 /* Unmap existing 4 KiB pages and invalidate their TLB entries. */
 void unmap_pages_4k(u64 virtual_address, usize count);

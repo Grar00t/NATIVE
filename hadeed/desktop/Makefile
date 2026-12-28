@@ -365,8 +365,8 @@ smp-boot: $(IMAGE)
 	grep -q "^APIC_MODE ioapic+lapic_timer pic_masked=1 x2apic=1 " $$log || { echo "smp-boot: x2apic: expected x2apic=1" >&2; cat $$log >&2; exit 1; }; \
 	grep -q "^SMP_ONLINE 4/4 " $$log || { echo "smp-boot: x2apic: expected SMP_ONLINE 4/4" >&2; cat $$log >&2; exit 1; }; \
 	echo "smp-boot: x2apic ($$accel -cpu $$cpu) -smp 4 passed (x2apic=1, SMP_ONLINE 4/4)"; \
-	if grep -h "^SMP_AP_ONLINE " $$b/smp-boot-pc.log $$b/smp-boot-q35.log $$log | grep -qv " cr0=0x80000011$$"; then \
-	    echo "smp-boot: an AP runs with its caches off" >&2; exit 1; fi; \
+	if grep -h "^SMP_AP_ONLINE " $$b/smp-boot-pc.log $$b/smp-boot-q35.log $$log | grep -qv " pat4=0x01 cr0=0x80000011$$"; then \
+	    echo "smp-boot: an AP runs without WC PAT or with its caches off" >&2; exit 1; fi; \
 	for case in \
 	  "stray-vector:stray-vector:^APIC_MODE ioapic:^SMP_ONLINE 4/4 " \
 	  "timer-dead:lapic-timer-dead:^LAPIC_TIMER no interrupt$$:^APIC_MODE pic_fallback=1$$" \

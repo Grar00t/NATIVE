@@ -928,6 +928,20 @@ void memory_enable_wc_pat(void)
     g_pat_wc_ready = 1;
 }
 
+void memory_sync_wc_pat_ap(void)
+{
+    u64 pat;
+    if (!g_pat_wc_ready) return;
+    pat = memory_read_msr(0x277U);
+    pat = (pat & ~(0xFFULL << 32)) | (0x01ULL << 32);
+    memory_write_msr(0x277U, pat);
+}
+
+int memory_wc_pat_ready(void)
+{
+    return g_pat_wc_ready;
+}
+
 static int memory_enable_nx(void)
 {
     u32 eax, ebx, ecx, edx;

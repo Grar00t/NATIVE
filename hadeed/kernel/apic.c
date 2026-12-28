@@ -76,11 +76,18 @@ typedef unsigned long apic_usize;
 extern void pic_mask_all(void);
 extern void idt_set_eoi(void (*fn)(unsigned char));
 
+struct ioapic_unit {
+    volatile uint32_t *mmio;
+    uint32_t gsi_base;
+    uint16_t entries;
+    uint8_t version;
+    uint8_t id;
+};
+
 static volatile uint32_t *lapic_mmio;
-static volatile uint32_t *ioapic_mmio;
 static volatile uint8_t *hpet_mmio_va;
-static uint16_t ioapic_entries;
-static uint8_t ioapic_version;
+static struct ioapic_unit g_ioapics[ACPI_MADT_MAX_IOAPICS];
+static uint32_t g_ioapic_count;
 static uint32_t lapic_destination_id;
 static int g_x2apic;
 static int g_apic_active;
@@ -146,26 +153,38 @@ void lapic_write(uint32_t reg, uint32_t value)
     lapic_write32(reg, value);
 }
 
+static uint32_t ioapic_unit_read(const struct ioapic_unit *u, uint32_t reg)
+{
+    if (!u || !u->mmio) return 0U;
+    *(volatile uint32_t *)((volatile unsigned char *)u->mmio + IOREGSEL) = reg;
+    return *(volatile uint32_t *)((volatile unsigned char *)u->mmio + IOWIN);
+}
+
+static void ioapic_unit_write(const struct ioapic_unit *u, uint32_t reg, uint32_t value)
+{
+    if (!u || !u->mmio) return;
+    *(volatile uint32_t *)((volatile unsigned char *)u->mmio + IOREGSEL) = reg;
+    *(volatile uint32_t *)((volatile unsigned char *)u->mmio + IOWIN) = value;
+    __asm__ volatile ("" : : : "memory");
+}
+
+static void ioapic_unit_write_redirection(const struct ioapic_unit *u, uint8_t pin, uint32_t low, uint32_t high)
+{
+    const uint32_t reg = IOAPIC_REDTBL_BASE + ((uint32_t)pin * 2U);
+    ioapic_unit_write(u, reg + 1U, high);
+    ioapic_unit_write(u, reg, low);
+}
+
 uint32_t ioapic_read(uint32_t reg)
 {
-    if (!ioapic_mmio) return 0U;
-    *(volatile uint32_t *)((volatile unsigned char *)ioapic_mmio + IOREGSEL) = reg;
-    return *(volatile uint32_t *)((volatile unsigned char *)ioapic_mmio + IOWIN);
+    if (g_ioapic_count == 0U) return 0U;
+    return ioapic_unit_read(&g_ioapics[0], reg);
 }
 
 void ioapic_write(uint32_t reg, uint32_t value)
 {
-    if (!ioapic_mmio) return;
-    *(volatile uint32_t *)((volatile unsigned char *)ioapic_mmio + IOREGSEL) = reg;
-    *(volatile uint32_t *)((volatile unsigned char *)ioapic_mmio + IOWIN) = value;
-    __asm__ volatile ("" : : : "memory");
-}
-
-static void ioapic_write_redirection(uint8_t irq, uint32_t low, uint32_t high)
-{
-    const uint32_t reg = IOAPIC_REDTBL_BASE + ((uint32_t)irq * 2U);
-    ioapic_write(reg + 1U, high);
-    ioapic_write(reg, low);
+    if (g_ioapic_count == 0U) return;
+    ioapic_unit_write(&g_ioapics[0], reg, value);
 }
 
 static int lapic_wait_icr_idle(void)
@@ -230,30 +249,45 @@ int lapic_init(uint64_t mmio_base)
     return 0;
 }
 
-int ioapic_init(uint64_t mmio_base)
+static int ioapic_init_unit(uint32_t idx, uint64_t mmio_base, uint32_t gsi_base, uint8_t id)
 {
-    if (mmio_base == 0ULL) return -1;
-    if (!ioapic_mmio && map_mmio_pages_4k(mmio_base & ~0xFFFULL, APIC_IOAPIC_VA, 1U) != 0)
+    if (idx >= ACPI_MADT_MAX_IOAPICS || mmio_base == 0ULL) return -1;
+    struct ioapic_unit *u = &g_ioapics[idx];
+    const uint64_t va = APIC_IOAPIC_VA + (uint64_t)idx * HADEED_PAGE_SIZE;
+    if (!u->mmio && map_mmio_pages_4k(mmio_base & ~0xFFFULL, va, 1U) != 0)
         return -1;
 
-    ioapic_mmio = (volatile uint32_t *)(apic_usize)(APIC_IOAPIC_VA + (mmio_base & 0xFFFULL));
-    ioapic_entries = 0U;
+    u->mmio = (volatile uint32_t *)(apic_usize)(va + (mmio_base & 0xFFFULL));
+    u->gsi_base = gsi_base;
+    u->entries = 0U;
+    u->id = id;
 
-    const uint32_t version = ioapic_read(IOAPIC_REG_VER);
+    const uint32_t version = ioapic_unit_read(u, IOAPIC_REG_VER);
     const uint32_t count = ((version >> 16U) & 0xFFU) + 1U;
     if (count == 0U || count > 240U) return -1;
-    ioapic_entries = (uint16_t)count;
-    ioapic_version = (uint8_t)(version & 0xFFU);
+    u->entries = (uint16_t)count;
+    u->version = (uint8_t)(version & 0xFFU);
 
     for (uint32_t i = 0U; i < count; ++i) {
-        ioapic_write_redirection((uint8_t)i, IOAPIC_FLAG_MASKED, 0U);
+        ioapic_unit_write_redirection(u, (uint8_t)i, IOAPIC_FLAG_MASKED, 0U);
     }
 
-    hw_debug_str("APIC: IOAPIC base=");
+    hw_debug_str("APIC: IOAPIC id=");
+    hw_debug_dec(id);
+    hw_debug_str(" base=");
     hw_debug_hex(mmio_base, 8);
+    hw_debug_str(" gsi_base=");
+    hw_debug_dec(gsi_base);
     hw_debug_str(" entries=");
-    hw_debug_dec(ioapic_entries);
+    hw_debug_dec(u->entries);
     hw_debug_str("\n");
+    return 0;
+}
+
+int ioapic_init(uint64_t mmio_base)
+{
+    if (ioapic_init_unit(0U, mmio_base, 0U, 0U) != 0) return -1;
+    g_ioapic_count = 1U;
     return 0;
 }
 
@@ -267,28 +301,32 @@ int apic_init(void)
     return 0;
 }
 
-int ioapic_set_irq(uint8_t irq, uint8_t vector, uint32_t flags)
+static int ioapic_set_unit_pin(uint32_t idx, uint8_t pin, uint8_t vector, uint32_t flags)
 {
-    uint32_t low;
-    uint32_t high;
-
-    if (!ioapic_mmio || (uint16_t)irq >= ioapic_entries) {
+    if (idx >= g_ioapic_count || !g_ioapics[idx].mmio || (uint16_t)pin >= g_ioapics[idx].entries) {
         hw_debug_str("APIC: IOAPIC route rejected\n");
         return -1;
     }
 
-    low = (uint32_t)vector | (flags & IOAPIC_REDIR_WRITABLE);
-    high = (lapic_destination_id & 0xFFU) << 24U;
-    ioapic_write_redirection(irq, low, high);
+    const uint32_t low = (uint32_t)vector | (flags & IOAPIC_REDIR_WRITABLE);
+    const uint32_t high = (lapic_destination_id & 0xFFU) << 24U;
+    ioapic_unit_write_redirection(&g_ioapics[idx], pin, low, high);
 
-    hw_debug_str("APIC: ioapic_set_irq irq=");
-    hw_debug_dec(irq);
+    hw_debug_str("APIC: ioapic_set_irq ioapic=");
+    hw_debug_dec(idx);
+    hw_debug_str(" irq=");
+    hw_debug_dec(pin);
     hw_debug_str(" vector=");
     hw_debug_hex(vector, 2);
     hw_debug_str(" flags=");
     hw_debug_hex(flags, 8);
     hw_debug_str("\n");
     return 0;
+}
+
+int ioapic_set_irq(uint8_t irq, uint8_t vector, uint32_t flags)
+{
+    return ioapic_set_unit_pin(0U, irq, vector, flags);
 }
 
 static int lapic_in_service(void)
@@ -462,34 +500,52 @@ static int lapic_calibrate_hpet(uint64_t hpet_mmio, uint32_t *out_ticks, int stu
     return 1;
 }
 
+static int ioapic_find_owner(uint32_t gsi, uint32_t *out_idx, uint8_t *out_pin)
+{
+    struct ioapic_range ranges[ACPI_MADT_MAX_IOAPICS];
+    for (uint32_t i = 0U; i < g_ioapic_count; ++i) {
+        ranges[i].gsi_base = g_ioapics[i].gsi_base;
+        ranges[i].entries = g_ioapics[i].entries;
+    }
+    const int idx = ioapic_find_gsi(ranges, g_ioapic_count, gsi, out_pin);
+    if (idx < 0) return -1;
+    if (out_idx) *out_idx = (uint32_t)idx;
+    return 0;
+}
+
 static int ioapic_pin_for_isa(const struct acpi_madt *madt, uint8_t isa_irq,
-                              uint8_t *out_pin, uint32_t *out_flags)
+                              uint32_t *out_idx, uint8_t *out_pin, uint32_t *out_flags)
 {
     uint32_t gsi = isa_irq, flags = 0U;
-    if (!madt || madt->ioapic_count == 0U) return -1;
+    if (!madt || g_ioapic_count == 0U) return -1;
     acpi_madt_resolve_isa_irq(madt, isa_irq, &gsi, &flags);
-    if (gsi < madt->ioapics[0].gsi_base) return -1;
-    const uint32_t pin = gsi - madt->ioapics[0].gsi_base;
-    if (pin >= ioapic_entries) return -1;
-    if (out_pin) *out_pin = (uint8_t)pin;
+    if (ioapic_find_owner(gsi, out_idx, out_pin) != 0) return -1;
     if (out_flags) *out_flags = flags;
     return 0;
 }
 
 static int apic_try_madt(const struct acpi_madt *madt, uint64_t hpet_mmio, unsigned test_faults)
 {
-    if (!madt || !madt->lapic_addr || madt->ioapic_count == 0U ||
-        !madt->ioapics[0].mmio_addr)
+    if (!madt || !madt->lapic_addr || madt->ioapic_count == 0U)
         return -1;
 
     if (lapic_init(madt->lapic_addr) != 0) return -1;
     if (test_faults & APIC_TEST_DEAD_TIMER)
         lapic_write32(LAPIC_REG_LVT_LINT0, LAPIC_LVT_EXTINT | LAPIC_LVT_MASKED);
-    if (ioapic_init((uint64_t)madt->ioapics[0].mmio_addr) != 0) return -1;
 
-    /* Confirm PS/2 ISA IRQ pins fit the IOAPIC before committing to APIC mode. */
-    if (ioapic_pin_for_isa(madt, 1U, 0, 0) != 0 ||
-        ioapic_pin_for_isa(madt, 12U, 0, 0) != 0)
+    g_ioapic_count = 0U;
+    for (uint32_t i = 0U; i < madt->ioapic_count && g_ioapic_count < ACPI_MADT_MAX_IOAPICS; ++i) {
+        if (!madt->ioapics[i].mmio_addr) continue;
+        if (ioapic_init_unit(g_ioapic_count, (uint64_t)madt->ioapics[i].mmio_addr,
+                             madt->ioapics[i].gsi_base, madt->ioapics[i].id) == 0) {
+            ++g_ioapic_count;
+        }
+    }
+    if (g_ioapic_count == 0U) return -1;
+
+    /* Confirm PS/2 ISA IRQ pins fit an owning IOAPIC before committing to APIC mode. */
+    if (ioapic_pin_for_isa(madt, 1U, 0, 0, 0) != 0 ||
+        ioapic_pin_for_isa(madt, 12U, 0, 0, 0) != 0)
         return -1;
 
     uint32_t ticks_10ms = 0U;
@@ -615,13 +671,23 @@ void apic_send_self(uint8_t vector)
     else lapic_write32(LAPIC_REG_ICR_LOW, LAPIC_ICR_SELF | (uint32_t)vector);
 }
 
+int apic_route_gsi(uint32_t gsi, uint8_t vector, uint32_t flags)
+{
+    uint32_t idx = 0U;
+    uint8_t pin = 0U;
+    if (!g_apic_active || ioapic_find_owner(gsi, &idx, &pin) != 0)
+        return -1;
+    return ioapic_set_unit_pin(idx, pin, vector, flags);
+}
+
 int apic_route_isa_irq(uint8_t isa_irq, uint8_t vector)
 {
+    uint32_t idx = 0U;
     uint8_t pin = 0U;
     uint32_t flags = 0U;
-    if (!g_apic_active || ioapic_pin_for_isa(&g_madt, isa_irq, &pin, &flags) != 0)
+    if (!g_apic_active || ioapic_pin_for_isa(&g_madt, isa_irq, &idx, &pin, &flags) != 0)
         return -1;
-    return ioapic_set_irq(pin, vector, flags);
+    return ioapic_set_unit_pin(idx, pin, vector, flags);
 }
 
 void lapic_eoi(void)
@@ -632,10 +698,11 @@ void lapic_eoi(void)
 
 void ioapic_eoi(uint8_t vector)
 {
-    if (!ioapic_mmio) return;
-    /* The IOAPIC EOI register exists on version 0x20+ and takes a 32-bit vector. */
-    if (ioapic_version < 0x20U) return;
-    *(volatile uint32_t *)((volatile unsigned char *)ioapic_mmio + IOAPIC_REG_EOI) = (uint32_t)vector;
+    for (uint32_t i = 0U; i < g_ioapic_count; ++i) {
+        if (!g_ioapics[i].mmio || g_ioapics[i].version < 0x20U) continue;
+        /* The IOAPIC EOI register exists on version 0x20+ and takes a 32-bit vector. */
+        *(volatile uint32_t *)((volatile unsigned char *)g_ioapics[i].mmio + IOAPIC_REG_EOI) = (uint32_t)vector;
+    }
     __asm__ volatile ("" : : : "memory");
 }
 

@@ -198,12 +198,38 @@ static void test_hpet_counter_width(void)
     CHECK(hpet_elapsed(HPET_CAP_64BIT, 0xFFFFFFF0ULL, 0x100000010ULL) == 0x20ULL);
 }
 
+static void test_ioapic_gsi_selection(void)
+{
+    uint8_t pin = 0xFFU;
+    /* Two IOAPICs listed out of GSI order: IOAPIC 0 owns 24..47, IOAPIC 1 owns 0..23. */
+    const struct ioapic_range unordered[2] = {
+        { 24U, 24U },
+        {  0U, 24U },
+    };
+    CHECK(ioapic_find_gsi(unordered, 2U, 1U, &pin) == 1 && pin == 1U);
+    CHECK(ioapic_find_gsi(unordered, 2U, 12U, &pin) == 1 && pin == 12U);
+    CHECK(ioapic_find_gsi(unordered, 2U, 24U, &pin) == 0 && pin == 0U);
+    CHECK(ioapic_find_gsi(unordered, 2U, 47U, &pin) == 0 && pin == 23U);
+    CHECK(ioapic_find_gsi(unordered, 2U, 48U, &pin) == -1);
+
+    /* Gap between two IOAPICs (16..23 unowned) must reject, and empty entries skipped. */
+    const struct ioapic_range gapped[3] = {
+        {  0U, 16U },
+        { 16U,  0U },
+        { 24U, 24U },
+    };
+    CHECK(ioapic_find_gsi(gapped, 3U, 15U, &pin) == 0 && pin == 15U);
+    CHECK(ioapic_find_gsi(gapped, 3U, 20U, &pin) == -1);
+    CHECK(ioapic_find_gsi(gapped, 3U, 24U, &pin) == 2 && pin == 0U);
+}
+
 int main(void)
 {
     test_hpet_counter_width();
+    test_ioapic_gsi_selection();
     test_madt_entries_and_isos();
     test_rsdp_xsdt_walk();
     test_x2apic_and_hpet();
-    puts("acpi_madt_test: MADT entries, broadcast ID, HPET wrap, x2APIC IDs, ISOs, 64-bit LAPIC override, HPET table, XSDT walk and corrupt-table rejection passed");
+    puts("acpi_madt_test: MADT entries, IOAPIC GSI selection, broadcast ID, HPET wrap, x2APIC IDs, ISOs, 64-bit LAPIC override, HPET table, XSDT walk and corrupt-table rejection passed");
     return 0;
 }

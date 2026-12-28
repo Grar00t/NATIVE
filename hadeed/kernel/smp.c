@@ -21,6 +21,7 @@ struct smp_mailbox {
     volatile uint32_t hold;
     uint32_t cr0;
     uint32_t arrived;
+    uint32_t pat4;
 };
 /* smp_trampoline.asm uses these offsets. */
 _Static_assert(offsetof(struct smp_mailbox, stack) == 0x08U, "mailbox stack");
@@ -41,10 +42,19 @@ __attribute__((noreturn)) static void smp_ap_entry(void)
         (volatile struct smp_mailbox *)(uintptr_t)SMP_MAILBOX_PHYS;
 
     idt_load_current();
+    memory_sync_wc_pat_ap();
     lapic_enable_ap();
     u64 cr0 = 0UL;
     __asm__ volatile ("mov %%cr0, %0" : "=r"(cr0));
     mb->cr0 = (uint32_t)cr0;
+    if (memory_wc_pat_ready()) {
+        u32 pat_lo = 0U, pat_hi = 0U;
+        __asm__ volatile ("rdmsr" : "=a"(pat_lo), "=d"(pat_hi) : "c"(0x277U));
+        (void)pat_lo;
+        mb->pat4 = pat_hi & 0xFFU;
+    } else {
+        mb->pat4 = 0U;
+    }
     __atomic_add_fetch(&mb->arrived, 1U, __ATOMIC_SEQ_CST);
     __atomic_store_n(&mb->ready, 1U, __ATOMIC_RELEASE);
 
@@ -153,6 +163,8 @@ uint32_t smp_boot_aps(const struct acpi_madt *madt, int test_late_ap)
             hw_debug_dec(apic_id);
             hw_debug_str(" online=");
             hw_debug_dec(online);
+            hw_debug_str(" pat4=");
+            hw_debug_hex(mb->pat4, 2);
             hw_debug_str(" cr0=");
             hw_debug_hex(mb->cr0, 8);
             hw_debug_str("\n");
