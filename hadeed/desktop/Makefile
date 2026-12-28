@@ -35,7 +35,7 @@ CFLAGS := -std=c11 -Oz -ffunction-sections -fdata-sections -Wall -Wextra -Wpedan
 CXXFLAGS := $(filter-out -std=c11 -Wpedantic,$(CFLAGS)) -std=c++20 -fno-exceptions -fno-rtti \
             -fno-threadsafe-statics -Iui
 
-C_SOURCES := kernel/idt.c kernel/pic.c kernel/pit.c kernel/memory.c \
+C_SOURCES := kernel/idt.c kernel/pic.c kernel/pit.c kernel/memory.c kernel/klog.c \
              kernel/heap.c kernel/ata.c kernel/fat32.c kernel/pci.c kernel/pci_cfg.c kernel/disk.c kernel/ahci.c kernel/nvme.c kernel/virtio_blk.c kernel/delay.c kernel/acpi_power.c kernel/power.c kernel/hid_mouse.c kernel/xhci.c \
              desktop/document.c desktop/media.c desktop/shell_line.c desktop/shell_text.c desktop/main.c desktop/input.c desktop/input_decode.c desktop/wm.c desktop/window_manager.c desktop/win32_input.c desktop/pe_info.c desktop/codec_arena.c desktop/llm.c desktop/third_party_wiring.c desktop/plutovg_stubs.c \
              kernel/native_object.c tests/exclusive_harness.c tests/fat32_persist.c \
@@ -281,6 +281,15 @@ $(BUILD)/rtl8168-test: tests/rtl8168_test.c kernel/rtl8168.c kernel/rtl8168.h
 rtl8168-test: $(BUILD)/rtl8168-test
 	$(BUILD)/rtl8168-test
 
+$(BUILD)/klog-test: tests/klog_test.c kernel/klog.c kernel/klog.h
+	mkdir -p $(dir $@)
+	$(HOSTCC) -std=c11 -O2 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
+	    -Wall -Wextra -Wpedantic -Werror -Ikernel tests/klog_test.c kernel/klog.c -o $@
+
+.PHONY: klog-test
+klog-test: $(BUILD)/klog-test
+	$(BUILD)/klog-test
+
 .PHONY: acpi-power-test
 acpi-power-test: $(BUILD)/acpi-power-test
 	$(BUILD)/acpi-power-test
@@ -419,7 +428,7 @@ fat32-persist-boot: $(IMAGE) $(BUILD)/fat32-d.img $(BUILD)/fat32-persist-host
 	done; echo "fat32-persist-boot: $$dev passed"; done; \
 	test "$$golden" = "$$(sha256sum < $$b/fat32-d.img)"
 
-check: $(IMAGE) text-test ui-test codecs-test llm-test ai-guard-test rtc-test shell-test rtl8168-test acpi-power-test power-boot quiet-boot check-storage partition-boot wm-test win32-input-test app-test net-stack-test ring3-boot fat32-test fat32-write-test $(BUILD)/desktop-check $(BUILD)/generate-tokens
+check: $(IMAGE) text-test ui-test codecs-test llm-test ai-guard-test rtc-test shell-test rtl8168-test klog-test acpi-power-test power-boot quiet-boot check-storage partition-boot wm-test win32-input-test app-test net-stack-test ring3-boot fat32-test fat32-write-test $(BUILD)/desktop-check $(BUILD)/generate-tokens
 	$(BUILD)/generate-icons --test desktop/icons.txt
 	$(BUILD)/generate-tokens --test desktop/identity/tokens/c11.tokens.json
 	$(MAKE) -C compat test

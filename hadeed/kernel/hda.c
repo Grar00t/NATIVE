@@ -490,8 +490,11 @@ int hda_init(const struct pci_device *d)
     running = true;
     has_rx = in_stream_init(path.afg);
     rx_running = false;
+    const uint32_t vid = param(0U, 0x00U);
     hw_debug_str("AUDIO_HDA codec=");
     hw_debug_dec(codec);
+    hw_debug_str(" vid=");
+    hw_debug_hex(vid, 8);
     hw_debug_str(" afg=");
     hw_debug_hex(path.afg, 2);
     hw_debug_str(" dac=");

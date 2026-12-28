@@ -5,6 +5,9 @@
 /* Port I/O, MMIO accessors and debug console output shared by drivers. */
 
 #include <stdint.h>
+#ifndef HADEED_HOST_TEST
+#include "klog.h"
+#endif
 
 static inline void hw_outb(uint16_t port, uint8_t v)
 {
@@ -53,10 +56,18 @@ static inline void hw_barrier(void)
     __asm__ volatile("" : : : "memory");
 }
 
+static inline void hw_debug_char(uint8_t ch)
+{
+    hw_outb(0xe9U, ch);
+#ifndef HADEED_HOST_TEST
+    klog_put_char(ch);
+#endif
+}
+
 static inline void hw_debug_str(const char *s)
 {
     while (*s)
-        hw_outb(0xe9U, (uint8_t)*s++);
+        hw_debug_char((uint8_t)*s++);
 }
 
 static inline void hw_debug_hex(uint64_t v, unsigned digits)
@@ -64,7 +75,7 @@ static inline void hw_debug_hex(uint64_t v, unsigned digits)
     static const char hex[] = "0123456789abcdef";
     hw_debug_str("0x");
     while (digits--)
-        hw_outb(0xe9U, (uint8_t)hex[(v >> (digits * 4U)) & 0xfU]);
+        hw_debug_char((uint8_t)hex[(v >> (digits * 4U)) & 0xfU]);
 }
 
 static inline void hw_debug_dec(uint64_t v)
@@ -76,7 +87,7 @@ static inline void hw_debug_dec(uint64_t v)
         v /= 10U;
     } while (v);
     while (n)
-        hw_outb(0xe9U, (uint8_t)digits[--n]);
+        hw_debug_char((uint8_t)digits[--n]);
 }
 
 #endif /* HADEED_KERNEL_HW_IO_H */

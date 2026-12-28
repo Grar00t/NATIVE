@@ -282,10 +282,13 @@ uefi-test-d-write: $(DISK)
 	    { echo "uefi-test-d-write: $$name did not boot; log $$log" >&2; exit 1; }; \
 	if [ $$name = HADEED ]; then \
 	    grep -aqx 'DISK_D_WRITABLE HADEED partition' $$log && grep -aq '^DEL_PROBE=PASS' $$log && \
+	    grep -aq '^KLOG_SAVED bytes=' $$log && \
+	    mtype -i $(D_WRITE_VOL) ::/BOOTLOG.TXT | grep -q '^HADEED_DESKTOP_READY ' && \
+	    mtype -i $(D_WRITE_VOL) ::/BOOTLOG.TXT | grep -q '^USABLE_PAGES ' && \
 	    test "$$(mtype -i $(D_WRITE_VOL) ::/WROTE.TXT)" = "one two" && \
 	    test "$$(mtype -i $(D_WRITE_VOL) ::/SUB/DEEP.TXT | wc -c)" -eq 5000; \
 	else \
-	    ! grep -aq '^DISK_D_WRITABLE' $$log && grep -aq '^DESKTOP_WIN32_EXIT' $$log && \
+	    ! grep -aq '^DISK_D_WRITABLE' $$log && ! grep -aq '^KLOG_SAVED' $$log && grep -aq '^DESKTOP_WIN32_EXIT' $$log && \
 	    test "$$before" = "$$(sha256sum < $(D_WRITE_IMG))"; \
 	fi || { echo "uefi-test-d-write: $$name failed; log $$log" >&2; exit 1; }; \
 	echo "uefi-test-d-write: $$name passed"; done; rm -f $(D_WRITE_IMG)

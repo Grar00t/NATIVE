@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 Sulaiman Alshammari. MIT; see ../LICENSE. */
 #include "memory.h"
 #include "heap.h"
+#include "klog.h"
 #include "input.h"
 #define OLIVEC_IMPLEMENTATION
 #include "third_party/olive.c"
@@ -216,7 +217,11 @@ static unsigned channel(u32 color, unsigned index)
 
 static void debug_text(const char *s)
 {
-    for (; *s; ++s) __asm__ volatile ("outb %0, $0xe9" : : "a" ((u8)*s));
+    for (; *s; ++s) {
+        const u8 b = (u8)*s;
+        __asm__ volatile ("outb %0, $0xe9" : : "a" (b));
+        klog_put_char(b);
+    }
 }
 
 /* One line on the debug console. */
@@ -232,8 +237,9 @@ static void debug_number(u64 value)
     unsigned n = 0;
     do { digits[n++] = (char)('0' + value % 10UL); value /= 10UL; } while (value);
     while (n) {
-        --n;
-        __asm__ volatile ("outb %0, $0xe9" : : "a" ((u8)digits[n]));
+        const u8 b = (u8)digits[--n];
+        __asm__ volatile ("outb %0, $0xe9" : : "a" (b));
+        klog_put_char(b);
     }
 }
 
@@ -1850,6 +1856,41 @@ static void term_about(void)
     debug_value("DESKTOP_ABOUT kernel_bytes=", kernel_bytes);
 }
 
+/* Writes the captured kernel/desktop debug log to D:\BOOTLOG.TXT ONLY when
+ * booted via UEFI and D: is the owner's writable GPT partition named HADEED. */
+static int klog_dump_to_hadeed(size_t *out_bytes);
+
+static void term_klog(const char *arg)
+{
+    if (str_eq(arg, "save")) {
+        size_t bytes = 0U;
+        if (klog_dump_to_hadeed(&bytes) == 0) {
+            char out[96];
+            usize used = append(out, 0, sizeof out, "klog: saved D:\\BOOTLOG.TXT (");
+            used = append_number(out, used, sizeof out, bytes);
+            append(out, used, sizeof out, " bytes)");
+            term_print(out);
+        } else {
+            term_print("klog: refused (requires writable HADEED partition)");
+        }
+        return;
+    }
+    if (*arg) {
+        term_print("usage: klog [save]");
+        return;
+    }
+    size_t len = 0U;
+    const char *buf = klog_data(&len);
+    char out[96];
+    usize used = append(out, 0, sizeof out, "klog: ");
+    used = append_number(out, used, sizeof out, len);
+    used = append(out, used, sizeof out, " / ");
+    used = append_number(out, used, sizeof out, HADEED_KLOG_CAP);
+    append(out, used, sizeof out, " bytes (run 'klog save' to write D:\\BOOTLOG.TXT)");
+    term_print(out);
+    (void)buf;
+}
+
 static void term_audio_status(void)
 {
     char out[96];
@@ -1891,7 +1932,7 @@ static void term_mic_status(void)
 static const char *const term_commands[] = {
     "about", "ai", "append", "audio", "browse", "calc", "cat", "clear", "cls", "date", "devices", "dhcp", "dir", "echo", "fetch",
     "files", "free", "Get-ChildItem", "Get-Content", "Get-Date", "Get-Help", "Get-Memory",
-    "Get-Object", "Get-Uptime", "Get-Volume", "help", "ifconfig", "ip", "ipconfig", "lang", "ls", "mem", "memwin", "mic",
+    "Get-Object", "Get-Uptime", "Get-Volume", "help", "ifconfig", "ip", "ipconfig", "klog", "lang", "ls", "mem", "memwin", "mic",
     "mkdir", "mkfile", "net", "nslookup", "objects", "open", "peinfo", "ping", "poweroff", "reboot",
     "repair", "res", "resolve", "Resolve-DnsName", "Restart-Computer", "ring3", "rm", "settings", "sheet",
     "shutdown", "Stop-Computer", "sync", "Test-Connection", "theme", "tone", "type", "tz",
@@ -2124,6 +2165,8 @@ static void term_run(const char *cmd)
     } else if ((arg = after_word(cmd, "about"))) {
         if (*arg) term_print("usage: about");
         else term_about();
+    } else if ((arg = after_word(cmd, "klog"))) {
+        term_klog(arg);
     } else if ((arg = after_word(cmd, "audio"))) {
         if (*arg) term_print("usage: audio");
         else term_audio_status();
@@ -5899,13 +5942,53 @@ static int partition_is_hadeed(const struct partition *p)
     return str_eq(p->name, "HADEED") && !partition_is_esp(p);
 }
 
+static int klog_dump_to_hadeed(size_t *out_bytes)
+{
+    if (*(const volatile u64 *)BOOT_INFO_ADDR != BOOT_INFO_UEFI ||
+        !disk_ready || !disk_partition.writable || !disk.write_sector) {
+        return -1;
+    }
+    size_t len = 0U;
+    const char *data = klog_data(&len);
+    if (!data || len == 0U) return -1;
+    if (fat32_write_file(&disk, "BOOTLOG.TXT", 0U, (const uint8_t *)data, len,
+                         FAT32_WRITE_CREATE | FAT32_WRITE_TRUNC) != FAT32_OK) {
+        return -1;
+    }
+    if (out_bytes) *out_bytes = len;
+    debug_value("KLOG_SAVED bytes=", (u64)len);
+    return 0;
+}
+
 /* After a UEFI boot the disks are the machine's own: there is no IDE boot
- * image or test volume. Uses the first FAT32 volume found, on a whole disk
- * or in a GPT or MBR partition other than the EFI System Partition, as D:,
- * and starts without one otherwise. */
+ * image or test volume. Prefer the GPT partition named HADEED first (so an
+ * earlier unrelated FAT32 partition cannot shadow p6), then fall back to the
+ * first non-ESP FAT32 volume found, and start without D: otherwise. */
 static void find_storage_fat32(void)
 {
     static struct partition parts[PARTITION_SCAN_MAX];
+    for (int i = 0; i < disk_count() && !disk_ready; ++i) {
+        struct blkdev *dev = disk_get(i);
+        if (!dev || dev->sector_size != 512U) continue;
+        const int n = partition_scan(dev, parts, PARTITION_SCAN_MAX);
+        for (int k = 0; k < n && !disk_ready; ++k) {
+            const struct partition *p = &parts[k];
+            if (p->first_lba == 0U || p->last_lba < p->first_lba || p->last_lba >= dev->sectors) continue;
+            if (!partition_is_hadeed(p)) continue;
+            disk_partition.dev = dev;
+            disk_partition.first = p->first_lba;
+            disk_partition.sectors = p->last_lba - p->first_lba + 1U;
+            disk_partition.writable = 1;
+            if (mount_partition(&disk, &disk_partition)) {
+                disk_ready = 1;
+                volume_dev[0] = dev;
+                volume_first[0] = p->first_lba;
+                debug_text("DISK_UEFI ");
+                debug_text(dev->name);
+                debug_value(" partition ", p->index);
+            }
+        }
+    }
     for (int i = 0; i < disk_count() && !disk_ready; ++i) {
         struct blkdev *dev = disk_get(i);
         if (!dev || dev->sector_size != 512U) continue;
@@ -6276,6 +6359,7 @@ void kmain(void)
             debug_text("DESKTOP_CLOCK unavailable\n");
         }
     }
+    (void)klog_dump_to_hadeed(0);
     /* QEMU-only: win32-file-boot runs its probes from a scratch D:. */
     if (fw_cfg_has_file("opt/hadeed/win32-file-test")) {
         term_run("win32 D:\\DEL.EXE");
