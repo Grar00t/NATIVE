@@ -21,11 +21,14 @@ static int scan_mbr(struct blkdev *dev,const uint8_t *sec,struct partition *out,
     int n=0;
     for(int i=0;i<4&&n<max;i++){
         const uint8_t *e=sec+446+i*16;
+        uint32_t first,count;
         if(!e[4]) continue;
+        first=rd32(e+8); count=rd32(e+12);
+        if(!count||first>=dev->sectors||count>dev->sectors-first) continue;
         struct partition *p=&out[n];
         for(size_t k=0;k<sizeof(*p);k++) ((uint8_t*)p)[k]=0;
         p->dev=dev; p->index=i+1; p->mbr_type=e[4]; p->bootable=(e[0]==0x80);
-        p->first_lba=rd32(e+8); p->last_lba=p->first_lba+rd32(e+12)-1;
+        p->first_lba=first; p->last_lba=(uint64_t)first+count-1U;
         n++;
     }
     return n;
@@ -44,6 +47,8 @@ static int scan_gpt(struct blkdev *dev,struct partition *out,int max){
     uint32_t num=rd32(sec+80), esize=rd32(sec+84), ecrc=rd32(sec+88);
     if(esize<128||esize>512||num>1024) return -1;
     uint32_t state=0xFFFFFFFFu; uint64_t total=(uint64_t)num*esize, done=0;
+    uint64_t table_secs=(total+dev->sector_size-1u)/dev->sector_size;
+    if(elba>=dev->sectors||table_secs>dev->sectors-elba) return -1;
     for(uint64_t l=elba;done<total;l++){
         if(dev->read(dev->ctx,l,1,sec)) return -1;
         uint64_t chunk=total-done; if(chunk>dev->sector_size) chunk=dev->sector_size;
@@ -58,12 +63,11 @@ static int scan_gpt(struct blkdev *dev,struct partition *out,int max){
         uint8_t entry[512];
         if(dev->read(dev->ctx,l,1,sec)) return -1;
         for(uint32_t k=0;k<esize;k++){
-            if(so+k>=dev->sector_size){
+            if(so>=dev->sector_size){
                 if(dev->read(dev->ctx,l+1,1,sec)) return -1;
                 so=0; l++;
             }
-            entry[k]=sec[so+k];
-            if(so+k+1>=dev->sector_size && k+1<esize){ /* next byte reloads */ }
+            entry[k]=sec[so++];
         }
         bool zero=true; for(int k=0;k<16;k++) if(entry[k]) zero=false;
         if(zero) continue;

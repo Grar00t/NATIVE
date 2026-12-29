@@ -1,0 +1,14 @@
+LIBRARY kernel32.dll
+EXPORTS
+    CloseHandle
+    CreateFileA
+    DeleteFileA
+    FlushFileBuffers
+    GetCommandLineA
+    GetFileSize
+    GetLastError
+    GetModuleHandleA
+    GetStdHandle
+    GetTickCount
+    ReadFile
+    WriteFile

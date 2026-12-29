@@ -7,6 +7,7 @@
 #include "input_ring.h"
 #include "media.h"
 #include "pe_info.h"
+#include "saved_settings.h"
 #include "layout.h"
 
 #include <stdio.h>
@@ -164,7 +165,7 @@ static void keyboard_test(void)
     (void)pop_key(&q); (void)pop_key(&q);
     e = pop_key(&q); CHECK(e.usage == INPUT_USAGE_LEFT_ALT && !e.down && e.modifiers == 0);
     CHECK(ps2_bytes(&q, (const unsigned char[]){0x0f}, 1) == 1);
-    e = pop_key(&q); CHECK(input_key_command(&e) == DESKTOP_KEY_NONE && input_key_char(&e) == 0);
+    e = pop_key(&q); CHECK(input_key_command(&e) == DESKTOP_KEY_TAB && input_key_char(&e) == 0);
     CHECK(ps2_bytes(&q, (const unsigned char[]){0x8f, 0x32, 0x32, 0xb2, 0xe0, 0x48, 0xe0, 0x48}, 8) == 6);
     (void)pop_key(&q);
     e = pop_key(&q); CHECK(input_key_command(&e) == DESKTOP_KEY_MEMORY && input_key_char(&e) == 'm');
@@ -174,8 +175,48 @@ static void keyboard_test(void)
     e = pop_key(&q); CHECK(e.repeat && input_key_command(&e) == DESKTOP_KEY_UP);
     CHECK(ps2_bytes(&q, (const unsigned char[]){0xe0, 0xc8}, 2) == 1); (void)pop_key(&q);
 
-    /* GUI+Up and GUI+Down are window commands, once per press; GUI+Left does
-     * not move the pointer. */
+    /* Window and terminal shortcuts. */
+    static const struct { unsigned char held[2], code; unsigned command; } shortcuts[] = {
+        {{0, 0x38}, 0x3e, DESKTOP_KEY_CLOSE},             /* Alt+F4 */
+        {{0xe0, 0x5b}, 0x20, DESKTOP_KEY_SHOW_DESKTOP},   /* GUI+D */
+        {{0xe0, 0x5b}, 0x12, DESKTOP_KEY_FILES},          /* GUI+E */
+        {{0xe0, 0x5b}, 0x39, DESKTOP_KEY_INPUT_LANGUAGE}, /* GUI+Space */
+        {{0, 0x1d}, 0x2e, DESKTOP_KEY_LINE_CANCEL},       /* Ctrl+C */
+        {{0, 0x1d}, 0x16, DESKTOP_KEY_LINE_ERASE},        /* Ctrl+U */
+        {{0, 0x1d}, 0x26, DESKTOP_KEY_CLEAR},             /* Ctrl+L */
+        {{0, 0x1d}, 0x1e, DESKTOP_KEY_LINE_START},        /* Ctrl+A */
+        {{0, 0x1d}, 0x12, DESKTOP_KEY_END},               /* Ctrl+E */
+        {{0, 0x1d}, 0x25, DESKTOP_KEY_LINE_CUT},          /* Ctrl+K */
+        {{0, 0x1d}, 0x13, DESKTOP_KEY_SEARCH},            /* Ctrl+R */
+        {{0, 0x1d}, 0x1f, DESKTOP_KEY_SAVE},              /* Ctrl+S */
+        {{0, 0x1d}, 0x31, DESKTOP_KEY_NEW},               /* Ctrl+N */
+        {{0, 0x1d}, 0x0f, DESKTOP_KEY_NONE},              /* Ctrl+Tab */
+        {{0, 0x2a}, 0x3e, DESKTOP_KEY_NONE},              /* Shift+F4 */
+        {{0, 0x2a}, 0x26, DESKTOP_KEY_NONE},              /* Shift+L */
+    };
+    for (unsigned i = 0; i < sizeof shortcuts / sizeof shortcuts[0]; ++i) {
+        const unsigned char *held = shortcuts[i].held, code = shortcuts[i].code;
+        int alone = 0;
+        if (held[0]) (void)ps2_bytes(&q, held, 2); else (void)ps2_bytes(&q, held + 1, 1);
+        e = pop_key(&q); CHECK(!input_key_tap(&alone, &e));
+        (void)ps2_bytes(&q, &code, 1);
+        e = pop_key(&q); CHECK(input_key_command(&e) == shortcuts[i].command);
+        CHECK(!input_key_tap(&alone, &e));
+        (void)ps2_bytes(&q, (const unsigned char[]){(unsigned char)(code | 0x80U)}, 1);
+        e = pop_key(&q); CHECK(!input_key_tap(&alone, &e));
+        const unsigned char up[] = {held[0], (unsigned char)(held[1] | 0x80U)};
+        if (held[0]) (void)ps2_bytes(&q, up, 2); else (void)ps2_bytes(&q, up + 1, 1);
+        e = pop_key(&q); CHECK(!e.down && !input_key_tap(&alone, &e));
+    }
+    /* GUI by itself, also when held long enough to repeat. */
+    int alone = 0;
+    CHECK(ps2_bytes(&q, (const unsigned char[]){0xe0, 0x5b, 0xe0, 0x5b, 0xe0, 0xdb}, 6) == 3);
+    e = pop_key(&q); CHECK(!input_key_tap(&alone, &e));
+    e = pop_key(&q); CHECK(!input_key_tap(&alone, &e));
+    e = pop_key(&q); CHECK(input_key_tap(&alone, &e));
+
+    /* GUI+Up and GUI+Down are window commands, once per press; GUI+Left moves
+     * the window, not the pointer. */
     CHECK(ps2_bytes(&q, (const unsigned char[]){0xe0, 0x5b, 0xe0, 0x48, 0xe0, 0x48, 0xe0, 0xc8,
                                                0xe0, 0x50, 0xe0, 0xd0, 0xe0, 0x4b, 0xe0, 0xcb,
                                                0xe0, 0xdb}, 18) == 9);
@@ -185,7 +226,7 @@ static void keyboard_test(void)
     (void)pop_key(&q);
     e = pop_key(&q); CHECK(input_key_command(&e) == DESKTOP_KEY_MINIMIZE);
     (void)pop_key(&q);
-    e = pop_key(&q); CHECK(input_key_command(&e) == DESKTOP_KEY_NONE);
+    e = pop_key(&q); CHECK(input_key_command(&e) == DESKTOP_KEY_EDGE_LEFT);
     (void)pop_key(&q); (void)pop_key(&q);
     CHECK(ps2_bytes(&q, (const unsigned char[]){0xe0, 0x48, 0xe0, 0xc8}, 4) == 2);
     e = pop_key(&q); CHECK(input_key_command(&e) == DESKTOP_KEY_UP);
@@ -321,6 +362,52 @@ static void mouse_test(void)
     CHECK(packets_seen == INPUT_MOUSE_QUEUE && total == (int)INPUT_MOUSE_QUEUE + 4 && p.buttons == 1);
     input_queue_hid_mouse(&q, (const unsigned char[2]){1, 1}, 2);
     CHECK(input_queue_mouse_count(&q) == 0);
+
+    /* Every button edge (left bit 0, right bit 1, middle bit 2) stops the
+     * poll before later motion: the click keeps its coordinates and the
+     * later motion stays queued for the next poll. */
+    for (unsigned bit = 0U; bit < 3U; ++bit) {
+        const unsigned buttons = 1U << bit;
+        static struct input_queue pq;
+        struct desktop_input s = {0};
+        input_queue_init(&pq, 0U);
+        s.x = 100; s.y = 100;
+        input_queue_mouse(&pq, 10, 5, buttons);
+        input_queue_mouse(&pq, 50, 50, buttons);
+        s.pressed = s.released = 0U;
+        input_queue_drain_mouse(&pq, &s, SCREEN_W, SCREEN_H);
+        CHECK(s.x == 110 && s.y == 105 && s.pressed == buttons && s.buttons == buttons);
+        CHECK(input_queue_mouse_count(&pq) == 1U);
+        s.pressed = s.released = 0U;
+        input_queue_drain_mouse(&pq, &s, SCREEN_W, SCREEN_H);
+        CHECK(s.x == 160 && s.y == 155 && s.pressed == 0U && input_queue_mouse_count(&pq) == 0U);
+        input_queue_mouse(&pq, 1, 1, 0U);
+        input_queue_mouse(&pq, 50, 50, 0U);
+        s.pressed = s.released = 0U;
+        input_queue_drain_mouse(&pq, &s, SCREEN_W, SCREEN_H);
+        CHECK(s.x == 161 && s.y == 156 && s.released == buttons && s.buttons == 0U);
+        CHECK(input_queue_mouse_count(&pq) == 1U);
+    }
+    /* Absolute tablet packets map cleanly to physical screen coordinates and
+     * coalesce by replacing rather than accumulating. */
+    {
+        static struct input_queue aq;
+        struct desktop_input s = {0};
+        input_queue_init(&aq, 0U);
+        input_queue_mouse_abs(&aq, 1000, 2000, 0U);
+        input_queue_mouse_abs(&aq, INPUT_ABS_MAX, 0, 0U);
+        CHECK(input_queue_mouse_count(&aq) == 1U);
+        input_queue_drain_mouse(&aq, &s, SCREEN_W, SCREEN_H);
+        CHECK(s.x == SCREEN_W - 1 && s.y == 0);
+        input_queue_mouse_abs(&aq, 0, INPUT_ABS_MAX, 1U);
+        s.pressed = s.released = 0U;
+        input_queue_drain_mouse(&aq, &s, SCREEN_W, SCREEN_H);
+        CHECK(s.x == 0 && s.y == SCREEN_H - 1 && s.pressed == 1U && s.buttons == 1U);
+        input_queue_mouse_abs(&aq, 16384, 16384, 0U);
+        s.pressed = s.released = 0U;
+        input_queue_drain_mouse(&aq, &s, SCREEN_W, SCREEN_H);
+        CHECK(s.x == 511 && s.y == 383 && s.released == 1U && s.buttons == 0U);
+    }
 }
 
 static int same_box(struct box a, struct box b)
@@ -347,20 +434,24 @@ static void layout_test(void)
     CHECK(TASK_Y == 730 && TASK_H == 38);
     CHECK(same_box(layout_taskbar(SCREEN_W, SCREEN_H), (struct box){0, 730, 1024, 38}));
     static const struct box boot_slots[TASK_SLOT_COUNT] = {
-        {4, 734, 104, 30}, {112, 734, 144, 30}, {260, 734, 144, 30}, {408, 734, 144, 30},
-        {784, 734, 44, 30}, {832, 734, 88, 30}, {924, 734, 96, 30},
+        {4, 734, 104, 30}, {748, 734, 32, 30}, {784, 734, 44, 30},
+        {832, 734, 88, 30}, {924, 734, 96, 30},
     };
+    CHECK(same_box(layout_tab(0, 2, SCREEN_W, SCREEN_H, 0), (struct box){112, 734, 144, 30}));
+    CHECK(same_box(layout_tab(2, 3, SCREEN_W, SCREEN_H, 0), (struct box){408, 734, 144, 30}));
+    CHECK(same_box(layout_tab(2, 3, SCREEN_W, SCREEN_H, 1), (struct box){472, 734, 144, 30}));
+    CHECK(same_box(layout_tab(3, 3, SCREEN_W, SCREEN_H, 0), (struct box){0, 0, 0, 0}));
     for (int slot = 0; slot < TASK_SLOT_COUNT; ++slot) {
         CHECK(same_box(task_box(slot, 0), boot_slots[slot]));
         CHECK(same_box(task_box(slot, 1), box_mirror_rtl(boot_slots[slot], SCREEN_W, 1)));
     }
-    CHECK(same_box(layout_launcher_menu(SCREEN_W, SCREEN_H, 0), (struct box){0, 554, 220, 176}));
-    CHECK(same_box(launcher_row_box(0, 0), (struct box){8, 562, 204, 32}));
-    CHECK(same_box(launcher_row_box(4, 1), (struct box){1024 - 8 - 204, 690, 204, 32}));
+    CHECK(same_box(layout_launcher_menu(SCREEN_W, SCREEN_H, 0), (struct box){0, 298, 220, 432}));
+    CHECK(same_box(launcher_row_box(0, 0), (struct box){8, 332, 204, 30}));
+    CHECK(same_box(launcher_row_box(4, 1), (struct box){1024 - 8 - 204, 452, 204, 30}));
     CHECK(same_box(layout_build_stamp(SCREEN_W, SCREEN_H, 0), (struct box){812, 702, 200, 16}));
     CHECK(same_box(layout_task_box(TASK_SLOT_COUNT, SCREEN_W, SCREEN_H, 0), (struct box){0, 0, 0, 0}));
 
-    static const struct { int w, h; } sizes[] = {{1024, 768}, {1366, 768}, {1920, 1080}};
+    static const struct { int w, h; } sizes[] = {{1024, 768}, {1280, 720}, {1366, 768}, {1920, 1080}};
     for (unsigned k = 0; k < sizeof sizes / sizeof sizes[0]; ++k) {
         const int fw = sizes[k].w, fh = sizes[k].h;
         const struct box bar = layout_taskbar(fw, fh), work = layout_workspace(fw, fh);
@@ -374,6 +465,16 @@ static void layout_test(void)
                 for (int c = a + 1; c < TASK_SLOT_COUNT; ++c)
                     CHECK(!overlap(b, layout_task_box(c, fw, fh, rtl)));
             }
+            /* However many the tabs, they stay apart from each other and from
+             * the start button and the tray. */
+            for (int count = 1; count <= 9; ++count)
+                for (int a = 0; a < count; ++a) {
+                    const struct box b = layout_tab(a, count, fw, fh, rtl);
+                    CHECK(inside_box(b, bar) && b.w >= 64 && b.w <= TASK_TAB_W);
+                    for (int c = 0; c < TASK_SLOT_COUNT; ++c)
+                        CHECK(!overlap(b, layout_task_box(c, fw, fh, rtl)));
+                    if (a) CHECK(!overlap(b, layout_tab(a - 1, count, fw, fh, rtl)));
+                }
             /* The tray keeps its distance from the trailing edge. */
             const struct box clock = layout_task_box(TASK_CLOCK, fw, fh, rtl);
             CHECK(rtl ? clock.x == 4 : clock.x + clock.w == fw - 4);
@@ -382,26 +483,85 @@ static void layout_test(void)
             CHECK(rtl ? menu.x + menu.w == fw : menu.x == 0);
             for (int row = 0; row < LAUNCHER_ROWS; ++row)
                 CHECK(inside_box(layout_launcher_row(row, fw, fh, rtl), menu));
+            const struct box panel = layout_panel(fw, fh, rtl);
+            CHECK(inside_box(panel, work) && inside_box(layout_notice(fw, rtl), work));
+            struct box parts[PANEL_WEEK_DAYS * (PANEL_WEEKS + 1) + 9];
+            int n = 0;
+            for (int row = 0; row <= PANEL_WEEKS; ++row)
+                for (int day = 0; day < PANEL_WEEK_DAYS; ++day)
+                    parts[n++] = panel_day_box(panel, day, row, rtl);
+            for (int b = 0; b < 2; ++b) parts[n++] = panel_month_box(panel, b, rtl);
+            for (int b = 0; b < 2; ++b) parts[n++] = panel_power_box(panel, b, rtl);
+            for (int b = 0; b < 3; ++b) {
+                parts[n] = panel_sound_box(panel, b, rtl);
+                CHECK(inside_box(parts[n], panel_row_box(panel, 1)));
+                ++n;
+            }
+            for (int b = 0; b < 2; ++b) {
+                parts[n] = panel_mic_box(panel, b, rtl);
+                CHECK(inside_box(parts[n], panel_row_box(panel, 2)));
+                ++n;
+            }
+            for (int a = 0; a < n; ++a) {
+                CHECK(inside_box(parts[a], panel));
+                for (int c = a + 1; c < n; ++c) CHECK(!overlap(parts[a], parts[c]));
+            }
+            CHECK((panel_day_box(panel, 0, 1, rtl).x > panel_day_box(panel, 6, 1, rtl).x) == rtl);
             const struct box stamp = layout_build_stamp(fw, fh, rtl);
             CHECK(inside_box(stamp, work));
-            for (int a = 0; a < 6; ++a) {
+            for (int a = 0; a < 13; ++a) {
                 const struct box icon = layout_icon_tile(a, fw, rtl);
-                CHECK(inside_box(icon, work) && !overlap(icon, stamp) && !overlap(icon, menu));
-                for (int c = a + 1; c < 6; ++c) CHECK(!overlap(icon, layout_icon_tile(c, fw, rtl)));
+                CHECK(inside_box(icon, work) && !overlap(icon, stamp));
+                if (a < 6) CHECK(!overlap(icon, menu));
+                for (int c = a + 1; c < 13; ++c) CHECK(!overlap(icon, layout_icon_tile(c, fw, rtl)));
             }
+        }
+    }
+    /* Narrow 320px viewport check (RTL ar-SA and LTR en): no overlap or overflow. */
+    {
+        const int fw = 320, fh = 480;
+        const struct box bar = layout_taskbar(fw, fh), work = layout_workspace(fw, fh);
+        CHECK(bar.w == 320 && bar.h == TASKBAR_H && work.h == fh - TASKBAR_H);
+        for (int rtl = 0; rtl < 2; ++rtl) {
+            for (int a = 0; a < TASK_SLOT_COUNT; ++a) {
+                const struct box b = layout_task_box(a, fw, fh, rtl);
+                CHECK(inside_box(b, bar));
+                CHECK(same_box(b, box_mirror_rtl(layout_task_box(a, fw, fh, !rtl), fw, 1)));
+                for (int c = a + 1; c < TASK_SLOT_COUNT; ++c)
+                    CHECK(!overlap(b, layout_task_box(c, fw, fh, rtl)));
+            }
+            for (int count = 1; count <= 2; ++count)
+                for (int a = 0; a < count; ++a) {
+                    const struct box b = layout_tab(a, count, fw, fh, rtl);
+                    CHECK(inside_box(b, bar) && b.w > 0);
+                    for (int c = 0; c < TASK_SLOT_COUNT; ++c)
+                        CHECK(!overlap(b, layout_task_box(c, fw, fh, rtl)));
+                    if (a) CHECK(!overlap(b, layout_tab(a - 1, count, fw, fh, rtl)));
+                }
+            const struct box notice = layout_notice(fw, rtl);
+            CHECK(inside_box(notice, work));
+            const struct box menu = layout_launcher_menu(fw, fh, rtl);
+            CHECK(inside_box(menu, work));
+            for (int row = 0; row < LAUNCHER_ROWS; ++row)
+                CHECK(inside_box(layout_launcher_row(row, fw, fh, rtl), menu));
+            const struct box panel = layout_panel(fw, fh, rtl);
+            CHECK(inside_box(panel, work));
+            for (int row = 0; row <= PANEL_WEEKS; ++row)
+                for (int day = 0; day < PANEL_WEEK_DAYS; ++day)
+                    CHECK(inside_box(panel_day_box(panel, day, row, rtl), panel));
         }
     }
     /* At boot no icon lies under a window's first position, in either
      * direction. */
     static const struct box windows_ltr[] = {
-        {WINDOW_X, WINDOW_Y, WINDOW_W, WINDOW_H}, {TERM_X, TERM_Y, TERM_W, TERM_H},
+        {WINDOW_X, WINDOW_Y, 400, 302} /* ui/memory.xml */, {TERM_X, TERM_Y, TERM_W, TERM_H},
         {DOC_X, DOC_Y, DOC_W, DOC_H},
     };
     for (int rtl = 0; rtl < 2; ++rtl)
         for (unsigned w = 0; w < sizeof windows_ltr / sizeof windows_ltr[0]; ++w) {
             const struct box win = box_mirror_rtl(windows_ltr[w], SCREEN_W, rtl);
             CHECK(inside_box(win, layout_workspace(SCREEN_W, SCREEN_H)));
-            for (int a = 0; a < 6; ++a) CHECK(!overlap(layout_icon_tile(a, SCREEN_W, rtl), win));
+            for (int a = 0; a < 13; ++a) CHECK(!overlap(layout_icon_tile(a, SCREEN_W, rtl), win));
         }
 }
 
@@ -670,8 +830,37 @@ static void media_test(void)
     }
 }
 
+static void settings_test(void)
+{
+    char text[SETTINGS_CHARS];
+    const struct saved_settings kept = {1, 1, -720, 100, 1}, first = {0, 1, 180, 70, 0};
+    struct saved_settings s = first;
+    size_t n = settings_format(kept, text);
+    CHECK(n < sizeof text && !memcmp(text, "dark=1\narabic=1\nzone=-720\nvolume=100\nmuted=1\n", n));
+    settings_parse(&s, text, n);
+    CHECK(!memcmp(&s, &kept, sizeof s));
+    /* Damaged, foreign and out-of-range lines change nothing. */
+    static const char bad[] = "dark=2\narabic=\nzone=99999\nzone=-721\nvolume=101\nvolume=5x\nmuted=-\n=1\ndark\n\r\n";
+    s = first;
+    settings_parse(&s, bad, sizeof bad - 1U);
+    CHECK(!memcmp(&s, &first, sizeof s));
+    /* CRLF ends, no newline at the end, one good line among bad ones. */
+    settings_parse(&s, "x\r\nzone=330\r\ndark=1", 19U);
+    CHECK(s.zone == 330 && s.dark == 1 && s.arabic == 1 && s.volume == 70);
+    for (int i = 0; i < 20000; ++i) {
+        char *noise = malloc(n);
+        CHECK(noise != NULL);
+        memcpy(noise, text, n);
+        for (int k = 0; k < 4; ++k) noise[draw(n)] = (char)draw(256U);
+        settings_parse(&s, noise, draw(n + 1U));
+        CHECK(s.zone >= SETTINGS_ZONE_MIN && s.zone <= SETTINGS_ZONE_MAX && s.volume >= 0 && s.volume <= 100);
+        free(noise);
+    }
+}
+
 int main(void)
 {
+    settings_test();
     ring_test();
     keyboard_test();
     usb_keyboard_test();
@@ -681,6 +870,6 @@ int main(void)
     document_test();
     document_sweep();
     media_test();
-    puts("DESKTOP_APP_TEST=PASS input_decode=3 layout_sizes=3 damaged_pe=20000 edits=60000 damaged_pictures=100000");
+    puts("DESKTOP_APP_TEST=PASS input_decode=3 layout_sizes=5 damaged_pe=20000 edits=60000 damaged_pictures=100000");
     return 0;
 }

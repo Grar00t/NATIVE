@@ -1,31 +1,12 @@
 #include "niyah/tokenizer.h"
 #include "niyah_publish_internal.h"
 #include "niyah_sha256.h"
-
+#include "niyah_tokenizer_internal.h"
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-typedef struct NiyahTokenBytes {
-    uint8_t *data;
-    size_t length;
-} NiyahTokenBytes;
-
-typedef struct NiyahMerge {
-    uint32_t left;
-    uint32_t right;
-    uint32_t output;
-} NiyahMerge;
-
-struct NiyahTokenizer {
-    NiyahTokenBytes *vocab;
-    size_t vocab_size;
-    size_t vocab_capacity;
-    NiyahMerge *merges;
-    size_t merge_count;
-    size_t merge_capacity;
-};
 
 static int niyah_size_mul_ok(size_t a, size_t b, size_t *out)
 {
@@ -58,13 +39,10 @@ static int niyah_u64_compare(const void *a, const void *b)
     return 0;
 }
 
-static uint64_t niyah_pair_key(uint32_t left, uint32_t right)
-{
-    return ((uint64_t)left << 32U) | (uint64_t)right;
-}
 
-static NiyahStatus niyah_tokenizer_alloc_base(uint32_t target_vocab_size,
-                                               NiyahTokenizer **out_tokenizer)
+NiyahStatus niyah_tokenizer_alloc_internal(uint32_t target_vocab_size,
+                                           uint32_t base_vocab,
+                                           NiyahTokenizer **out_tokenizer)
 {
     NiyahTokenizer *tokenizer;
     size_t vocab_bytes = 0U;
@@ -72,7 +50,8 @@ static NiyahStatus niyah_tokenizer_alloc_base(uint32_t target_vocab_size,
     size_t merge_bytes = 0U;
     uint32_t i;
 
-    if (out_tokenizer == NULL || target_vocab_size < NIYAH_TOKENIZER_BASE_VOCAB_SIZE) {
+    if (out_tokenizer == NULL || base_vocab < NIYAH_TOKENIZER_BASE_VOCAB_SIZE ||
+        target_vocab_size < base_vocab) {
         return NIYAH_ERR_INVALID_CONFIG;
     }
     if (!niyah_size_mul_ok((size_t)target_vocab_size, sizeof(NiyahTokenBytes), &vocab_bytes)) {
@@ -90,7 +69,7 @@ static NiyahStatus niyah_tokenizer_alloc_base(uint32_t target_vocab_size,
         return NIYAH_ERR_OUT_OF_MEMORY;
     }
 
-    merge_capacity = (size_t)target_vocab_size - (size_t)NIYAH_TOKENIZER_BASE_VOCAB_SIZE;
+    merge_capacity = (size_t)target_vocab_size - (size_t)base_vocab;
     if (merge_capacity != 0U) {
         if (!niyah_size_mul_ok(merge_capacity, sizeof(NiyahMerge), &merge_bytes)) {
             free(tokenizer->vocab);
@@ -107,7 +86,10 @@ static NiyahStatus niyah_tokenizer_alloc_base(uint32_t target_vocab_size,
 
     tokenizer->vocab_capacity = (size_t)target_vocab_size;
     tokenizer->merge_capacity = merge_capacity;
-    tokenizer->vocab_size = (size_t)NIYAH_TOKENIZER_BASE_VOCAB_SIZE;
+    tokenizer->vocab_size = (size_t)base_vocab;
+    tokenizer->version = 1U;
+    tokenizer->base_vocab = base_vocab;
+    tokenizer->flags = 0U;
 
     for (i = 0U; i < NIYAH_TOKENIZER_BYTE_VOCAB_SIZE; ++i) {
         tokenizer->vocab[i].data = (uint8_t *)malloc(1U);
@@ -122,8 +104,15 @@ static NiyahStatus niyah_tokenizer_alloc_base(uint32_t target_vocab_size,
     *out_tokenizer = tokenizer;
     return NIYAH_OK;
 }
+static NiyahStatus niyah_tokenizer_alloc_base(uint32_t target_vocab_size,
+                                               NiyahTokenizer **out_tokenizer)
+{
+    return niyah_tokenizer_alloc_internal(target_vocab_size,
+                                          NIYAH_TOKENIZER_BASE_VOCAB_SIZE,
+                                          out_tokenizer);
+}
 
-static NiyahStatus niyah_tokenizer_add_merge(NiyahTokenizer *tokenizer,
+NiyahStatus niyah_tokenizer_add_merge(NiyahTokenizer *tokenizer,
                                              uint32_t left,
                                              uint32_t right,
                                              uint32_t *out_token)
@@ -199,6 +188,414 @@ static void niyah_apply_merge(uint32_t *tokens,
     *token_count = write_index;
 }
 
+/* Incremental trainer.
+ *
+ * The reference trainer recounts every adjacent pair in the whole corpus after
+ * each merge (a full sort per merge). This one counts pairs once, then keeps
+ * the counts up to date as merges happen, and remembers where each pair occurs
+ * so a merge only touches its own occurrences.
+ *
+ * It produces the same merges in the same order:
+ *  - a pair's count is the number of adjacent positions holding it, exactly
+ *    what a recount gives (overlapping runs such as "aaa" count twice);
+ *  - the chosen pair is the highest count, ties going to the smallest
+ *    (left << 32 | right), as the sorted scan does;
+ *  - a merge is applied to its occurrences left to right, skipping one that
+ *    overlaps an occurrence just merged, as the reference pass does.
+ * If the counts ever disagree with that (they should not), the trainer gives
+ * up and the caller reruns the reference trainer. */
+
+#define NIYAH_TRAIN_NO_INDEX UINT32_MAX
+#define NIYAH_TRAIN_DEAD UINT32_MAX
+#define NIYAH_TRAIN_EMPTY UINT64_MAX
+
+typedef struct NiyahPairStat {
+    uint64_t key;
+    uint32_t count;
+    uint32_t occ_len;
+    uint32_t occ_cap;
+    uint32_t *occ;
+} NiyahPairStat;
+
+typedef struct NiyahPairMap {
+    NiyahPairStat *slots;
+    size_t mask;
+    size_t used;
+} NiyahPairMap;
+
+typedef struct NiyahCountEntry {
+    uint32_t left;
+    uint32_t right;
+    uint32_t count;
+} NiyahCountEntry;
+
+typedef struct NiyahCountHeap {
+    NiyahCountEntry *items;
+    size_t count;
+    size_t capacity;
+} NiyahCountHeap;
+
+static size_t niyah_train_hash(uint64_t key)
+{
+    key ^= key >> 33U;
+    key *= UINT64_C(0xc4ceb9fe1a85ec53);
+    key ^= key >> 33U;
+    return (size_t)key;
+}
+
+static int niyah_pair_map_init(NiyahPairMap *map, size_t slots)
+{
+    size_t i;
+    map->slots = (NiyahPairStat *)malloc(slots * sizeof(NiyahPairStat));
+    if (map->slots == NULL) {
+        return 0;
+    }
+    for (i = 0U; i < slots; ++i) {
+        map->slots[i].key = NIYAH_TRAIN_EMPTY;
+        map->slots[i].occ = NULL;
+    }
+    map->mask = slots - 1U;
+    map->used = 0U;
+    return 1;
+}
+
+static void niyah_pair_map_free(NiyahPairMap *map)
+{
+    size_t i;
+    if (map->slots == NULL) {
+        return;
+    }
+    for (i = 0U; i <= map->mask; ++i) {
+        free(map->slots[i].occ);
+    }
+    free(map->slots);
+    map->slots = NULL;
+}
+
+static NiyahPairStat *niyah_pair_map_find(const NiyahPairMap *map, uint64_t key)
+{
+    size_t slot = niyah_train_hash(key) & map->mask;
+    while (map->slots[slot].key != NIYAH_TRAIN_EMPTY) {
+        if (map->slots[slot].key == key) {
+            return &map->slots[slot];
+        }
+        slot = (slot + 1U) & map->mask;
+    }
+    return NULL;
+}
+
+/* Finds or inserts; grows the table at half full. Pointers into the table are
+ * invalid after a call that may insert. */
+static NiyahPairStat *niyah_pair_map_get(NiyahPairMap *map, uint64_t key)
+{
+    size_t slot;
+    if ((map->used + 1U) * 2U > map->mask + 1U) {
+        NiyahPairMap bigger;
+        size_t i;
+        if (map->mask + 1U > SIZE_MAX / 2U / sizeof(NiyahPairStat) ||
+            !niyah_pair_map_init(&bigger, (map->mask + 1U) * 2U)) {
+            return NULL;
+        }
+        for (i = 0U; i <= map->mask; ++i) {
+            if (map->slots[i].key != NIYAH_TRAIN_EMPTY) {
+                size_t to = niyah_train_hash(map->slots[i].key) & bigger.mask;
+                while (bigger.slots[to].key != NIYAH_TRAIN_EMPTY) {
+                    to = (to + 1U) & bigger.mask;
+                }
+                bigger.slots[to] = map->slots[i];
+            }
+        }
+        bigger.used = map->used;
+        free(map->slots);
+        *map = bigger;
+    }
+    slot = niyah_train_hash(key) & map->mask;
+    while (map->slots[slot].key != NIYAH_TRAIN_EMPTY) {
+        if (map->slots[slot].key == key) {
+            return &map->slots[slot];
+        }
+        slot = (slot + 1U) & map->mask;
+    }
+    map->slots[slot].key = key;
+    map->slots[slot].count = 0U;
+    map->slots[slot].occ_len = 0U;
+    map->slots[slot].occ_cap = 0U;
+    map->slots[slot].occ = NULL;
+    map->used += 1U;
+    return &map->slots[slot];
+}
+
+static int niyah_occ_push(NiyahPairStat *stat, uint32_t position)
+{
+    if (stat->occ_len == stat->occ_cap) {
+        uint32_t grown;
+        uint32_t *occ;
+        if (stat->occ_cap > UINT32_MAX / 2U) {
+            return 0;
+        }
+        grown = stat->occ_cap == 0U ? 4U : stat->occ_cap * 2U;
+        occ = (uint32_t *)realloc(stat->occ, (size_t)grown * sizeof(uint32_t));
+        if (occ == NULL) {
+            return 0;
+        }
+        stat->occ = occ;
+        stat->occ_cap = grown;
+    }
+    stat->occ[stat->occ_len++] = position;
+    return 1;
+}
+
+/* Higher count first; on a tie the smaller key first. */
+static int niyah_count_before(NiyahCountEntry a, NiyahCountEntry b)
+{
+    if (a.count != b.count) {
+        return a.count > b.count;
+    }
+    return niyah_pair_key(a.left, a.right) < niyah_pair_key(b.left, b.right);
+}
+
+static int niyah_count_heap_push(NiyahCountHeap *heap, uint32_t left, uint32_t right, uint32_t count)
+{
+    size_t child;
+    if (heap->count == heap->capacity) {
+        size_t grown;
+        NiyahCountEntry *items;
+        if (heap->capacity > SIZE_MAX / 2U / sizeof(NiyahCountEntry)) {
+            return 0;
+        }
+        grown = heap->capacity == 0U ? 1024U : heap->capacity * 2U;
+        items = (NiyahCountEntry *)realloc(heap->items, grown * sizeof(NiyahCountEntry));
+        if (items == NULL) {
+            return 0;
+        }
+        heap->items = items;
+        heap->capacity = grown;
+    }
+    child = heap->count++;
+    heap->items[child].left = left;
+    heap->items[child].right = right;
+    heap->items[child].count = count;
+    while (child > 0U) {
+        const size_t parent = (child - 1U) / 2U;
+        NiyahCountEntry tmp;
+        if (!niyah_count_before(heap->items[child], heap->items[parent])) {
+            break;
+        }
+        tmp = heap->items[parent];
+        heap->items[parent] = heap->items[child];
+        heap->items[child] = tmp;
+        child = parent;
+    }
+    return 1;
+}
+
+static NiyahCountEntry niyah_count_heap_pop(NiyahCountHeap *heap)
+{
+    const NiyahCountEntry top = heap->items[0];
+    size_t parent = 0U;
+    heap->items[0] = heap->items[--heap->count];
+    for (;;) {
+        const size_t left = parent * 2U + 1U;
+        const size_t right = left + 1U;
+        size_t best = parent;
+        NiyahCountEntry tmp;
+        if (left < heap->count && niyah_count_before(heap->items[left], heap->items[best])) {
+            best = left;
+        }
+        if (right < heap->count && niyah_count_before(heap->items[right], heap->items[best])) {
+            best = right;
+        }
+        if (best == parent) {
+            break;
+        }
+        tmp = heap->items[parent];
+        heap->items[parent] = heap->items[best];
+        heap->items[best] = tmp;
+        parent = best;
+    }
+    return top;
+}
+
+static int niyah_u32_compare(const void *a, const void *b)
+{
+    const uint32_t lhs = *(const uint32_t *)a;
+    const uint32_t rhs = *(const uint32_t *)b;
+    return lhs < rhs ? -1 : (lhs > rhs ? 1 : 0);
+}
+
+/* Lowers a pair's count by one. A lowered count needs no heap entry: the old,
+ * higher entry is found stale when popped and re-queued at the true count. */
+static int niyah_pair_dec(NiyahPairMap *map, uint32_t left, uint32_t right)
+{
+    NiyahPairStat *stat = niyah_pair_map_find(map, niyah_pair_key(left, right));
+    if (stat == NULL || stat->count == 0U) {
+        return 0;
+    }
+    stat->count -= 1U;
+    return 1;
+}
+
+static int niyah_pair_inc(NiyahPairMap *map, NiyahCountHeap *heap,
+                          uint32_t left, uint32_t right, uint32_t position)
+{
+    NiyahPairStat *stat = niyah_pair_map_get(map, niyah_pair_key(left, right));
+    if (stat == NULL || stat->count == UINT32_MAX || !niyah_occ_push(stat, position)) {
+        return 0;
+    }
+    stat->count += 1U;
+    return niyah_count_heap_push(heap, left, right, stat->count);
+}
+
+/* Returns 1 when training finished (merges added to tokenizer), 0 when it was
+ * not attempted (tokenizer untouched), -1 when it stopped part way (out of
+ * memory, or counts that disagree with a recount); the caller then discards
+ * the tokenizer and runs the reference trainer. */
+static int niyah_train_incremental(const uint8_t *corpus,
+                                   size_t corpus_size,
+                                   const NiyahTokenizerTrainConfig *config,
+                                   NiyahTokenizer *tokenizer)
+{
+    NiyahPairMap map = {NULL, 0U, 0U};
+    NiyahCountHeap heap = {NULL, 0U, 0U};
+    uint32_t *tok = NULL;
+    uint32_t *next = NULL;
+    uint32_t *prev = NULL;
+    size_t live = corpus_size;
+    size_t i;
+    int result = 0;
+
+    if (corpus_size < 2U || corpus_size >= (size_t)NIYAH_TRAIN_NO_INDEX) {
+        return 0;
+    }
+    tok = (uint32_t *)malloc(corpus_size * sizeof(uint32_t));
+    next = (uint32_t *)malloc(corpus_size * sizeof(uint32_t));
+    prev = (uint32_t *)malloc(corpus_size * sizeof(uint32_t));
+    if (tok == NULL || next == NULL || prev == NULL || !niyah_pair_map_init(&map, 1U << 17U)) {
+        goto done; /* result 0: nothing changed yet */
+    }
+    for (i = 0U; i < corpus_size; ++i) {
+        tok[i] = (uint32_t)corpus[i];
+        next[i] = i + 1U < corpus_size ? (uint32_t)(i + 1U) : NIYAH_TRAIN_NO_INDEX;
+        prev[i] = i > 0U ? (uint32_t)(i - 1U) : NIYAH_TRAIN_NO_INDEX;
+    }
+
+    /* Count every byte pair once and record where it occurs. */
+    for (i = 0U; i + 1U < corpus_size; ++i) {
+        NiyahPairStat *stat = niyah_pair_map_get(&map, niyah_pair_key(tok[i], tok[i + 1U]));
+        if (stat == NULL || !niyah_occ_push(stat, (uint32_t)i)) {
+            goto done;
+        }
+        stat->count += 1U;
+    }
+    for (i = 0U; i <= map.mask; ++i) {
+        const NiyahPairStat *stat = &map.slots[i];
+        if (stat->key != NIYAH_TRAIN_EMPTY &&
+            !niyah_count_heap_push(&heap, (uint32_t)(stat->key >> 32U),
+                                   (uint32_t)(stat->key & UINT64_C(0xffffffff)), stat->count)) {
+            goto done;
+        }
+    }
+
+    result = -1; /* from here on the tokenizer may hold merges */
+    while (tokenizer->vocab_size < tokenizer->vocab_capacity && live > 1U) {
+        NiyahCountEntry best;
+        NiyahPairStat *stat;
+        uint32_t *occ;
+        uint32_t occ_len;
+        uint32_t left;
+        uint32_t right;
+        uint32_t output;
+        uint32_t j;
+        int found = 0;
+
+        while (heap.count > 0U) {
+            best = niyah_count_heap_pop(&heap);
+            stat = niyah_pair_map_find(&map, niyah_pair_key(best.left, best.right));
+            if (stat == NULL) {
+                goto done;
+            }
+            if (stat->count == best.count) {
+                found = 1;
+                break;
+            }
+            if (stat->count > best.count) {
+                goto done; /* every increase is queued, so this cannot happen */
+            }
+            if (stat->count > 0U &&
+                !niyah_count_heap_push(&heap, best.left, best.right, stat->count)) {
+                goto done;
+            }
+        }
+        if (!found || best.count < config->min_pair_frequency) {
+            break;
+        }
+
+        left = best.left;
+        right = best.right;
+        if (niyah_tokenizer_add_merge(tokenizer, left, right, &output) != NIYAH_OK) {
+            goto done;
+        }
+
+        /* Take this pair's occurrence list out of the table: the table may
+         * grow (and move) while the merge adds new pairs. */
+        stat = niyah_pair_map_find(&map, niyah_pair_key(left, right));
+        occ = stat->occ;
+        occ_len = stat->occ_len;
+        stat->occ = NULL;
+        stat->occ_len = 0U;
+        stat->occ_cap = 0U;
+        qsort(occ, occ_len, sizeof(uint32_t), niyah_u32_compare);
+
+        for (j = 0U; j < occ_len; ++j) {
+            const uint32_t p = occ[j];
+            uint32_t r;
+            uint32_t a;
+            uint32_t c;
+            if (j > 0U && occ[j - 1U] == p) {
+                continue;
+            }
+            r = next[p];
+            if (tok[p] != left || r == NIYAH_TRAIN_NO_INDEX || tok[r] != right) {
+                continue; /* stale, or overlaps an occurrence just merged */
+            }
+            a = prev[p];
+            c = next[r];
+            if ((a != NIYAH_TRAIN_NO_INDEX && !niyah_pair_dec(&map, tok[a], left)) ||
+                !niyah_pair_dec(&map, left, right) ||
+                (c != NIYAH_TRAIN_NO_INDEX && !niyah_pair_dec(&map, right, tok[c]))) {
+                free(occ);
+                goto done;
+            }
+            tok[p] = output;
+            tok[r] = NIYAH_TRAIN_DEAD;
+            next[p] = c;
+            if (c != NIYAH_TRAIN_NO_INDEX) {
+                prev[c] = p;
+            }
+            live -= 1U;
+            if ((a != NIYAH_TRAIN_NO_INDEX && !niyah_pair_inc(&map, &heap, tok[a], output, a)) ||
+                (c != NIYAH_TRAIN_NO_INDEX && !niyah_pair_inc(&map, &heap, output, tok[c], p))) {
+                free(occ);
+                goto done;
+            }
+        }
+        free(occ);
+        stat = niyah_pair_map_find(&map, niyah_pair_key(left, right));
+        if (stat == NULL || stat->count != 0U) {
+            goto done; /* a recount would show no occurrence left */
+        }
+    }
+    result = 1;
+
+done:
+    free(heap.items);
+    niyah_pair_map_free(&map);
+    free(prev);
+    free(next);
+    free(tok);
+    return result;
+}
+
 NiyahStatus niyah_tokenizer_train(const uint8_t *corpus,
                                   size_t corpus_size,
                                   const NiyahTokenizerTrainConfig *config,
@@ -226,6 +623,23 @@ NiyahStatus niyah_tokenizer_train(const uint8_t *corpus,
     status = niyah_tokenizer_alloc_base(config->target_vocab_size, &tokenizer);
     if (status != NIYAH_OK) {
         return status;
+    }
+
+    {
+        const int fast = niyah_train_incremental(corpus, corpus_size, config, tokenizer);
+        if (fast == 1) {
+            *out_tokenizer = tokenizer;
+            return NIYAH_OK;
+        }
+        if (fast < 0) {
+            /* Start the reference trainer from a clean tokenizer. */
+            niyah_tokenizer_destroy(tokenizer);
+            tokenizer = NULL;
+            status = niyah_tokenizer_alloc_base(config->target_vocab_size, &tokenizer);
+            if (status != NIYAH_OK) {
+                return status;
+            }
+        }
     }
 
     tokens = (uint32_t *)malloc(token_bytes);
@@ -475,12 +889,16 @@ static NiyahStatus niyah_tok_validate(const NiyahTokenizer *tokenizer)
     }
 
     if (tokenizer->vocab == NULL ||
+        !((tokenizer->version == 1U &&
+           tokenizer->base_vocab == NIYAH_TOKENIZER_BASE_VOCAB_SIZE) ||
+          (tokenizer->version == 2U &&
+           tokenizer->base_vocab == NIYAH_TOKENIZER_V2_BASE_VOCAB_SIZE)) ||
         tokenizer->vocab_size <
-            (size_t)NIYAH_TOKENIZER_BASE_VOCAB_SIZE ||
+            (size_t)tokenizer->base_vocab ||
         tokenizer->vocab_size > (size_t)UINT32_MAX ||
         tokenizer->merge_count !=
             tokenizer->vocab_size -
-            (size_t)NIYAH_TOKENIZER_BASE_VOCAB_SIZE ||
+            (size_t)tokenizer->base_vocab ||
         tokenizer->vocab_capacity < tokenizer->vocab_size ||
         tokenizer->merge_capacity < tokenizer->merge_count ||
         (tokenizer->merge_count != 0U &&
@@ -491,15 +909,12 @@ static NiyahStatus niyah_tok_validate(const NiyahTokenizer *tokenizer)
     for (i = 0U; i < tokenizer->merge_count; ++i) {
         const NiyahMerge *m = &tokenizer->merges[i];
         const uint32_t expected =
-            NIYAH_TOKENIZER_BASE_VOCAB_SIZE + (uint32_t)i;
-
+            tokenizer->base_vocab + (uint32_t)i;
         if (m->output != expected ||
             m->left >= expected ||
             m->right >= expected ||
-            m->left == NIYAH_TOKEN_BOS ||
-            m->left == NIYAH_TOKEN_EOS ||
-            m->right == NIYAH_TOKEN_BOS ||
-            m->right == NIYAH_TOKEN_EOS) {
+            niyah_tok_is_special(tokenizer->base_vocab, m->left) ||
+            niyah_tok_is_special(tokenizer->base_vocab, m->right)) {
             return NIYAH_ERR_INVALID_CONFIG;
         }
     }
@@ -530,11 +945,22 @@ NiyahStatus niyah_tokenizer_identity_sha256(
     }
 
     niyah_sha256_init(&sha);
-    if (!niyah_sha256_update(&sha, domain, sizeof(domain))) {
+    if (tokenizer->version == 2U) {
+        static const unsigned char domain2[] = {
+            'N','I','Y','A','H','-','T','O','K','E','N','I','Z','E','R','-','V','2'
+        };
+        if (!niyah_sha256_update(&sha, domain2, sizeof(domain2))) {
+            return NIYAH_ERR_OVERFLOW;
+        }
+        niyah_tok_store_u32_le(u32, tokenizer->flags);
+        if (!niyah_sha256_update(&sha, u32, sizeof(u32))) return NIYAH_ERR_OVERFLOW;
+        niyah_tok_store_u32_le(u32, NIYAH_TOKENIZER_V2_RULES);
+        if (!niyah_sha256_update(&sha, u32, sizeof(u32))) return NIYAH_ERR_OVERFLOW;
+    } else if (!niyah_sha256_update(&sha, domain, sizeof(domain))) {
         return NIYAH_ERR_OVERFLOW;
     }
 
-    niyah_tok_store_u32_le(u32, NIYAH_TOKENIZER_BASE_VOCAB_SIZE);
+    niyah_tok_store_u32_le(u32, tokenizer->base_vocab);
     if (!niyah_sha256_update(&sha, u32, sizeof(u32))) return NIYAH_ERR_OVERFLOW;
 
     niyah_tok_store_u32_le(u32, (uint32_t)tokenizer->vocab_size);
@@ -594,15 +1020,15 @@ NiyahStatus niyah_tokenizer_save(const NiyahTokenizer *tokenizer,
 
     if (status == NIYAH_OK)
         status = niyah_tok_write_u32(
-            file, &crc, NIYAH_TOKENIZER_FILE_VERSION);
+            file, &crc, tokenizer->version);
 
     if (status == NIYAH_OK)
         status = niyah_tok_write_u32(
-            file, &crc, NIYAH_TOKENIZER_FILE_FLAGS);
+            file, &crc, tokenizer->flags);
 
     if (status == NIYAH_OK)
         status = niyah_tok_write_u32(
-            file, &crc, NIYAH_TOKENIZER_BASE_VOCAB_SIZE);
+            file, &crc, tokenizer->base_vocab);
 
     if (status == NIYAH_OK)
         status = niyah_tok_write_u32(
@@ -614,7 +1040,9 @@ NiyahStatus niyah_tokenizer_save(const NiyahTokenizer *tokenizer,
 
     if (status == NIYAH_OK)
         status = niyah_tok_write_u32(
-            file, &crc, NIYAH_TOKENIZER_FILE_RESERVED);
+            file, &crc,
+            tokenizer->version == 2U ? NIYAH_TOKENIZER_V2_RULES
+                                     : NIYAH_TOKENIZER_FILE_RESERVED);
 
     for (i = 0U;
          status == NIYAH_OK && i < tokenizer->merge_count;
@@ -703,23 +1131,44 @@ NiyahStatus niyah_tokenizer_load(const char *path,
     merge_count = niyah_tok_load_u32_le(header + 24U);
     reserved = niyah_tok_load_u32_le(header + 28U);
 
-    if (version != NIYAH_TOKENIZER_FILE_VERSION) {
+    if (version != NIYAH_TOKENIZER_FILE_VERSION && version != UINT32_C(2)) {
         status = NIYAH_ERR_UNSUPPORTED_VERSION;
         goto done;
     }
 
-    if (flags != NIYAH_TOKENIZER_FILE_FLAGS ||
-        reserved != NIYAH_TOKENIZER_FILE_RESERVED ||
-        base_vocab != NIYAH_TOKENIZER_BASE_VOCAB_SIZE ||
-        vocab_size < NIYAH_TOKENIZER_BASE_VOCAB_SIZE ||
-        merge_count !=
-            vocab_size - NIYAH_TOKENIZER_BASE_VOCAB_SIZE) {
+    if ((version == NIYAH_TOKENIZER_FILE_VERSION &&
+         (flags != NIYAH_TOKENIZER_FILE_FLAGS ||
+          reserved != NIYAH_TOKENIZER_FILE_RESERVED ||
+          base_vocab != NIYAH_TOKENIZER_BASE_VOCAB_SIZE)) ||
+        (version == UINT32_C(2) &&
+         ((flags & ~NIYAH_TOKENIZER_V2_KNOWN_FLAGS) != 0U ||
+          reserved != NIYAH_TOKENIZER_V2_RULES ||
+          base_vocab != NIYAH_TOKENIZER_V2_BASE_VOCAB_SIZE)) ||
+        vocab_size < base_vocab ||
+        merge_count != vocab_size - base_vocab) {
         status = NIYAH_ERR_CORRUPT_DATA;
         goto done;
     }
 
-    status = niyah_tokenizer_alloc_base(
-        vocab_size, &tokenizer);
+    {
+        /* Size the file before trusting its counts, so a damaged or hostile
+         * header cannot make us allocate gigabytes. */
+        const unsigned long long expected =
+            32ULL + 12ULL * (unsigned long long)merge_count + 8ULL;
+        long end;
+        if (fseek(file, 0L, SEEK_END) != 0 || (end = ftell(file)) < 0L ||
+            (unsigned long long)end != expected ||
+            fseek(file, 32L, SEEK_SET) != 0) {
+            status = NIYAH_ERR_CORRUPT_DATA;
+            goto done;
+        }
+    }
+    status = niyah_tokenizer_alloc_internal(
+        vocab_size, base_vocab, &tokenizer);
+    if (status == NIYAH_OK) {
+        tokenizer->version = version;
+        tokenizer->flags = flags;
+    }
     if (status != NIYAH_OK) {
         goto done;
     }
@@ -730,8 +1179,7 @@ NiyahStatus niyah_tokenizer_load(const char *path,
         uint32_t output;
         uint32_t created;
         const uint32_t expected =
-            NIYAH_TOKENIZER_BASE_VOCAB_SIZE + (uint32_t)i;
-
+            base_vocab + (uint32_t)i;
         status = niyah_tok_read(
             file, triple, sizeof(triple), &crc);
         if (status != NIYAH_OK) {
@@ -745,10 +1193,8 @@ NiyahStatus niyah_tokenizer_load(const char *path,
         if (output != expected ||
             left >= expected ||
             right >= expected ||
-            left == NIYAH_TOKEN_BOS ||
-            left == NIYAH_TOKEN_EOS ||
-            right == NIYAH_TOKEN_BOS ||
-            right == NIYAH_TOKEN_EOS) {
+            niyah_tok_is_special(base_vocab, left) ||
+            niyah_tok_is_special(base_vocab, right)) {
             status = NIYAH_ERR_CORRUPT_DATA;
             goto done;
         }
@@ -807,6 +1253,254 @@ done:
     return NIYAH_OK;
 }
 
+/* Ranked encoder.
+ *
+ * The reference encoder applies merge 0 to the whole input, then merge 1, and
+ * so on: O(merges * bytes). This one keeps the tokens in a linked list and a
+ * min-heap of (rank, position) pairs and always merges the lowest-ranked pair,
+ * leftmost first: O(bytes * log bytes).
+ *
+ * It produces the same tokens. A merge's output id is 258 + its rank, and a
+ * merge's inputs are always smaller ids than its output, so any pair that
+ * contains the output of merge r belongs to a merge ranked above r. Merging
+ * rank r therefore never creates another rank-r pair: the rank-r pairs are
+ * fixed when rank r starts, and taking them leftmost first, skipping the one
+ * that overlaps a pair just merged, is exactly the reference pass. */
+
+#define NIYAH_RANKED_ENCODE_MAX_BYTES ((size_t)64U * 1024U * 1024U)
+#define NIYAH_NO_INDEX UINT32_MAX
+#define NIYAH_DEAD_TOKEN UINT32_MAX
+#define NIYAH_EMPTY_KEY UINT64_MAX
+
+typedef struct NiyahRankEntry {
+    uint32_t rank;
+    uint32_t position;
+} NiyahRankEntry;
+
+typedef struct NiyahRankTable {
+    uint64_t *keys;
+    uint32_t *ranks;
+    size_t mask;
+} NiyahRankTable;
+
+typedef struct NiyahRankHeap {
+    NiyahRankEntry *items;
+    size_t count;
+    size_t capacity;
+} NiyahRankHeap;
+
+static size_t niyah_pair_hash(uint64_t key)
+{
+    key ^= key >> 33U;
+    key *= UINT64_C(0xff51afd7ed558ccd);
+    key ^= key >> 33U;
+    return (size_t)key;
+}
+
+static int niyah_rank_table_build(const NiyahTokenizer *tokenizer, NiyahRankTable *table)
+{
+    size_t slots = 16U;
+    size_t i;
+    while (slots < tokenizer->merge_count * 2U) {
+        if (slots > SIZE_MAX / 4U / sizeof(uint64_t)) {
+            return 0;
+        }
+        slots *= 2U;
+    }
+    table->keys = (uint64_t *)malloc(slots * sizeof(uint64_t));
+    table->ranks = (uint32_t *)malloc(slots * sizeof(uint32_t));
+    if (table->keys == NULL || table->ranks == NULL) {
+        free(table->keys);
+        free(table->ranks);
+        table->keys = NULL;
+        table->ranks = NULL;
+        return 0;
+    }
+    for (i = 0U; i < slots; ++i) {
+        table->keys[i] = NIYAH_EMPTY_KEY;
+    }
+    table->mask = slots - 1U;
+    for (i = 0U; i < tokenizer->merge_count; ++i) {
+        const uint64_t key = niyah_pair_key(tokenizer->merges[i].left, tokenizer->merges[i].right);
+        size_t slot = niyah_pair_hash(key) & table->mask;
+        while (table->keys[slot] != NIYAH_EMPTY_KEY && table->keys[slot] != key) {
+            slot = (slot + 1U) & table->mask;
+        }
+        if (table->keys[slot] == NIYAH_EMPTY_KEY) {
+            /* Keep the first (lowest) rank if a pair ever repeats. */
+            table->keys[slot] = key;
+            table->ranks[slot] = (uint32_t)i;
+        }
+    }
+    return 1;
+}
+
+static int niyah_rank_lookup(const NiyahRankTable *table, uint32_t left, uint32_t right, uint32_t *rank)
+{
+    const uint64_t key = niyah_pair_key(left, right);
+    size_t slot = niyah_pair_hash(key) & table->mask;
+    while (table->keys[slot] != NIYAH_EMPTY_KEY) {
+        if (table->keys[slot] == key) {
+            *rank = table->ranks[slot];
+            return 1;
+        }
+        slot = (slot + 1U) & table->mask;
+    }
+    return 0;
+}
+
+static int niyah_rank_less(NiyahRankEntry a, NiyahRankEntry b)
+{
+    return a.rank < b.rank || (a.rank == b.rank && a.position < b.position);
+}
+
+static int niyah_heap_push(NiyahRankHeap *heap, uint32_t rank, uint32_t position)
+{
+    size_t child;
+    if (heap->count == heap->capacity) {
+        size_t grown;
+        NiyahRankEntry *items;
+        if (heap->capacity > SIZE_MAX / 2U / sizeof(NiyahRankEntry)) {
+            return 0;
+        }
+        grown = heap->capacity * 2U;
+        items = (NiyahRankEntry *)realloc(heap->items, grown * sizeof(NiyahRankEntry));
+        if (items == NULL) {
+            return 0;
+        }
+        heap->items = items;
+        heap->capacity = grown;
+    }
+    child = heap->count++;
+    heap->items[child].rank = rank;
+    heap->items[child].position = position;
+    while (child > 0U) {
+        const size_t parent = (child - 1U) / 2U;
+        NiyahRankEntry tmp;
+        if (!niyah_rank_less(heap->items[child], heap->items[parent])) {
+            break;
+        }
+        tmp = heap->items[parent];
+        heap->items[parent] = heap->items[child];
+        heap->items[child] = tmp;
+        child = parent;
+    }
+    return 1;
+}
+
+static NiyahRankEntry niyah_heap_pop(NiyahRankHeap *heap)
+{
+    const NiyahRankEntry top = heap->items[0];
+    size_t parent = 0U;
+    heap->items[0] = heap->items[--heap->count];
+    for (;;) {
+        const size_t left = parent * 2U + 1U;
+        const size_t right = left + 1U;
+        size_t smallest = parent;
+        NiyahRankEntry tmp;
+        if (left < heap->count && niyah_rank_less(heap->items[left], heap->items[smallest])) {
+            smallest = left;
+        }
+        if (right < heap->count && niyah_rank_less(heap->items[right], heap->items[smallest])) {
+            smallest = right;
+        }
+        if (smallest == parent) {
+            break;
+        }
+        tmp = heap->items[parent];
+        heap->items[parent] = heap->items[smallest];
+        heap->items[smallest] = tmp;
+        parent = smallest;
+    }
+    return top;
+}
+
+/* Returns 1 and rewrites tokens/count on success; returns 0 without touching
+ * them when the input is too large for this path or memory runs out. */
+static int niyah_encode_ranked(const NiyahTokenizer *tokenizer, uint32_t *tokens, size_t *count)
+{
+    const size_t n = *count;
+    NiyahRankTable table = {NULL, NULL, 0U};
+    NiyahRankHeap heap = {NULL, 0U, 0U};
+    uint32_t *next = NULL;
+    uint32_t *prev = NULL;
+    uint32_t *tok = NULL;
+    size_t i;
+    size_t write;
+    uint32_t at;
+    int ok = 0;
+
+    if (tokenizer->merge_count == 0U || n < 2U) {
+        return 1;
+    }
+    if (n > NIYAH_RANKED_ENCODE_MAX_BYTES || n >= (size_t)NIYAH_NO_INDEX) {
+        return 0;
+    }
+    if (!niyah_rank_table_build(tokenizer, &table)) {
+        return 0;
+    }
+    next = (uint32_t *)malloc(n * sizeof(uint32_t));
+    prev = (uint32_t *)malloc(n * sizeof(uint32_t));
+    tok = (uint32_t *)malloc(n * sizeof(uint32_t));
+    heap.capacity = n;
+    heap.items = (NiyahRankEntry *)malloc(heap.capacity * sizeof(NiyahRankEntry));
+    if (next == NULL || prev == NULL || tok == NULL || heap.items == NULL) {
+        goto done;
+    }
+    for (i = 0U; i < n; ++i) {
+        tok[i] = tokens[i];
+        next[i] = i + 1U < n ? (uint32_t)(i + 1U) : NIYAH_NO_INDEX;
+        prev[i] = i > 0U ? (uint32_t)(i - 1U) : NIYAH_NO_INDEX;
+    }
+    for (i = 0U; i + 1U < n; ++i) {
+        uint32_t rank;
+        if (niyah_rank_lookup(&table, tok[i], tok[i + 1U], &rank) &&
+            !niyah_heap_push(&heap, rank, (uint32_t)i)) {
+            goto done;
+        }
+    }
+    while (heap.count > 0U) {
+        const NiyahRankEntry top = niyah_heap_pop(&heap);
+        const uint32_t pos = top.position;
+        const uint32_t right = next[pos];
+        uint32_t rank;
+        if (tok[pos] == NIYAH_DEAD_TOKEN || right == NIYAH_NO_INDEX ||
+            !niyah_rank_lookup(&table, tok[pos], tok[right], &rank) || rank != top.rank) {
+            continue; /* stale: this pair changed after it was queued */
+        }
+        tok[pos] = tokenizer->merges[rank].output;
+        next[pos] = next[right];
+        if (next[right] != NIYAH_NO_INDEX) {
+            prev[next[right]] = pos;
+        }
+        tok[right] = NIYAH_DEAD_TOKEN;
+        if (prev[pos] != NIYAH_NO_INDEX &&
+            niyah_rank_lookup(&table, tok[prev[pos]], tok[pos], &rank) &&
+            !niyah_heap_push(&heap, rank, prev[pos])) {
+            goto done;
+        }
+        if (next[pos] != NIYAH_NO_INDEX &&
+            niyah_rank_lookup(&table, tok[pos], tok[next[pos]], &rank) &&
+            !niyah_heap_push(&heap, rank, pos)) {
+            goto done;
+        }
+    }
+    write = 0U;
+    for (at = 0U; at != NIYAH_NO_INDEX; at = next[at]) {
+        tokens[write++] = tok[at];
+    }
+    *count = write;
+    ok = 1;
+done:
+    free(heap.items);
+    free(tok);
+    free(prev);
+    free(next);
+    free(table.keys);
+    free(table.ranks);
+    return ok;
+}
+
 NiyahStatus niyah_tokenizer_encode(const NiyahTokenizer *tokenizer,
                                    const uint8_t *input,
                                    size_t input_size,
@@ -825,6 +1519,11 @@ NiyahStatus niyah_tokenizer_encode(const NiyahTokenizer *tokenizer,
     if (output_tokens == NULL && output_capacity != 0U) {
         return NIYAH_ERR_INVALID_ARGUMENT;
     }
+    if (tokenizer->version == 2U) {
+        return niyah_tokenizer_v2_encode(tokenizer, input, input_size,
+                                         output_tokens, output_capacity,
+                                         output_count);
+    }
     if (input_size == 0U) {
         *output_count = 0U;
         return NIYAH_OK;
@@ -840,10 +1539,13 @@ NiyahStatus niyah_tokenizer_encode(const NiyahTokenizer *tokenizer,
         work[i] = (uint32_t)input[i];
     }
     count = input_size;
-
-    for (i = 0U; i < tokenizer->merge_count; ++i) {
-        const NiyahMerge *merge = &tokenizer->merges[i];
-        niyah_apply_merge(work, &count, merge->left, merge->right, merge->output);
+    if (!niyah_encode_ranked(tokenizer, work, &count)) {
+        /* Too large for the ranked path, or out of memory for it: apply the
+         * merges one pass at a time. Both paths give the same tokens. */
+        for (i = 0U; i < tokenizer->merge_count; ++i) {
+            const NiyahMerge *merge = &tokenizer->merges[i];
+            niyah_apply_merge(work, &count, merge->left, merge->right, merge->output);
+        }
     }
 
     *output_count = count;
@@ -880,7 +1582,7 @@ NiyahStatus niyah_tokenizer_decode(const NiyahTokenizer *tokenizer,
 
     for (i = 0U; i < token_count; ++i) {
         const uint32_t token = tokens[i];
-        if (token == NIYAH_TOKEN_BOS || token == NIYAH_TOKEN_EOS) {
+        if (niyah_tok_is_special(tokenizer->base_vocab, token)) {
             continue;
         }
         if ((size_t)token >= tokenizer->vocab_size) {
@@ -902,7 +1604,7 @@ NiyahStatus niyah_tokenizer_decode(const NiyahTokenizer *tokenizer,
     for (i = 0U; i < token_count; ++i) {
         const uint32_t token = tokens[i];
         const NiyahTokenBytes *token_bytes;
-        if (token == NIYAH_TOKEN_BOS || token == NIYAH_TOKEN_EOS) {
+        if (niyah_tok_is_special(tokenizer->base_vocab, token)) {
             continue;
         }
         token_bytes = &tokenizer->vocab[token];

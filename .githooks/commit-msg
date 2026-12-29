@@ -1,0 +1,5 @@
+#!/bin/sh
+# Block AI credit/marketing lines in commit messages.
+if grep -qiE 'co-authored-by:.*(claude|anthropic)|generated (with|by) .*(claude|ai)|noreply@anthropic\.com|🤖' "$1"; then
+  echo "commit-msg: remove the AI credit/marketing line" >&2; exit 1
+fi

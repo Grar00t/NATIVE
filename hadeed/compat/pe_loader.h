@@ -267,4 +267,26 @@ int pe_load_image(
     pe_loaded_image_t     *out_image
 );
 
+/* On-disk DLL byte reader callback: reads dll_name into buf (up to cap bytes),
+ * setting *out_size and returning ERR_OK, or non-zero on failure. */
+typedef int (*pe_disk_read_fn)(
+    void       *ctx,
+    const char *dll_name,
+    uint8_t    *buf,
+    size_t      cap,
+    size_t     *out_size
+);
+
+/* Loads a PE32+ DLL directly from disk via read_fn, relocates it in pool,
+ * verifies IMAGE_FILE_DLL, and binds its imports through resolver. */
+int pe_load_dll_on_disk(
+    const char            *dll_name,
+    pe_disk_read_fn        read_fn,
+    void                  *read_ctx,
+    mem_pool_t            *pool,
+    pe_import_resolver_fn  resolver,
+    void                  *resolver_ctx,
+    pe_loaded_image_t     *out_image
+);
+
 #endif /* NATIVE_PE_LOADER_H */

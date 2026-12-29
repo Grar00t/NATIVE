@@ -118,16 +118,18 @@ static void verify_handoff_constants(void)
 
 static void verify_buddy_layout(void)
 {
-    static const u32 expected[]={0U,65536U,98304U,114688U,122880U,126976U,129024U,130048U,130560U,130816U,130944U,131008U,131040U,131056U,131064U,131068U,131070U,131071U};
+    /* Bitmaps are carved from RAM at boot (usable + free + allocated),
+     * sized from managed_pages, so only the pointer slots are static.
+     * buddy_order_offsets is u64[HADEED_MAX_ORDER + 2] with MAX_ORDER 16. */
     const struct symbol offs=find_symbol("buddy_order_offsets",40L);
     const struct symbol freebm=find_symbol("buddy_free_bitmap",41L);
     const struct symbol allocated=find_symbol("buddy_allocated_bitmap",48L);
     const struct symbol usable=find_symbol("page_usable_bitmap",42L);
     const struct symbol ptpool=find_symbol("page_table_pool",43L);
-    const u8*p;usize i;
-    if(offs.size!=sizeof expected||freebm.size!=16384UL||allocated.size!=freebm.size||usable.size!=8192UL||ptpool.size!=24UL*512UL*8UL)fail(44,"buddy metadata sizes mismatch");
+    if(offs.size!=(16UL+2UL)*8UL||freebm.size!=8UL||allocated.size!=8UL||usable.size!=8UL||ptpool.size!=24UL*512UL*8UL)fail(44,"buddy metadata sizes mismatch");
     if((ptpool.value&0xfffUL)!=0UL)fail(45,"page-table pool not 4KiB aligned");
-    p=flat_ptr(offs.value,sizeof expected,46L);for(i=0;i<sizeof expected/sizeof expected[0];++i)if(rd32(p+i*4UL)!=expected[i])fail(47,"buddy order offsets mismatch");
+    if((offs.value&63UL)!=0UL)fail(46,"buddy order offsets not 64-byte aligned");
+    if(freebm.value==allocated.value||freebm.value==usable.value||allocated.value==usable.value)fail(47,"buddy bitmap pointer slots overlap");
 }
 
 static void verify_allocator_symbols(void)

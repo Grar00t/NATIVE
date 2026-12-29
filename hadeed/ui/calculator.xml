@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<window title="Calculator" title-ar="الحاسبة" width="300" height="380">
+  <column pad="10" gap="8" dir="ltr">
+    <canvas id="display" height="84"/>
+    <grid columns="4" gap="6" grow="1">
+      <button id="clear" text="C"/> <button id="(" text="("/> <button id=")" text=")"/> <button id="/" text="÷"/>
+      <button id="7" text="7"/> <button id="8" text="8"/> <button id="9" text="9"/> <button id="*" text="×"/>
+      <button id="4" text="4"/> <button id="5" text="5"/> <button id="6" text="6"/> <button id="-" text="-"/>
+      <button id="1" text="1"/> <button id="2" text="2"/> <button id="3" text="3"/> <button id="+" text="+"/>
+      <button id="0" text="0"/> <button id="." text="."/> <button id="%" text="%"/> <button id="=" text="=" style="accent"/>
+    </grid>
+  </column>
+</window>

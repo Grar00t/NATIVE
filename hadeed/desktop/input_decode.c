@@ -169,7 +169,8 @@ void input_queue_ps2_resync(struct input_queue *queue, int mouse)
     else queue->ps2_prefix = queue->ps2_skip = 0U;
 }
 
-static void mouse_push(struct input_queue *queue, int dx, int dy, unsigned buttons)
+static void mouse_push_kind(struct input_queue *queue, int dx, int dy, unsigned buttons,
+                            unsigned char absolute)
 {
     buttons &= 7U;
     const unsigned edge = buttons != queue->mouse_buttons;
@@ -180,11 +181,22 @@ static void mouse_push(struct input_queue *queue, int dx, int dy, unsigned butto
             &queue->mouse[(queue->mouse_head - 1U) & (INPUT_MOUSE_QUEUE - 1U)];
         /* Motion with unchanged buttons joins the packet before it, unless
          * that packet carries a click: the click must keep its position. */
-        const int join = !edge && !last->edge;
+        const int same_mode = last->absolute == absolute;
+        const int join = !edge && !last->edge && same_mode;
         if (join || count == INPUT_MOUSE_QUEUE) {
             if (!join) ++queue->mouse_merged;
-            last->dx += dx;
-            last->dy += dy;
+            if (absolute) {
+                last->dx = dx;
+                last->dy = dy;
+                last->absolute = 1U;
+            } else if (last->absolute) {
+                last->dx = dx;
+                last->dy = dy;
+                last->absolute = 0U;
+            } else {
+                last->dx += dx;
+                last->dy += dy;
+            }
             last->buttons = (unsigned char)buttons;
             last->edge = (unsigned char)(last->edge | edge);
             return;
@@ -196,7 +208,13 @@ static void mouse_push(struct input_queue *queue, int dx, int dy, unsigned butto
     packet->dy = dy;
     packet->buttons = (unsigned char)buttons;
     packet->edge = (unsigned char)edge;
+    packet->absolute = absolute;
     ++queue->mouse_head;
+}
+
+static void mouse_push(struct input_queue *queue, int dx, int dy, unsigned buttons)
+{
+    mouse_push_kind(queue, dx, dy, buttons, 0U);
 }
 
 void input_queue_ps2_mouse(struct input_queue *queue, unsigned char byte)
@@ -220,6 +238,16 @@ void input_queue_hid_mouse(struct input_queue *queue,
     if (!report || len < 3U) return;
     mouse_push(queue, (int)(signed char)report[1], (int)(signed char)report[2],
                report[0] & 7U);
+}
+
+void input_queue_mouse(struct input_queue *queue, int dx, int dy, unsigned buttons)
+{
+    mouse_push_kind(queue, dx, dy, (unsigned char)(buttons & 7U), 0U);
+}
+
+void input_queue_mouse_abs(struct input_queue *queue, int abs_x, int abs_y, unsigned buttons)
+{
+    mouse_push_kind(queue, abs_x, abs_y, (unsigned char)(buttons & 7U), 1U);
 }
 
 static int report_has(const unsigned char *keys, unsigned count, unsigned usage)
@@ -317,6 +345,18 @@ char input_key_char(const struct input_key_event *event)
     return 0;
 }
 
+int input_key_tap(int *alone, const struct input_key_event *event)
+{
+    const int gui = event->usage == INPUT_USAGE_LEFT_GUI || event->usage == INPUT_USAGE_RIGHT_GUI;
+    if (event->down) {
+        if (!event->repeat) *alone = gui;
+        return 0;
+    }
+    const int tapped = gui && *alone;
+    *alone = 0;
+    return tapped;
+}
+
 static unsigned arrow_command(unsigned usage, unsigned locks)
 {
     switch (usage) {
@@ -324,6 +364,11 @@ static unsigned arrow_command(unsigned usage, unsigned locks)
     case INPUT_USAGE_RIGHT: return DESKTOP_KEY_RIGHT;
     case INPUT_USAGE_UP: return DESKTOP_KEY_UP;
     case INPUT_USAGE_DOWN: return DESKTOP_KEY_DOWN;
+    case INPUT_USAGE_HOME: return DESKTOP_KEY_HOME;
+    case INPUT_USAGE_END: return DESKTOP_KEY_END;
+    case INPUT_USAGE_DELETE: return DESKTOP_KEY_DELETE;
+    case INPUT_USAGE_PAGE_UP: return DESKTOP_KEY_PAGE_UP;
+    case INPUT_USAGE_PAGE_DOWN: return DESKTOP_KEY_PAGE_DOWN;
     default: break;
     }
     if (locks & INPUT_LOCK_NUM) return DESKTOP_KEY_NONE;
@@ -332,6 +377,11 @@ static unsigned arrow_command(unsigned usage, unsigned locks)
     case INPUT_USAGE_KP_6: return DESKTOP_KEY_RIGHT;
     case INPUT_USAGE_KP_8: return DESKTOP_KEY_UP;
     case INPUT_USAGE_KP_2: return DESKTOP_KEY_DOWN;
+    case INPUT_USAGE_KP_7: return DESKTOP_KEY_HOME;
+    case INPUT_USAGE_KP_1: return DESKTOP_KEY_END;
+    case INPUT_USAGE_KP_PERIOD: return DESKTOP_KEY_DELETE;
+    case INPUT_USAGE_KP_9: return DESKTOP_KEY_PAGE_UP;
+    case INPUT_USAGE_KP_3: return DESKTOP_KEY_PAGE_DOWN;
     default: return DESKTOP_KEY_NONE;
     }
 }
@@ -343,6 +393,11 @@ unsigned input_key_command(const struct input_key_event *event)
         if (event->repeat) return DESKTOP_KEY_NONE;
         if (event->usage == INPUT_USAGE_UP) return DESKTOP_KEY_MAXIMIZE;
         if (event->usage == INPUT_USAGE_DOWN) return DESKTOP_KEY_MINIMIZE;
+        if (event->usage == INPUT_USAGE_LEFT) return DESKTOP_KEY_EDGE_LEFT;
+        if (event->usage == INPUT_USAGE_RIGHT) return DESKTOP_KEY_EDGE_RIGHT;
+        if (event->usage == INPUT_USAGE_D) return DESKTOP_KEY_SHOW_DESKTOP;
+        if (event->usage == INPUT_USAGE_E) return DESKTOP_KEY_FILES;
+        if (event->usage == INPUT_USAGE_SPACE) return DESKTOP_KEY_INPUT_LANGUAGE;
         return DESKTOP_KEY_NONE;
     }
     const unsigned arrow = arrow_command(event->usage, event->locks);
@@ -351,8 +406,20 @@ unsigned input_key_command(const struct input_key_event *event)
     if (event->repeat) return DESKTOP_KEY_NONE;
     const unsigned ctrl = event->modifiers & INPUT_MOD_CTRL;
     const unsigned alt = event->modifiers & INPUT_MOD_ALT;
+    if (ctrl && !alt) {
+        if (event->usage == INPUT_USAGE_C) return DESKTOP_KEY_LINE_CANCEL;
+        if (event->usage == INPUT_USAGE_U) return DESKTOP_KEY_LINE_ERASE;
+        if (event->usage == INPUT_USAGE_L) return DESKTOP_KEY_CLEAR;
+        if (event->usage == INPUT_USAGE_A) return DESKTOP_KEY_LINE_START;
+        if (event->usage == INPUT_USAGE_E) return DESKTOP_KEY_END;
+        if (event->usage == INPUT_USAGE_K) return DESKTOP_KEY_LINE_CUT;
+        if (event->usage == INPUT_USAGE_R) return DESKTOP_KEY_SEARCH;
+        if (event->usage == INPUT_USAGE_S) return DESKTOP_KEY_SAVE;
+        if (event->usage == INPUT_USAGE_N) return DESKTOP_KEY_NEW;
+    }
     switch (event->usage) {
-    case INPUT_USAGE_TAB: return alt && !ctrl ? DESKTOP_KEY_ALT_TAB : DESKTOP_KEY_NONE;
+    case INPUT_USAGE_F4: return alt && !ctrl ? DESKTOP_KEY_CLOSE : DESKTOP_KEY_NONE;
+    case INPUT_USAGE_TAB: return ctrl ? DESKTOP_KEY_NONE : alt ? DESKTOP_KEY_ALT_TAB : DESKTOP_KEY_TAB;
     case INPUT_USAGE_T: return alt && ctrl ? DESKTOP_KEY_CTRL_ALT_T : DESKTOP_KEY_NONE;
     case INPUT_USAGE_M: return DESKTOP_KEY_MEMORY;
     case INPUT_USAGE_ESCAPE: return DESKTOP_KEY_ESCAPE;

@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" shape-rendering="geometricPrecision">
+  <!-- Hadeed ball orb. Colours: C11 shell light + ember primitive tokens. -->
+  <rect x="0" y="0" width="256" height="256" fill="#E0E5ED"/>
+  <rect x="0" y="0" width="64" height="256" fill="#E9EDF3"/>
+  <rect x="128" y="0" width="64" height="256" fill="#E9EDF3"/>
+  <rect x="0" y="0" width="256" height="64" fill="#E9EDF3"/>
+  <rect x="0" y="128" width="256" height="64" fill="#E9EDF3"/>
+  <ellipse cx="128" cy="208" rx="64" ry="12" fill="#CBD5E1"/>
+  <circle cx="128" cy="120" r="72" fill="#B54708"/>
+  <circle cx="128" cy="120" r="56" fill="#FA7A0A"/>
+  <circle cx="104" cy="96" r="20" fill="#FFA45C"/>
+  <circle cx="152" cy="152" r="12" fill="#8F3A06"/>
+  <rect x="56" y="112" width="144" height="12" fill="#FFFFFF"/>
+  <rect x="120" y="48" width="12" height="144" fill="#0F172A"/>
+</svg>

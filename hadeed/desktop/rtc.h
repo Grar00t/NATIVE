@@ -21,6 +21,7 @@
 #define RTC_MINUTES 60U
 #define RTC_SECONDS 60U
 #define RTC_TIME_CHARS 9U   /* "HH:MM:SS" and the terminator */
+#define RTC_ZONE_CHARS 10U  /* "UTC+HH:MM" and the terminator */
 #define RTC_DATE_CHARS 15U  /* "YYYY-MM-DD Www" and the terminator */
 
 struct rtc_raw { unsigned char second, minute, hour, day, month, year; };
@@ -97,6 +98,51 @@ static inline int rtc_decode(const struct rtc_raw *raw, unsigned status_b,
     return rtc_valid(out);
 }
 
+/* Minutes east of UTC that zones in use span. */
+#define RTC_ZONE_FIRST (-12 * 60)
+#define RTC_ZONE_LAST (14 * 60)
+
+/* t moved by a zone offset in minutes, across days, months and years. */
+static inline void rtc_shift(struct rtc_time *t, int minutes)
+{
+    const int day = (int)(RTC_HOURS * RTC_MINUTES);
+    int at = (int)(t->hour * RTC_MINUTES + t->minute) + minutes;
+    if (at < 0) {
+        at += day;
+        if (--t->day == 0U) {
+            if (--t->month == 0U) { t->month = RTC_MONTHS; --t->year; }
+            t->day = rtc_days_in_month(t->year, t->month);
+        }
+    } else if (at >= day) {
+        at -= day;
+        if (++t->day > rtc_days_in_month(t->year, t->month)) {
+            t->day = 1U;
+            if (++t->month > RTC_MONTHS) { t->month = 1U; ++t->year; }
+        }
+    }
+    t->hour = (unsigned)at / RTC_MINUTES;
+    t->minute = (unsigned)at % RTC_MINUTES;
+}
+
+/* "+3", "-5", "+5:30" or "0" to minutes. 0 when it is none of these. */
+static inline int rtc_parse_zone(const char *s, int *minutes)
+{
+    const int west = *s == '-';
+    int part[2] = {0, 0};
+    if (*s == '+' || *s == '-') ++s;
+    for (int i = 0; i < 2; ++i) {
+        int digits = 0;
+        while (*s >= '0' && *s <= '9' && digits < 2) { part[i] = part[i] * 10 + *s++ - '0'; ++digits; }
+        if (!digits || (i && digits != 2)) return 0;
+        if (*s != ':' || i) break;
+        ++s;
+    }
+    const int value = (west ? -1 : 1) * (part[0] * (int)RTC_MINUTES + part[1]);
+    if (*s || part[1] >= (int)RTC_MINUTES || value < RTC_ZONE_FIRST || value > RTC_ZONE_LAST) return 0;
+    *minutes = value;
+    return 1;
+}
+
 static inline void rtc_put2(char *out, unsigned value)
 {
     out[0] = (char)('0' + value / 10U % 10U);
@@ -109,6 +155,18 @@ static inline void rtc_format_time(const struct rtc_time *t, char out[RTC_TIME_C
     rtc_put2(out, t->hour); out[2] = ':';
     rtc_put2(out + 3, t->minute); out[5] = ':';
     rtc_put2(out + 6, t->second); out[8] = '\0';
+}
+
+/* "UTC+HH:MM" */
+static inline void rtc_format_zone(int minutes, char out[RTC_ZONE_CHARS])
+{
+    const unsigned size = (unsigned)(minutes < 0 ? -minutes : minutes);
+    out[0] = 'U'; out[1] = 'T'; out[2] = 'C';
+    out[3] = minutes < 0 ? '-' : '+';
+    rtc_put2(out + 4, size / RTC_MINUTES);
+    out[6] = ':';
+    rtc_put2(out + 7, size % RTC_MINUTES);
+    out[9] = '\0';
 }
 
 /* "YYYY-MM-DD Www" */

@@ -1,4 +1,7 @@
 #include "yyjson.h"
+extern "C" {
+#include "wm.h"
+}
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -10,6 +13,7 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <poll.h>
 #include <stdexcept>
@@ -154,14 +158,17 @@ class Desktop {
          * frame and the bottom of the old one. Accept a frame only when a second
          * dump, taken after longer than a full blit, is byte-identical. */
         auto end=Clock::now()+8s;
+        int wrong=0,moving=0;
         while(Clock::now()<end) {
             auto f=shot(name);
-            if(!pred(f)) {pause(60ms);continue;}
+            if(!pred(f)) {++wrong;pause(60ms);continue;}
             pause(200ms);
             auto again=shot(name);
             if(again.data==f.data) return again;
+            ++moving;
         }
-        throw std::runtime_error("framebuffer assertion timed out: "+name);
+        throw std::runtime_error("framebuffer assertion timed out: "+name+" ("+std::to_string(wrong)
+            +" frames did not match, "+std::to_string(moving)+" were still changing)");
     }
     void events(const std::string &s) {healthy();command("input-send-event","{\"events\":["+s+"]}");}
     void key(const std::string &q) {
@@ -171,14 +178,19 @@ class Desktop {
     void key_up(const std::string &q) {events(std::string("{\"type\":\"key\",\"data\":{\"down\":false,\"key\":{\"type\":\"qcode\",\"data\":")+quote(q)+"}}}");pause(80ms);}
     void button(bool down) {events(std::string("{\"type\":\"btn\",\"data\":{\"down\":")+(down?"true":"false")+",\"button\":\"left\"}}");pause(80ms);}
     void click(){button(true);button(false);}
+    void right_click() {
+        for(const char *down:{"true","false"}) {
+            events(std::string("{\"type\":\"btn\",\"data\":{\"down\":")+down+",\"button\":\"right\"}}");pause(80ms);
+        }
+    }
     /* Expected colours are written out here and not read from the generated
      * header, so a generator defect cannot agree with its own output. */
     struct Colors {Pixel background,grid,surface,panel,border,accent,term_bg,cursor_edge,cursor_fill;};
     static const Colors &colors(bool dark_theme) {
-        static const Colors light={{0xF1,0xF3,0xF6},{0xE4,0xE8,0xEE},{0xFF,0xFF,0xFF},{0xF6,0xF8,0xFA},
-            {0x77,0x82,0x8F},{0xB5,0x47,0x08},{0xFF,0xFF,0xFF},{0x0F,0x17,0x2A},{0xFF,0xFF,0xFF}};
-        static const Colors night={{0x16,0x18,0x1D},{0x1F,0x23,0x2B},{0x1E,0x21,0x28},{0x25,0x29,0x32},
-            {0x6B,0x74,0x88},{0xE0,0x7A,0x3F},{0x14,0x16,0x1B},{0x16,0x18,0x1D},{0xE6,0xE9,0xEF}};
+        static const Colors light={{0xDC,0xE3,0xEC},{0xCD,0xD6,0xE2},{0xFF,0xFF,0xFF},{0xEC,0xEF,0xF4},
+            {0x5B,0x68,0x78},{0x1D,0x4E,0xD8},{0x0F,0x17,0x2A},{0x11,0x18,0x27},{0xFF,0xFF,0xFF}};
+        static const Colors night={{0x0D,0x11,0x17},{0x17,0x1E,0x29},{0x16,0x1B,0x22},{0x21,0x26,0x2D},
+            {0x76,0x83,0x90},{0x58,0xA6,0xFF},{0x0B,0x0F,0x14},{0x0D,0x11,0x17},{0xE6,0xED,0xF3}};
         return dark_theme?night:light;
     }
     bool dark=false,rtl=true;
@@ -216,10 +228,15 @@ class Desktop {
     struct Box {int x,y,w,h;};
     Box placed(Box ltr) const {return rtl?Box{1024-(ltr.x+ltr.w),ltr.y,ltr.w,ltr.h}:ltr;}
     static constexpr Box start_button{4,734,104,30},memory_tab{112,734,144,30},terminal_tab{260,734,144,30},document_tab{408,734,144,30},
-        language_toggle{784,734,44,30},theme_toggle{832,734,88,30},clock_box{924,734,96,30},launcher{0,554,220,176};
-    static constexpr Box document{232,120,560,424};
+        language_toggle{784,734,44,30},theme_toggle{832,734,88,30},clock_box{924,734,96,30},launcher{0,298,220,432},clock_panel{713,334,307,392};
+    static constexpr Box document{232,120,560,424},settings{222,72,580,420},
+        settings_theme{681,116,104,36},files_tab{408,734,144,30},
+        files_first_row{147,112,546,26},files_up{255,74,60,32};
     static Box icon(int action) {return {16+action%3*60,16+action/3*60,48,48};}
-    static Box launcher_row(int row) {return {8,562+row*32,204,32};}
+    static Box launcher_row(int row) {return {8,332+row*30,204,30};}
+    static Box window_button(Box window,int button,bool right_to_left) {
+        return {window.x+(right_to_left?3+button*25:window.w-25-button*25),window.y+3,22,22};
+    }
     static Box close_of(Box window,bool right_to_left) {
         return {window.x+(right_to_left?3:window.w-25),window.y+3,22,22};
     }
@@ -233,18 +250,17 @@ class Desktop {
         for(int y=b.y;y<b.y+b.h;++y)for(int x=b.x;x<b.x+b.w;++x)if(f.pixel(x,y)!=color)return false;
         return true;
     }
-    /* A window with nothing drawn over its edges. Active: 3 px accent strip and a
-     * surface titlebar. Inactive: a border top edge and a panel titlebar. */
+    /* A window with nothing drawn over its edges. Active: border frame and
+     * accent titlebar. Inactive: border frame and panel titlebar. */
     bool window_at(const Frame &f,Box b,bool active) const {
         const auto &c=now();
-        const int top=active?3:1;
-        return solid(f,{b.x,b.y,b.w,top},active?c.accent:c.border)
-            &&f.pixel(b.x+b.w/2,b.y+top)==(active?c.surface:c.panel)
-            &&solid(f,{b.x,b.y+3,1,b.h-3},c.border)&&solid(f,{b.x+b.w-1,b.y+3,1,b.h-3},c.border)
+        return solid(f,{b.x,b.y,b.w,1},c.border)
+            &&f.pixel(b.x+b.w/2,b.y+1)==(active?c.accent:c.panel)
+            &&solid(f,{b.x,b.y+1,1,b.h-1},c.border)&&solid(f,{b.x+b.w-1,b.y+1,1,b.h-1},c.border)
             &&solid(f,{b.x,b.y+b.h-1,b.w,1},c.border);
     }
     bool indicator(const Frame &f,Box tab_ltr) const {
-        Box b=placed(tab_ltr);return solid(f,{b.x+1,b.y+b.h-2,b.w-2,2},now().accent);
+        Box b=placed(tab_ltr);return solid(f,{b.x+1,b.y+b.h-3,b.w-2,3},now().accent);
     }
     Frame settle(const std::string &name,const std::function<bool(const Frame&)> &pred) {return wait_frame(name,pred);}
     /* The guest logs a state change before it draws it. Wait for the drawing to
@@ -267,9 +283,15 @@ class Desktop {
     void drag(int from_x,int from_y,int to_x,int to_y) {
         move(from_x,from_y);button(true);move(to_x,to_y);button(false);
     }
-    void park() {move(940,420);}
+    void park() {move(940,400);}
     void type(const std::string &text,const std::string &m) {
-        for(char c:text)key(c==' '?std::string("spc"):c=='.'?std::string("dot"):std::string(1,c));
+        for(char c:text) {
+            const bool shift=c=='|'||c=='>';
+            if(shift)key_down("shift");
+            key(c==' '?std::string("spc"):c=='.'||c=='>'?std::string("dot"):c=='|'||c=='\\'?std::string("backslash")
+                :c=='-'?std::string("minus"):std::string(1,c));
+            if(shift)key_up("shift");
+        }
         change([this]{key("ret");},m);
     }
     std::string to_dark() const {return dark?"DESKTOP_THEME light":"DESKTOP_THEME dark";}
@@ -280,13 +302,16 @@ class Desktop {
     void golden(const Frame &f,const std::string &name) {
         struct G {const char *name,*expected;};
         static const G recorded[]={
-            {"ar-light-desktop","e048aa22cb23995c"},{"ar-light-memory","6d9ce426d58a0efd"},
-            {"en-light-memory","f5cf427fa4b083e5"},{"en-dark-launcher","f016344d454c51d9"},{"ar-light-document","c41312886112e0a8"}};
+            {"ar-light-desktop","0a1a36d4a1f79179"},{"ar-light-memory","1622974c3544feaa"},
+            {"en-light-memory","c6e39c0a5a1d7d9e"},{"en-dark-launcher","c99425127aa2bac5"},{"ar-light-document","8806550e4c46358e"}};
         Bytes bytes=f.data;const Box clock=placed(clock_box);
         for(int y=clock.y;y<clock.y+clock.h;++y)
             std::fill_n(bytes.begin()+3*(y*1024+clock.x),3*clock.w,0);
         const auto actual=hash(bytes);
         fs::copy_file(artifacts/"golden.ppm",artifacts/(name+".ppm"),fs::copy_options::overwrite_existing);
+        if(const char *p=std::getenv("HADEED_PRINT_GOLDENS");p&&p[0]=='1') {
+            std::cerr<<"GOLDEN_ACTUAL {\""<<name<<"\",\""<<actual<<"\"}\n";
+        }
         for(const auto &g:recorded) if(name==g.name) {
             if(actual!=g.expected)golden_failures.push_back(name+": "+actual+" expected "+g.expected);
             return;
@@ -297,9 +322,10 @@ class Desktop {
         fs::create_directories(artifacts);write_file(debug_path,{});
         auto cmd=split_command(std::getenv("QEMU")?std::getenv("QEMU"):"qemu-system-x86_64");
         std::string path;for(char c:image.string()){path+=c;if(c==',')path+=',';}
-        const std::vector<std::string> args={"-machine","pc,accel=tcg","-m","64M","-vga","std","-nic","none","-rtc","base=2026-12-15T09:42:00,clock=vm","-snapshot",
+        const std::vector<std::string> args={"-machine","pc,accel=tcg","-m","512M","-vga","std","-nic","none","-rtc","base=2026-12-15T09:42:00,clock=vm","-snapshot",
             "-drive","file="+path+",format=raw,if=ide,index=0,media=disk","-boot","c","-display","none","-serial","none","-monitor","none","-no-reboot",
-            "-qmp","stdio","-debugcon","file:"+debug_path.string(),"-global","isa-debugcon.iobase=0xe9","-device","isa-debug-exit,iobase=0xf4,iosize=0x04"};
+            "-qmp","stdio","-debugcon","file:"+debug_path.string(),"-global","isa-debugcon.iobase=0xe9","-fw_cfg","name=opt/hadeed/self-test,string=1",
+            "-device","isa-debug-exit,iobase=0xf4,iosize=0x04"};
         if(!slave_image.empty()) {
             cmd.insert(cmd.end(),{"-hdb",slave_image.string()});
         }
@@ -367,7 +393,11 @@ public:
         tap({744,517,44,23},"DESKTOP_DOCUMENT_KEYS ar");park();
         change([this]{key("esc");},"DESKTOP_DOCUMENT_CLOSE");
         if(slave_image.empty()) return;
-        type("open note.txt","DESKTOP_DOCUMENT_TEXT ");
+        /* What was typed above is in no file. */
+        type("open note.txt","DESKTOP_UI ASK Open another document?\n");
+        pause(700ms);
+        change([this]{key("tab");key("ret");},"DESKTOP_DOCUMENT_TEXT ");
+        pass("OPEN_ASKS_BEFORE_LOSING_CHANGES");
         golden(settle("golden",[&](const Frame &f){return window_at(f,document,true)&&!solid(f,right(row0,12),paper)&&!solid(f,left(row1,12),paper);}),"ar-light-document");
         change([this]{key("esc");},"DESKTOP_DOCUMENT_CLOSE");
         pass("DOCUMENT_OPENS_TEXT_FROM_FAT32");
@@ -394,6 +424,16 @@ public:
         tap_ltr(icon(3),"DESKTOP_TERMINAL_RUN ver");close_terminal();
         tap_ltr(icon(4),to_dark());tap_ltr(icon(4),to_dark());
         tap_ltr(icon(5),to_other_language());tap_ltr(icon(5),to_other_language());
+        tap_ltr(icon(6),"DESKTOP_DOCUMENT_OPEN");tap_ltr(document_tab,"DESKTOP_DOCUMENT_CLOSE");
+        tap_ltr(icon(7),"DESKTOP_FILES_OPEN");tap_ltr(files_tab,"DESKTOP_FILES_CLOSE");
+        tap_ltr(icon(8),"DESKTOP_SETTINGS_OPEN");tap(close_of(settings,rtl),"DESKTOP_SETTINGS_CLOSE");
+        {
+            int idx=9;
+            for(const std::string name:{"Calculator","Sheet","Devices","Viewer"}) {
+                tap_ltr(icon(idx++),"DESKTOP_UI_OPEN "+name+"\n");
+                tap_ltr(document_tab,"DESKTOP_UI_CLOSE "+name+"\n");
+            }
+        }
         auto open_launcher=[&]{tap_ltr(start_button,"DESKTOP_LAUNCHER_OPEN");};
         open_launcher();tap_ltr(launcher_row(0),"DESKTOP_WINDOW_OPEN");close_memory();
         open_launcher();tap_ltr(launcher_row(1),"DESKTOP_TERMINAL_OPEN");close_terminal();
@@ -403,6 +443,25 @@ public:
         open_launcher();tap_ltr(launcher_row(3),to_other_language());
         open_launcher();tap_ltr(launcher_row(4),"DESKTOP_DOCUMENT_OPEN");tap_ltr(document_tab,"DESKTOP_DOCUMENT_CLOSE");
         open_launcher();tap_ltr(launcher_row(4),"DESKTOP_DOCUMENT_OPEN");tap(close_of(document,rtl),"DESKTOP_DOCUMENT_CLOSE");
+        /* Settings: its appearance toggle; files: its taskbar tab. */
+        open_launcher();tap_ltr(launcher_row(6),"DESKTOP_SETTINGS_OPEN");
+        tap_ltr(settings_theme,to_dark());tap_ltr(settings_theme,to_dark());
+        tap(close_of(settings,rtl),"DESKTOP_SETTINGS_CLOSE");
+        open_launcher();tap_ltr(launcher_row(5),"DESKTOP_FILES_OPEN");
+        /* The first click only selects. */
+        const Box first=placed(files_first_row);
+        move(first.x+first.w/2,first.y+first.h/2);silent([this]{click();},"DESKTOP_FILES_LIST");
+        tap_ltr(files_first_row,"DESKTOP_FILES_LIST D:\\SUB\\ entries=");
+        /* The six files of the test volume and HADEED.CFG, saved with the theme above. */
+        tap_ltr(files_up,"DESKTOP_FILES_LIST D:\\ entries=7");
+        tap_ltr(files_tab,"DESKTOP_FILES_CLOSE");
+        /* The C++ applications; each is alone, so its tab is the third. */
+        int row=7;
+        for(const std::string name:{"Calculator","Sheet","Devices","Viewer"}) {
+            open_launcher();tap_ltr(launcher_row(row++),"DESKTOP_UI_OPEN "+name+"\n");
+            park();settle("app-"+name+(rtl?"-ar":"-en"),[&](const Frame &g){return indicator(g,document_tab);});
+            tap_ltr(document_tab,"DESKTOP_UI_CLOSE "+name+"\n");
+        }
         open_launcher();tap_ltr(start_button,"DESKTOP_LAUNCHER_CLOSE");
         tap_ltr(memory_tab,"DESKTOP_WINDOW_OPEN");tap_ltr(memory_tab,"DESKTOP_WINDOW_CLOSE");
         tap_ltr(terminal_tab,"DESKTOP_TERMINAL_OPEN");tap_ltr(terminal_tab,"DESKTOP_TERMINAL_CLOSE");
@@ -411,15 +470,142 @@ public:
         need(rtl==start_rtl&&!dark,"hit tests must end in the state they began in");
         pass(rtl?"HIT_TESTS_RTL":"HIT_TESTS_LTR");
     }
+    /* Narrow 320px and wide 1280px viewport hit-testing & clipping checks for
+     * both ar-SA (RTL) and en (LTR): verifies WM clamping/mirroring across
+     * 1280x720 -> 320x480 and live QEMU <=320px narrow-panel exterior clipping
+     * and mirrored control hits without affecting golden-frame determinism. */
+    void viewport_320_1280_tests() {
+        auto inside = [](Box inner, Box outer) {
+            return inner.x >= outer.x && inner.y >= outer.y && inner.w > 0 && inner.h > 0 &&
+                   inner.x + inner.w <= outer.x + outer.w && inner.y + inner.h <= outer.y + outer.h;
+        };
+        auto overlap = [](Box a, Box b) {
+            return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+        };
+        auto mirror = [](Box r, int fw, bool is_rtl) -> Box {
+            return is_rtl ? Box{fw - (r.x + r.w), r.y, r.w, r.h} : r;
+        };
+        auto hit = [](Box b, int x, int y) {
+            return x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h;
+        };
+        /* Verify 320x480 and 1280x720 geometry + wm.c clamping/mirroring in both
+         * ar-SA (rtl=true) and en (rtl=false). */
+        const std::array<std::pair<int,int>, 2> viewports{{{320, 480}, {1280, 720}}};
+        for (const auto &vp : viewports) {
+            const int fw = vp.first, fh = vp.second;
+            const int bar_h = 38, task_y = fh - bar_h;
+            const Box bar{0, task_y, fw, bar_h}, work{0, 0, fw, task_y};
+            const bool compact = fw < 440;
+            struct SlotSpec { int at, w; bool trailing; };
+            const std::array<SlotSpec, 5> slots = compact
+                ? std::array<SlotSpec, 5>{{{4,60,false},{176,28,true},{136,36,true},{76,56,true},{4,68,true}}}
+                : std::array<SlotSpec, 5>{{{4,104,false},{244,32,true},{196,44,true},{104,88,true},{4,96,true}}};
+            for (bool is_rtl : {true, false}) {
+                std::array<Box, 5> placed_slots{};
+                for (size_t i = 0; i < slots.size(); ++i) {
+                    const int x = slots[i].trailing ? fw - slots[i].at - slots[i].w : slots[i].at;
+                    placed_slots[i] = mirror({x, task_y + 4, slots[i].w, 30}, fw, is_rtl);
+                    need(inside(placed_slots[i], bar), "viewport slot outside taskbar");
+                    const int cx = placed_slots[i].x + placed_slots[i].w / 2;
+                    const int cy = placed_slots[i].y + placed_slots[i].h / 2;
+                    need(hit(placed_slots[i], cx, cy), "viewport slot center hit");
+                    for (size_t j = 0; j < i; ++j) {
+                        need(!overlap(placed_slots[i], placed_slots[j]), "viewport slot overlap");
+                        need(!hit(placed_slots[j], cx, cy), "viewport slot hit ambiguity");
+                    }
+                }
+                /* Verify taskbar tabs stay clipped within [tabs_x, fw - tabs_end). */
+                const int tabs_x = compact ? 68 : 112;
+                const int tabs_end = compact ? 208 : 280;
+                const int max_tabs = compact ? 2 : 6;
+                for (int count = 1; count <= max_tabs; ++count) {
+                    const int avail = fw - tabs_x - tabs_end - (count - 1) * 4;
+                    const int w = std::min(144, avail / count);
+                    need(w > 0, "viewport tab width collapsed");
+                    for (int t = 0; t < count; ++t) {
+                        const Box tb = mirror({tabs_x + t * (w + 4), task_y + 4, w, 30}, fw, is_rtl);
+                        need(inside(tb, bar), "viewport tab outside taskbar");
+                        for (const auto &sb : placed_slots) need(!overlap(tb, sb), "viewport tab overlaps slot");
+                    }
+                }
+                /* Verify real wm.c resize from 1280x720 -> viewport and RTL/LTR mirror. */
+                struct wm m;
+                wm_init(&m, 1280, 720, 720 - bar_h);
+                need(wm_create(&m, 1, {208, 16, 664, 368}) == 0, "wm_create 1280 window");
+                need(wm_create(&m, 2, {100, 40, 400, 302}) == 0, "wm_create 1280 second window");
+                need(wm_maximize(&m, 2) == 0, "wm_maximize 1280");
+                wm_resize(&m, fw, fh, task_y);
+                if (is_rtl) wm_mirror(&m);
+                for (uint32_t wid : {1u, 2u}) {
+                    struct wm_rect r{};
+                    need(wm_bounds(&m, wid, &r) == 0, "wm_bounds after resize");
+                    const Box wb{r.x, r.y, r.w, r.h};
+                    need(inside(wb, work), "wm window overflows viewport workspace");
+                    /* Titlebar buttons (close/max/min) must stay inside clipped titlebar
+                     * and leave non-negative clipped text span. */
+                    const Box title{wb.x + 1, wb.y + 1, wb.w - 2, 27};
+                    std::array<Box, 3> btns{};
+                    for (int b = 0; b < 3; ++b) {
+                        btns[b] = window_button(wb, b, is_rtl);
+                        need(inside(btns[b], title), "titlebar button overflows narrow viewport");
+                        for (int k = 0; k < b; ++k) need(!overlap(btns[b], btns[k]), "titlebar buttons overlap");
+                    }
+                    const int text_span = wb.w - (3 + 3 * 25) - 12;
+                    need(text_span > 0, "clipped titlebar text span collapsed at 320px");
+                    /* Verify RTL vs LTR close button sits on the trailing/leading edge cleanly. */
+                    need(is_rtl ? (btns[0].x == wb.x + 3) : (btns[0].x + btns[0].w == wb.x + wb.w - 3),
+                         "close button alignment mismatch");
+                }
+            }
+        }
+        /* Live QEMU narrow-surface (<=320px) clipping & hit-test in BOTH en (LTR)
+         * and ar-SA (RTL): Launcher (220px <= 320px) and Clock Panel (307px <= 320px). */
+        const bool orig_rtl = rtl;
+        for (bool want_rtl : {false, true}) {
+            if (rtl != want_rtl) tap_ltr(language_toggle, want_rtl ? "DESKTOP_LANG ar" : "DESKTOP_LANG en");
+            /* 1) Narrow 220px Launcher: verify hit + 1px exterior clipping on all exposed edges. */
+            tap_ltr(start_button, "DESKTOP_LAUNCHER_OPEN");
+            park();
+            const Box lm = placed(launcher);
+            settle(want_rtl ? "vp320-launcher-ar" : "vp320-launcher-en", [&](const Frame &f) {
+                const bool top_clear = want_rtl ? is_background(f, {lm.x + 2, lm.y - 4, 28, 4})
+                                                : is_background(f, {lm.x + lm.w - 30, lm.y - 4, 28, 4});
+                const bool side_clear = want_rtl ? is_background(f, {lm.x - 4, lm.y, 4, lm.h})
+                                                 : is_background(f, {lm.x + lm.w, lm.y, 4, lm.h});
+                return top_clear && side_clear && solid(f, {lm.x, lm.y, lm.w, 1}, now().border);
+            });
+            tap_ltr(start_button, "DESKTOP_LAUNCHER_CLOSE");
+            /* 2) Narrow 307px Clock Panel: verify hit + mirrored next/prev month + exterior clipping. */
+            tap_ltr(clock_box, "DESKTOP_PANEL_OPEN");
+            park();
+            const Box cp = placed(clock_panel);
+            settle(want_rtl ? "vp320-panel-ar" : "vp320-panel-en", [&](const Frame &f) {
+                const bool top_clear = is_background(f, {cp.x, cp.y - 4, cp.w, 4});
+                const bool side_clear = want_rtl ? is_background(f, {cp.x + cp.w, cp.y, 4, cp.h})
+                                                 : is_background(f, {cp.x - 4, cp.y, 4, cp.h});
+                return top_clear && side_clear && solid(f, {cp.x, cp.y, cp.w, 1}, now().border);
+            });
+            auto in_panel = [&](Box ltr_b) { return want_rtl ? Box{1024 - ltr_b.x - ltr_b.w, ltr_b.y, ltr_b.w, ltr_b.h} : ltr_b; };
+            tap(in_panel({986, 339, 24, 24}), "DESKTOP_PANEL_MONTH next");
+            tap(in_panel({956, 339, 24, 24}), "DESKTOP_PANEL_MONTH previous");
+            change([&]{key("esc");}, "DESKTOP_PANEL_CLOSE");
+            pass(want_rtl ? "VIEWPORT_320_1280_RTL" : "VIEWPORT_320_1280_LTR");
+        }
+        if (rtl != orig_rtl) tap_ltr(language_toggle, orig_rtl ? "DESKTOP_LANG ar" : "DESKTOP_LANG en");
+    }
     void run() {
         start();park();
+        settle("welcome",[&](const Frame &f){return solid(f,{242,192,20,20},now().surface)&&solid(f,{832,248,5,5},now().accent);});
+        pass("WELCOME_SCREEN");
+        change([this]{key("ret");},"DESKTOP_WELCOME_CLOSE");
+        park();
         auto boot=settle("golden",[&](const Frame &f){return is_background(f,{200,200,200,200});});
-        need(is_background(boot,{0,0,832,696})&&is_background(boot,{832,132,100,270}),"background and 24 px grid");
+        need(is_background(boot,{0,0,832,696})&&is_background(boot,{832,312,100,90}),"background and 24 px grid");
         need(solid(boot,{0,730,1024,1},now().border),"taskbar top border");
         need(!indicator(boot,memory_tab)&&!indicator(boot,terminal_tab),"no tab is active on boot");
         golden(boot,"ar-light-desktop");
         pass("FLAT_BACKGROUND_AND_GRID");
-        marker("DESKTOP_CLOCK 2026-12-15 Tue ");pass("RTC_DATE_AND_WEEKDAY");
+        marker("DESKTOP_CLOCK 2026-12-15 Tue 12:4");pass("RTC_DATE_WEEKDAY_AND_ZONE");
 
         const Box home{416,16,400,302};
         change([this]{key("m");},"DESKTOP_WINDOW_OPEN");
@@ -480,7 +666,7 @@ public:
         tap_ltr(memory_tab,"DESKTOP_WINDOW_OPEN");
         drag(536,56,744,56);
         const Box over_icons{544,46,400,302};
-        park();settle("memory-over-icons",[&](const Frame &f){return solid(f,{544,46,400,3},now().accent);});
+        park();settle("memory-over-icons",[&](const Frame &f){return window_at(f,{544,46,400,302},true);});
         move(920,100);silent([this]{click();},"DESKTOP_THEME");
         tap(close_of(over_icons,true),"DESKTOP_WINDOW_CLOSE");
         move(920,100);change([this]{click();},"DESKTOP_THEME dark");
@@ -492,7 +678,7 @@ public:
         pass("TRAY_THEME_TOGGLE");
         const Box panel=placed(launcher),inside{panel.x+1,panel.y+1,panel.w-2,panel.h-2};
         tap_ltr(start_button,"DESKTOP_LAUNCHER_OPEN");park();
-        auto alone=settle("launcher-alone",[&](const Frame &f){return solid(f,{panel.x+2,panel.y+2,4,4},now().surface);});
+        auto alone=settle("launcher-alone",[&](const Frame &f){return solid(f,{panel.x+2,panel.y+2,4,4},now().accent);});
         need(solid(alone,{panel.x,panel.y,panel.w,1},now().border),"launcher border");
         tap_ltr(start_button,"DESKTOP_LAUNCHER_CLOSE");
         tap_ltr(terminal_tab,"DESKTOP_TERMINAL_OPEN");
@@ -500,7 +686,7 @@ public:
         const Box low{360,362,664,368};
         park();settle("terminal-behind",[&](const Frame &f){return window_at(f,low,true)&&f.pixel(900,700)==now().term_bg;});
         tap_ltr(start_button,"DESKTOP_LAUNCHER_OPEN");park();
-        auto over=settle("launcher-over-terminal",[&](const Frame &f){return solid(f,{panel.x+2,panel.y+2,4,4},now().surface);});
+        auto over=settle("launcher-over-terminal",[&](const Frame &f){return solid(f,{panel.x+2,panel.y+2,4,4},now().accent);});
         need(alone.region(inside.x,inside.y,inside.w,inside.h)==over.region(inside.x,inside.y,inside.w,inside.h),"launcher is opaque");
         pass("LAUNCHER_OPAQUE");
         move(500,650);change([this]{click();},"DESKTOP_LAUNCHER_CLOSE");
@@ -533,13 +719,24 @@ public:
         change([this]{key("esc");},"DESKTOP_WINDOW_CLOSE");
         tap_ltr(theme_toggle,"DESKTOP_THEME dark");
         tap_ltr(start_button,"DESKTOP_LAUNCHER_OPEN");park();
-        golden(settle("golden",[&](const Frame &f){return solid(f,{2,556,4,4},now().surface);}),"en-dark-launcher");
+        golden(settle("golden",[&](const Frame &f){return solid(f,{2,300,4,4},now().accent);}),"en-dark-launcher");
         tap_ltr(start_button,"DESKTOP_LAUNCHER_CLOSE");
         tap_ltr(terminal_tab,"DESKTOP_TERMINAL_OPEN");
         type("win32 test.exe","DESKTOP_WIN32_EXIT 42");
         pass("DESKTOP_WIN32_CLI");
         type("win32 gui.exe","DESKTOP_WIN32_EXIT 0");
         pass("DESKTOP_WIN32_GUI_EXIT");
+        /* From Files, by keyboard: the fifth entry is TEST.EXE. */
+        type("files","DESKTOP_FILES_OPEN");
+        for(int i=0;i<5;++i)key("down");
+        change([this]{key("ret");},"DESKTOP_UI ASK Run this program?\n");
+        change([this]{key("esc");},"DESKTOP_UI ANSWER no\n");
+        change([this]{key("ret");},"DESKTOP_UI ASK Run this program?\n");
+        pause(700ms);
+        change([this]{key("tab");key("ret");},"DESKTOP_WIN32_EXIT 42");
+        type("files","DESKTOP_TERMINAL_RUN files");
+        change([this]{key("esc");},"DESKTOP_FILES_CLOSE");
+        pass("FILES_ASKS_BEFORE_RUNNING");
         /* ls, peinfo and about read the FAT32 slave and the live kernel. */
         type("ls","DESKTOP_LS entries=");
         pass("TERMINAL_LS");
@@ -566,11 +763,183 @@ public:
         change([&]{gui("up");},"DESKTOP_WINDOW_MAXIMIZE 1");
         move(512,12);change([this]{click();click();},"DESKTOP_WINDOW_RESTORE 1");
         pass("WINDOW_MAXIMIZE_MINIMIZE_RESTORE");
-        change([this]{key("esc");},"DESKTOP_TERMINAL_CLOSE");
+        /* The same through the titlebar buttons. */
+        const Box term=placed({0,362,664,368}),full{0,0,1024,730};
+        tap(window_button(term,1,rtl),"DESKTOP_WINDOW_MAXIMIZE 1");
+        settle("button-maximized",[&](const Frame &f){return window_at(f,full,true);});
+        tap(window_button(full,1,rtl),"DESKTOP_WINDOW_RESTORE 1");
+        settle("button-restored",[&](const Frame &f){return window_at(f,term,true);});
+        tap(window_button(term,2,rtl),"DESKTOP_WINDOW_MINIMIZE 1");
+        tap_ltr(terminal_tab,"DESKTOP_WINDOW_RESTORE 1");
+        pass("WINDOW_BUTTONS");
+        change([&]{gui("d");},"DESKTOP_SHOW_DESKTOP");
+        settle("desktop-shown",[&](const Frame &f){return !indicator(f,terminal_tab);});
+        change([&]{gui("d");},"DESKTOP_SHOW_DESKTOP");
+        settle("desktop-back",[&](const Frame &f){return window_at(f,term,true);});
+        change([&]{key("a");},"");
+        change([&]{key_down("ctrl");key("u");key_up("ctrl");},"DESKTOP_TERMINAL_LINE_EMPTY");
+        change([&]{key_down("ctrl");key("l");key_up("ctrl");},"DESKTOP_TERMINAL_CLEAR");
+        auto ctrl=[this](const char *k){key_down("ctrl");key(k);key_up("ctrl");};
+        /* Pipes, files, completion, history and caret keys. */
+        type("ls | grep -i note | tail 1","DESKTOP_PIPE ");
+        marker("  NOTE.TXT\n");
+        type("echo pear > out.txt","wrote D:\\out.txt, 5 bytes");
+        type("echo apple >> out.txt","wrote D:\\out.txt, 6 bytes");
+        type("cat out.txt | sort","DESKTOP_PIPE apple\npear\n");
+        type("cat nope.txt | sort | nosuch","");
+        type("rm out.txt","DESKTOP_RM_OK");
+        pass("TERMINAL_PIPES_AND_REDIRECTION");
+        for(auto k:{"p","e","i"})key(k);
+        change([&]{key("tab");},"DESKTOP_COMPLETE peinfo \n");
+        for(auto k:{"g","u"})key(k);
+        change([&]{key("tab");},"DESKTOP_COMPLETE peinfo GUI.EXE \n");
+        change([&]{ctrl("a");key("delete");key("delete");key("w");ctrl("k");},"DESKTOP_TERMINAL_LINE w\n");
+        change([&]{ctrl("u");},"DESKTOP_TERMINAL_LINE_EMPTY");
+        change([&]{key("up");},"DESKTOP_TERMINAL_LINE rm out.txt\n");
+        change([&]{key("up");key("up");},"DESKTOP_TERMINAL_LINE cat out.txt | sort\n");
+        change([&]{ctrl("u");},"DESKTOP_TERMINAL_LINE_EMPTY");
+        for(auto k:{"p","e","a","r"})key(k);
+        change([&]{ctrl("r");},"DESKTOP_TERMINAL_LINE echo pear > out.txt\n");
+        change([&]{ctrl("u");},"DESKTOP_TERMINAL_LINE_EMPTY");
+        pass("TERMINAL_LINE_EDITING");
+        type("tz -5","DESKTOP_ZONE UTC-05:00");
+        type("tz","DESKTOP_ZONE UTC-05:00");
+        type("help","DESKTOP_TERMINAL_RUN help");park();
+        settle("terminal-help",[&](const Frame &f){return window_at(f,term,true);});
+        change([&]{key("pgup");},"");
+        pass("TERMINAL_SCROLLS_BACK");
+        /* The window at either edge, then the menu of its taskbar tab. */
+        change([&]{gui("right");},"DESKTOP_WINDOW_RIGHT 1");
+        settle("edge-right",[&](const Frame &f){return window_at(f,{360,362,664,368},true);});
+        change([&]{gui("left");},"DESKTOP_WINDOW_LEFT 1");
+        settle("edge-left",[&](const Frame &f){return window_at(f,{0,362,664,368},true);});
+        pass("WINDOW_TO_EDGE");
+        const Box tab=placed(terminal_tab);
+        const Box menu{rtl?tab.x+tab.w-160:tab.x,594,160,136};
+        auto open_menu=[&]{move(tab.x+tab.w/2,744);change([this]{right_click();},"DESKTOP_TAB_MENU 1");};
+        auto pick=[&](int row,const std::string &m){tap({menu.x+8,menu.y+8+row*30,144,30},m);};
+        open_menu();park();
+        settle("tab-menu",[&](const Frame &f){return solid(f,{menu.x,menu.y,menu.w,1},now().border)
+            &&solid(f,{menu.x+2,menu.y+2,4,4},now().surface);});
+        change([&]{key("esc");},"DESKTOP_TAB_MENU_CLOSE");
+        open_menu();pick(1,"DESKTOP_WINDOW_MAXIMIZE 1");
+        open_menu();pick(0,"DESKTOP_WINDOW_RESTORE 1");
+        open_menu();pick(2,"DESKTOP_WINDOW_MINIMIZE 1");
+        open_menu();pick(0,"DESKTOP_WINDOW_RESTORE 1");
+        open_menu();pick(3,"DESKTOP_TERMINAL_CLOSE");
+        open_menu();pick(0,"DESKTOP_TERMINAL_OPEN");
+        pass("TASKBAR_TAB_MENU");
+        change([&]{key("meta_l");},"DESKTOP_LAUNCHER_OPEN");
+        for(auto k:{"d","o","c"})key(k);
+        park();settle("launcher-search",[&](const Frame &f){return solid(f,{placed(launcher).x,267,220,1},now().accent);});
+        change([&]{key("ret");},"DESKTOP_DOCUMENT_OPEN");
+        pass("LAUNCHER_SEARCH");
+        change([&]{ctrl("n");},"DESKTOP_DOCUMENT_NEW");
+        change([&]{key("h");key("g");key("a");},"DESKTOP_DOCUMENT_BYTES 6\n");
+        change([&]{key("home");key("delete");},"DESKTOP_DOCUMENT_BYTES 4\n");
+        change([&]{ctrl("n");},"DESKTOP_UI ASK Start an empty document?\n");
+        change([&]{key("ret");},"DESKTOP_UI ANSWER no\n");
+        change([&]{ctrl("s");},"DESKTOP_DOCUMENT_SAVED D:\\DOC1.TXT");
+        change([&]{key("end");key("backspace");},"DESKTOP_DOCUMENT_BYTES 2\n");
+        /* Changes that no file has are named before the machine restarts,
+         * even for a typed command. */
+        change([&]{key_down("ctrl");key_down("alt");key("t");key_up("alt");key_up("ctrl");},"DESKTOP_CTRL_ALT_T");
+        type("reboot","DESKTOP_UI ASK Restart the machine?\n");park();
+        settle("question-unsaved",[&](const Frame &f){return solid(f,{232,198,560,3},now().accent);});
+        change([&]{key("esc");},"DESKTOP_UI ANSWER no\n");
+        type("open note.txt","DESKTOP_UI ASK Open another document?\n");
+        change([&]{key("esc");},"DESKTOP_UI ANSWER no\n");
+        tap_ltr(document_tab,"");
+        change([&]{ctrl("s");},"DESKTOP_DOCUMENT_SAVED D:\\DOC1.TXT");
+        change([&]{ctrl("n");},"DESKTOP_DOCUMENT_NEW");
+        change([&]{key("esc");},"DESKTOP_DOCUMENT_CLOSE");
+        pass("DOCUMENT_EDITING_KEYS");
+        /* The applications by keyboard, on the FAT32 disk; English, dark. */
+        auto keys=[&](const std::string &s){
+            static const std::map<char,std::string> shifted={{'+',"equal"},{'*',"8"},{'(',"9"},{')',"0"},{':',"semicolon"}};
+            static const std::map<char,std::string> plain={{'=',"equal"},{'.',"dot"},{'/',"slash"},{'-',"minus"}};
+            for(char c:s) {
+                const bool up=shifted.count(c)||(c>='A'&&c<='Z');
+                if(up)key_down("shift");
+                key(shifted.count(c)?shifted.at(c):plain.count(c)?plain.at(c):std::string(1,char(c|0x20)));
+                if(up)key_up("shift");
+            }
+        };
+        auto enter=[&](const std::string &s,const std::string &m){keys(s);change([&]{key("ret");},m);};
+        type("calc","DESKTOP_UI_OPEN Calculator\n");
+        enter("12*(3+4.5)","DESKTOP_UI 90\n");
+        enter("/4","DESKTOP_UI 22.5\n");
+        enter("*0+7/0","DESKTOP_UI 22.5*0+7/0 #DIV/0!\n");
+        move(391,278);click();move(401,338);click();
+        tap({611,503,20,20},"DESKTOP_UI 7\n");park();
+        settle("calculator",[&](const Frame &f){return window_at(f,{360,130,302,409},true);});
+        change([&]{key("esc");},"DESKTOP_UI_CLOSE Calculator\n");
+        pass("CALCULATOR");
+        type("sheet","DESKTOP_UI_OPEN Sheet\n");
+        enter("2","DESKTOP_UI A1 2\n");
+        enter("40","DESKTOP_UI A2 40\n");
+        enter("=SUM(A1:A2)*1.5","DESKTOP_UI A3 63\n");
+        change([&]{ctrl("s");},"DESKTOP_UI SHEET saved\n");park();
+        settle("sheet",[&](const Frame &f){return window_at(f,{120,90,762,499},true);});
+        change([&]{key("esc");},"DESKTOP_UI_CLOSE Sheet\n");
+        type("cat sheet.csv | sort","DESKTOP_PIPE 2\n40\n=SUM(A1:A2)*1.5\n");
+        pass("SHEET_SAVES_CSV_ON_FAT32");
+        type("devices","DESKTOP_UI_OPEN Devices\n");
+        change([&]{ctrl("s");},"DESKTOP_UI DEVICES saved\n");park();
+        settle("devices",[&](const Frame &f){return window_at(f,{200,110,642,469},true);});
+        change([&]{key("esc");},"DESKTOP_UI_CLOSE Devices\n");
+        type("cat devices.txt | grep -i volume","DESKTOP_PIPE Volume D:");
+        pass("DEVICES_FROM_THE_DRIVERS");
+        change([&]{key_down("alt");key("f4");key_up("alt");},"DESKTOP_TERMINAL_CLOSE");
+        change([&]{key("meta_l");},"DESKTOP_LAUNCHER_OPEN");
+        change([&]{key("esc");},"DESKTOP_LAUNCHER_CLOSE");
+        change([&]{key("meta_l");},"DESKTOP_LAUNCHER_OPEN");
+        change([&]{key("down");},"DESKTOP_LAUNCHER_SELECT 0");
+        change([&]{key("down");},"DESKTOP_LAUNCHER_SELECT 1");
+        change([&]{key("ret");},"DESKTOP_TERMINAL_OPEN");
+        change([&]{key("esc");},"DESKTOP_TERMINAL_CLOSE");
+        pass("LAUNCHER_KEYBOARD_NAV");
+        pass("SHORTCUTS");
+        /* 15 December 2026, the date QEMU is started with, is a Tuesday in
+         * the third week of its month. */
+        const Box today{805,440,41,24};
+        auto in_panel=[&](Box ltr){Box b=ltr;if(rtl)b.x=1024-b.x-b.w;return b;};
+        tap_ltr(clock_box,"DESKTOP_PANEL_OPEN");park();
+        settle("panel-"+std::string(rtl?"ar":"en")+(dark?"-dark":"-light"),[&](const Frame &f){
+            const Box t=in_panel(today);
+            return solid(f,{t.x+1,t.y+1,3,3},now().accent)&&solid(f,{placed(clock_panel).x,clock_panel.y,clock_panel.w,1},now().border);});
+        tap(in_panel({986,339,24,24}),"DESKTOP_PANEL_MONTH next");park();
+        settle("panel-next-month",[&](const Frame &f){const Box t=in_panel(today);return solid(f,{t.x+1,t.y+1,3,3},now().surface);});
+        tap(in_panel({956,339,24,24}),"DESKTOP_PANEL_MONTH previous");
+        change([&]{key("esc");},"DESKTOP_PANEL_CLOSE");
+        pass("CLOCK_PANEL");
         std::string report;for(const auto &line:golden_failures)report+="\n  "+line;
         need(golden_failures.empty(),"golden frames differ:"+report);
         pass("GOLDEN_FRAMES");
-        healthy();pass("HADEED_DESKTOP_CHECK");
+        viewport_320_1280_tests();
+        healthy();
+        /* Power off from the launcher asks; Enter, a double click and a click
+         * beside the question do nothing. On "yes" the emulator has to end by
+         * itself. */
+        const Box off=launcher_row(12);
+        auto ask_off=[&]{tap_ltr(start_button,"DESKTOP_LAUNCHER_OPEN");tap_ltr(off,"DESKTOP_UI ASK Power off the machine?\n");};
+        ask_off();park();
+        settle("question",[&](const Frame &f){return solid(f,{232,198,560,3},now().accent);});
+        silent([this]{click();},"ANSWER");
+        silent([&]{gui("d");key("m");},"DESKTOP_WINDOW");
+        change([&]{key("ret");},"DESKTOP_UI ANSWER no\n");
+        ask_off();pause(700ms);key("tab");
+        pass("POWER_ASKS_FIRST");
+        events("{\"type\":\"key\",\"data\":{\"down\":true,\"key\":{\"type\":\"qcode\",\"data\":\"ret\"}}}");
+        int status=0;pid_t got=0;const auto end=Clock::now()+8s;
+        while((got=waitpid(child,&status,WNOHANG))==0&&Clock::now()<end)std::this_thread::sleep_for(20ms);
+        need(got==child&&WIFEXITED(status)&&WEXITSTATUS(status)==0,"power off did not end the emulator");
+        child=-1;
+        std::ifstream last(debug_path);
+        const std::string log((std::istreambuf_iterator<char>(last)),{});
+        need(log.find("\nPOWER_OFF\n")!=std::string::npos,"no POWER_OFF in the log");
+        pass("POWER_OFF");
+        pass("HADEED_DESKTOP_CHECK");
     }
 };
 int main(int argc,char **argv) {

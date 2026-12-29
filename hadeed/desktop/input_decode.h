@@ -30,12 +30,15 @@ struct input_key_event {
     unsigned char locks;     /* INPUT_LOCK_* after this event */
 };
 
-/* dy grows downwards, as screen rows do. edge is set when buttons differ
- * from the packet before, so the consumer can stop at each click. */
+/* dy grows downwards, as screen rows do. When absolute is set, dx and dy are
+ * normalized screen coordinates in 0..INPUT_ABS_MAX. edge is set when buttons
+ * differ from the packet before, so the consumer can stop at each click. */
+#define INPUT_ABS_MAX 32767
 struct input_mouse_packet {
     int dx, dy;
     unsigned char buttons;
     unsigned char edge;
+    unsigned char absolute;
 };
 
 /* Per USB keyboard: the last accepted boot report. */
@@ -85,12 +88,48 @@ void input_queue_ps2_resync(struct input_queue *queue, int mouse);
 void input_queue_hid_keyboard(struct input_queue *queue,
                               struct input_hid_keyboard *device,
                               const unsigned char *report, unsigned len);
+/* Pointer movement and buttons (bit 0 left, 1 right, 2 middle) already read
+ * from a report. */
+void input_queue_mouse(struct input_queue *queue, int dx, int dy, unsigned buttons);
+/* Absolute pointer coordinates in 0..INPUT_ABS_MAX and buttons (bits 0..2). */
+void input_queue_mouse_abs(struct input_queue *queue, int abs_x, int abs_y, unsigned buttons);
 /* A USB boot mouse report: buttons, dx, dy (signed bytes). */
 void input_queue_hid_mouse(struct input_queue *queue,
                            const unsigned char *report, unsigned len);
 
 int input_queue_pop_key(struct input_queue *queue, struct input_key_event *event);
 int input_queue_pop_mouse(struct input_queue *queue, struct input_mouse_packet *packet);
+
+/* Applies queued mouse packets to state in order, clamping the pointer to
+ * width by height after each packet, and stops at the first button edge in
+ * bits 0..2 so the motion queued after it stays for the next poll. The
+ * caller resets state->pressed and state->released before calling, as
+ * desktop_input_poll does; the edges of this drain accumulate into them. */
+static inline void input_queue_drain_mouse(struct input_queue *queue,
+                                           struct desktop_input *state,
+                                           unsigned width, unsigned height)
+{
+    struct input_mouse_packet packet;
+    while (input_queue_pop_mouse(queue, &packet)) {
+        if (packet.absolute) {
+            const int ax = packet.dx < 0 ? 0 : packet.dx > INPUT_ABS_MAX ? INPUT_ABS_MAX : packet.dx;
+            const int ay = packet.dy < 0 ? 0 : packet.dy > INPUT_ABS_MAX ? INPUT_ABS_MAX : packet.dy;
+            state->x = width > 1U ? (int)((unsigned long)ax * (width - 1U) / INPUT_ABS_MAX) : 0;
+            state->y = height > 1U ? (int)((unsigned long)ay * (height - 1U) / INPUT_ABS_MAX) : 0;
+        } else {
+            state->x += packet.dx;
+            state->y += packet.dy;
+        }
+        if (state->x < 0) state->x = 0;
+        if (state->y < 0) state->y = 0;
+        if ((unsigned)state->x >= width) state->x = (int)width - 1;
+        if ((unsigned)state->y >= height) state->y = (int)height - 1;
+        state->pressed |= packet.buttons & ~state->buttons;
+        state->released |= state->buttons & ~packet.buttons;
+        state->buttons = packet.buttons;
+        if ((state->pressed | state->released) & 7U) break;
+    }
+}
 
 /* US layout character for a press, honouring Shift, Caps Lock and Num Lock:
  * printable ASCII, '\b' or '\n'; 0 for releases, keys with no character
@@ -100,5 +139,8 @@ char input_key_char(const struct input_key_event *event);
  * keypad arrows with Num Lock off) repeat; the other commands fire once per
  * physical press. While GUI is held only GUI+Up and GUI+Down mean anything. */
 unsigned input_key_command(const struct input_key_event *event);
+/* 1 when the event releases a GUI key that was pressed with no other key in
+ * between. *alone starts at 0 and is kept by the caller. */
+int input_key_tap(int *alone, const struct input_key_event *event);
 
 #endif

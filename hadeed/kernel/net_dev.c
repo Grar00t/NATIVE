@@ -1,7 +1,9 @@
 /* Copyright (c) 2026 Sulaiman Alshammari. MIT. */
 #include "net_dev.h"
+#include "tls.h"
 
 #include "e1000.h"
+#include "rtl8168.h"
 #include "hw_io.h"
 #include "virtio_net.h"
 
@@ -12,6 +14,7 @@
 #define SELF_TEST_ECHO_IDENT 0x4844U
 #define PING_IDENT 0x4850U
 #define DHCP_WAIT_MS 20000U        /* longer than the client's 1+2+4+8 s of tries */
+#define RELEASE_ARP_MS 1000U
 #define DNS_WAIT_MS 15000U
 #define HTTP_WAIT_MS (HTTP_TIMEOUT_MS + 1000U)
 /* Test-only forwarders that the net-stack-boot target sets up with QEMU
@@ -28,7 +31,6 @@ static dhcp_client_t g_dhcp;
 static tcp_stack_t g_tcp;
 static dns_query_t g_dns;
 static http_get_t g_http;
-static uint16_t g_dns_id = 1U;
 
 static uint32_t now_ms(void) { return g_clock ? g_clock() : 0U; }
 
@@ -41,6 +43,18 @@ static uint32_t boot_seed(void)
     uint32_t seed = lo ^ (hi * 2654435761U);
     for (unsigned i = 0; i < NET_MAC_LEN; ++i) seed = seed * 31U + g_iface.mac[i];
     return seed;
+}
+
+/* For DNS ids and ports: the time stamp counter at each call, mixed into what
+ * came before (the SplitMix64 finalizer). Not a cryptographic generator. */
+static uint32_t next_random(void)
+{
+    static uint64_t state;
+    state += ((uint64_t)boot_seed() << 32 | boot_seed()) ^ 0x9e3779b97f4a7c15ULL;
+    uint64_t z = state;
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+    return (uint32_t)((z ^ (z >> 31)) >> 16);
 }
 
 static void debug_mac(const uint8_t *mac)
@@ -63,9 +77,9 @@ static void debug_ipv4(uint32_t ip)
 
 int net_dev_probe(void)
 {
-    struct pci_device devs[32];
-    const int n = pci_scan(pci_cfg_read32, 0, devs, 32);
-    const int stored = n < 0 ? 0 : (n < 32 ? n : 32);
+    static struct pci_device devs[64];
+    const int n = pci_scan(pci_cfg_read32, 0, devs, 64);
+    const int stored = n < 0 ? 0 : (n < 64 ? n : 64);
     uint8_t mac[NET_MAC_LEN];
     for (int i = 0; i < stored && !g_driver; ++i) {
         const struct pci_device *d = &devs[i];
@@ -79,6 +93,15 @@ int net_dev_probe(void)
             rc = virtio_net_init(d, mac);
             if (rc == 0)
                 g_driver = &virtio_net_driver;
+        } else if (d->vendor == PCI_VENDOR_VIRTIO &&
+                   d->device == PCI_DEVICE_VIRTIO_NET_MODERN) {
+            rc = virtio_net_modern_init(d, mac);
+            if (rc == 0)
+                g_driver = &virtio_net_modern_driver;
+        } else if (d->vendor == PCI_VENDOR_REALTEK && d->device == PCI_DEVICE_RTL8168) {
+            rc = rtl8168_init(d, mac);
+            if (rc == 0)
+                g_driver = &rtl8168_driver;
         } else {
             continue;
         }
@@ -120,13 +143,21 @@ void net_dev_poll(void)
     const uint32_t now = now_ms();
     const uint64_t rx = g_iface.rx_frames, tx = g_iface.tx_frames;
     const uint32_t ip = g_iface.ip;
+    /* A card needs seconds after its reset to agree on a speed, and cables
+     * come and go. */
+    const bool link = g_driver->link_up();
+    const bool link_changed = link != g_iface.link_up;
+    g_iface.link_up = link;
+    if (link_changed)
+        hw_debug_str(link ? "NET_LINK up\n" : "NET_LINK down\n");
     net_set_time(&g_iface, now);
     (void)g_driver->poll(&g_iface);
     dhcp_tick(&g_dhcp, &g_iface, now);
     tcp_tick(&g_tcp, now);
     dns_tick(&g_dns, &g_iface, now);
     http_get_tick(&g_http, now);
-    if (g_iface.rx_frames != rx || g_iface.tx_frames != tx || g_iface.ip != ip)
+    if (g_iface.rx_frames != rx || g_iface.tx_frames != tx || g_iface.ip != ip ||
+        link_changed)
         net_object_sync(&g_iface);
 }
 
@@ -179,12 +210,16 @@ int net_dev_dhcp(void)
     return g_dhcp.state == DHCP_BOUND ? 0 : -1;
 }
 
-void net_dev_release(void)
+bool net_dev_release(void)
 {
     if (!g_driver)
-        return;
-    dhcp_stop(&g_dhcp, &g_iface);
+        return false;
+    /* The release is one datagram: learn the server's address first. */
+    if (g_dhcp.server_id)
+        (void)net_dev_ping(g_dhcp.server_id, 1U, RELEASE_ARP_MS);
+    const bool told = dhcp_stop(&g_dhcp, &g_iface);
     net_object_sync(&g_iface);
+    return told;
 }
 
 static bool dns_settled(void)
@@ -200,7 +235,7 @@ dns_failure_t net_dev_resolve(const char *name, bool over_tcp, uint32_t *ip)
         return DNS_FAIL_NONE;
     if (!g_driver)
         return DNS_FAIL_NO_SERVER;
-    if (!dns_start(&g_dns, &g_iface, &g_tcp, name, g_dns_id++, over_tcp, now_ms()))
+    if (!dns_start(&g_dns, &g_iface, &g_tcp, name, next_random(), over_tcp, now_ms()))
         return g_dns.failure;
     if (!wait_for(dns_settled, DNS_WAIT_MS))
         dns_cancel(&g_dns, &g_iface);
@@ -235,7 +270,10 @@ int net_dev_ping(uint32_t ip, uint16_t seq, uint32_t timeout_ms)
     }
     if (rc != NET_OK)
         return -1;
-    const uint32_t left = timeout_ms - (now_ms() - start);
+    const uint32_t elapsed = now_ms() - start;
+    if (elapsed >= timeout_ms)
+        return -1;
+    const uint32_t left = timeout_ms - elapsed;
     if (!wait_for(ping_answered, left))
         return -1;
     return (int)(now_ms() - start);
@@ -258,6 +296,14 @@ http_failure_t net_dev_fetch(uint32_t ip, uint16_t port, const char *host, const
     if (response)
         *response = &g_http.response;
     return g_http.state == HTTP_DONE ? HTTP_FAIL_NONE : g_http.failure;
+}
+
+int net_dev_https_get(uint32_t ip, uint16_t port, const char *host, const char *path,
+                      uint8_t *body, size_t cap, size_t *out_len, uint32_t *out_status)
+{
+    if (!g_driver || !g_iface.ip) return -1;
+    return tls_https_get(&g_tcp, net_dev_poll, now_ms, ip, port ? port : 443U,
+                         host, path, body, cap, out_len, out_status);
 }
 
 int net_dev_self_test(void)

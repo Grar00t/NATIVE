@@ -11,10 +11,10 @@ SECTIONS
     . = 0x00100000;
     .text : ALIGN(16) {
         KEEP(*(.text.entry))
-        EXCLUDE_FILE(*kernel_apic.o *kernel_xhci_hid.o *kernel_nvme_ahci.o) *(.text*)
+        EXCLUDE_FILE(*kernel_apic.o *kernel_memory.o *kernel_xhci_hid.o *kernel_nvme_ahci.o) *(.text*)
     } :text
     .rodata : ALIGN(16) {
-        EXCLUDE_FILE(*kernel_apic.o *kernel_xhci_hid.o *kernel_nvme_ahci.o) *(.rodata*)
+        EXCLUDE_FILE(*kernel_apic.o *kernel_memory.o *kernel_xhci_hid.o *kernel_nvme_ahci.o) *(.rodata*)
     } :text
     .data : ALIGN(16) { *(.data*) } :data
     .bss (NOLOAD) : ALIGN(16) { __bss_start = .; *(COMMON) *(.bss*) } :data
@@ -26,6 +26,9 @@ SECTIONS
     /* Hardware drivers live outside the boot-critical 8 KiB window. */
     .hwdrivers : ALIGN(16) {
         *kernel_apic.o(.text* .rodata*)
+        *kernel_memory.o(.text*)
+        KEEP(*kernel_memory.o(.rodata.m4))
+        *kernel_memory.o(.rodata*)
         *kernel_xhci_hid.o(.text* .rodata*)
         *kernel_nvme_ahci.o(.text* .rodata*)
     } :hwdrv

@@ -359,25 +359,20 @@ static uint32_t hook_protect_memory(void *ctx, uint64_t addr, uint64_t size,
 #endif
 
 static const win32_platform_hooks_t g_e2e_hooks = {
-    NULL,
-    hook_log_text,
-    hook_console_write,
-    hook_file_read,
-    hook_fb_fill_rect,
-    hook_fb_blit_pixels,
-    hook_fb_text_out,
-    hook_fb_width,
-    hook_fb_height,
-    NULL,
-    NULL,
-    NULL,  /* tick_ms: virtual clock, deterministic guest timing */
-    NULL,  /* unix_ms */
-    NULL,  /* sleep_ms */
-    hook_console_read,  /* console_read: canned line, then EOF */
+    .ctx = NULL,
+    .log_text = hook_log_text,
+    .console_write = hook_console_write,
+    .file_read = hook_file_read,
+    .fb_fill_rect = hook_fb_fill_rect,
+    .fb_blit_pixels = hook_fb_blit_pixels,
+    .fb_text_out = hook_fb_text_out,
+    .fb_width = hook_fb_width,
+    .fb_height = hook_fb_height,
+    .console_read = hook_console_read,
 #ifdef PE_FREESTANDING
-    hook_protect_memory  /* ELF page-table backend above */
+    .protect_memory = hook_protect_memory,
 #else
-    win32_host_protect_memory
+    .protect_memory = win32_host_protect_memory,
 #endif
 };
 
@@ -529,13 +524,16 @@ static int run_gui_case(const uint8_t *pe, size_t size, int sse_enabled,
     if (win32_run_pe_image(&rt, &code) != ERR_OK) return 24;
     if (code != 0ULL) return 25;
 
-    /* Verify clipped rect (-10, 10, 110, 70) in window at (100, 80):
-       outside window left edge x=99 must stay E2E_BG_ABGR, inside x=100,y=90 must be 0xFF2030C0. */
-    if (OLIVEC_PIXEL(g_e2e_canvas, 99, 90) != E2E_BG_ABGR) return 26;
-    if (OLIVEC_PIXEL(g_e2e_canvas, 100, 90) != 0xFF2030C0U) return 27;
-    if (OLIVEC_PIXEL(g_e2e_canvas, 209, 149) != 0xFF2030C0U) return 28;
+    /* The window is at (100, 80); its frame puts the client area at (101, 111).
+       The filled rect (-10, 10, 110, 70) is clipped there: the frame and what is
+       left of it keep their pixels. */
+    enum { CX = 100 + 1, CY = 80 + 1 + 30 };
+    if (OLIVEC_PIXEL(g_e2e_canvas, 99, CY + 10) != E2E_BG_ABGR) return 26;
+    if (OLIVEC_PIXEL(g_e2e_canvas, 100, CY + 10) == 0xFF2030C0U) return 26;
+    if (OLIVEC_PIXEL(g_e2e_canvas, CX, CY + 10) != 0xFF2030C0U) return 27;
+    if (OLIVEC_PIXEL(g_e2e_canvas, CX + 109, CY + 69) != 0xFF2030C0U) return 28;
 
-    /* Decode QOI fixture with Hadeed media_decode and verify pixel-for-pixel match with BitBlt at (300, 120). */
+    /* Decode QOI fixture with Hadeed media_decode and verify pixel-for-pixel match with BitBlt at client (200, 40). */
     uint8_t qoi[14 + 48 * 2 * 5 + 8];
     size_t qoi_len = 0U;
     build_qoi_fixture(qoi, &qoi_len);
@@ -549,16 +547,16 @@ static int run_gui_case(const uint8_t *pe, size_t size, int sse_enabled,
     }
     for (int y = 0; y < 48; ++y) {
         for (int x = 0; x < 64; ++x) {
-            if (OLIVEC_PIXEL(g_e2e_canvas, 300 + x, 120 + y) != qoi_pixels[y * 64 + x]) {
+            if (OLIVEC_PIXEL(g_e2e_canvas, CX + 200 + x, CY + 40 + y) != qoi_pixels[y * 64 + x]) {
                 return 31;
             }
         }
     }
 
-    /* Verify BiDi TextOutA painted ink pixels inside the text bounding region (124..420, 220..248). */
+    /* Verify BiDi TextOutA painted ink pixels inside the text bounding region. */
     size_t ink_pixels = 0U;
-    for (int y = 220; y < 248; ++y) {
-        for (int x = 124; x < 420; ++x) {
+    for (int y = CY + 140; y < CY + 168; ++y) {
+        for (int x = CX + 24; x < CX + 320; ++x) {
             if (OLIVEC_PIXEL(g_e2e_canvas, x, y) != 0xFFF0EAE6U) {
                 ++ink_pixels;
             }

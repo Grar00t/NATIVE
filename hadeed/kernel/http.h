@@ -30,6 +30,7 @@ typedef struct {
     bool headers_done;
     bool have_length;
     bool malformed;
+    bool coded;                     /* a Transfer-Encoding this client cannot undo */
     bool body_truncated;            /* body longer than the caller's buffer */
     size_t content_length;
     size_t header_bytes;
@@ -43,7 +44,7 @@ typedef struct {
 } http_response_t;
 
 void http_response_init(http_response_t *r, uint8_t *body, size_t cap);
-/* False once the response is malformed. */
+/* False once the response is malformed, or coded. */
 bool http_response_feed(http_response_t *r, const uint8_t *data, size_t len);
 /* Whether the whole response has arrived; eof is the server's close. */
 bool http_response_complete(const http_response_t *r, bool eof);
@@ -51,7 +52,7 @@ bool http_response_complete(const http_response_t *r, bool eof);
 typedef enum { HTTP_IDLE = 0, HTTP_CONNECTING, HTTP_EXCHANGING, HTTP_DONE, HTTP_FAILED } http_state_t;
 typedef enum {
     HTTP_FAIL_NONE = 0, HTTP_FAIL_ARGUMENT, HTTP_FAIL_CONNECT, HTTP_FAIL_RESET,
-    HTTP_FAIL_TIMEOUT, HTTP_FAIL_MALFORMED
+    HTTP_FAIL_TIMEOUT, HTTP_FAIL_MALFORMED, HTTP_FAIL_CODED
 } http_failure_t;
 
 typedef struct {

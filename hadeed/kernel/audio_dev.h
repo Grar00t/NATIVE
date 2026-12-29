@@ -35,4 +35,24 @@ void audio_dev_pump(void);
 /* Plays a 441 Hz square wave for half a second. 0 when the device took it. */
 int audio_dev_self_test(void);
 
+/* Non-blocking synthesized system cues routed through the active output. */
+typedef enum {
+    AUDIO_CUE_BOOT = 0,
+    AUDIO_CUE_MENU,
+    AUDIO_CUE_OPEN,
+    AUDIO_CUE_ERROR
+} audio_cue_t;
+void audio_dev_play_cue(audio_cue_t cue);
+
+/* Real microphone/input capture (no mock data; unavailable without hardware). */
+bool audio_dev_has_capture(void);
+bool audio_dev_mic_enabled(void);
+int audio_dev_set_mic(bool enabled);
+bool audio_dev_mic_monitor(void);
+void audio_dev_set_mic_monitor(bool enabled);
+unsigned audio_dev_mic_level(void);
+uint64_t audio_dev_captured_frames(void);
+uint32_t audio_dev_rx_overruns(void);
+audio_ring_t *audio_dev_rx_ring(void);
+
 #endif /* HADEED_KERNEL_AUDIO_DEV_H */

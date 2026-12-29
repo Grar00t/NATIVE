@@ -72,6 +72,30 @@ int main(void)
     rtc_format_time(&t, text); EXPECT(strcmp(text, "09:42:07") == 0, "time format");
     rtc_format_date(&t, text); EXPECT(strcmp(text, "2026-12-15 Tue") == 0, "date format");
 
+    static const struct { struct rtc_time from; int by; const char *date, *time; } moves[] = {
+        {{2026, 12, 21, 23, 42, 5}, 180, "2026-12-22 Tue", "02:42:05"},
+        {{2026, 12, 31, 21, 0, 0}, 180, "2027-01-01 Fri", "00:00:00"},
+        {{2028, 2, 28, 22, 30, 0}, 330, "2028-02-29 Tue", "04:00:00"},
+        {{2027, 1, 1, 0, 0, 0}, -1, "2026-12-31 Thu", "23:59:00"},
+        {{2028, 3, 1, 4, 59, 0}, -300, "2028-02-29 Tue", "23:59:00"},
+        {{2026, 12, 15, 9, 42, 7}, 0, "2026-12-15 Tue", "09:42:07"}};
+    for (unsigned i = 0; i < sizeof moves / sizeof moves[0]; ++i) {
+        t = moves[i].from;
+        rtc_shift(&t, moves[i].by);
+        rtc_format_date(&t, text); EXPECT(strcmp(text, moves[i].date) == 0, "zone date");
+        rtc_format_time(&t, text); EXPECT(strcmp(text, moves[i].time) == 0, "zone time");
+    }
+    int zone = 1;
+    EXPECT(rtc_parse_zone("+3", &zone) && zone == 180, "zone +3");
+    EXPECT(rtc_parse_zone("-3:30", &zone) && zone == -210, "zone -3:30");
+    EXPECT(rtc_parse_zone("0", &zone) && zone == 0, "zone 0");
+    EXPECT(rtc_parse_zone("+14:00", &zone) && zone == 840, "last zone");
+    static const char *const wrong[] = {"", "+", "+15", "-12:30", "+3:", "+3:5", "+3:60", "+3x", "riyadh", "+123"};
+    for (unsigned i = 0; i < sizeof wrong / sizeof wrong[0]; ++i)
+        EXPECT(!rtc_parse_zone(wrong[i], &zone), wrong[i]);
+    rtc_format_zone(180, text); EXPECT(strcmp(text, "UTC+03:00") == 0, "zone name");
+    rtc_format_zone(-210, text); EXPECT(strcmp(text, "UTC-03:30") == 0, "western zone name");
+
     if (failures) return 1;
     printf("RTC_TEST=PASS cases=%d\n", cases);
     return 0;

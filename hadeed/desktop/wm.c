@@ -73,6 +73,37 @@ void wm_init(struct wm *manager, int width, int height, int taskbar_y)
     }
 }
 
+static void clamp_rect_to_workspace(const struct wm *m, struct wm_rect *r)
+{
+    if (r->w < 0) r->w = 0;
+    if (r->h < 0) r->h = 0;
+    if (r->w > m->screen_width) r->w = m->screen_width;
+    if (r->h > m->taskbar_y) r->h = m->taskbar_y;
+    if (r->x < 0) r->x = 0;
+    if (r->y < 0) r->y = 0;
+    if ((int64_t)r->x + r->w > m->screen_width) r->x = m->screen_width - r->w;
+    if ((int64_t)r->y + r->h > m->taskbar_y) r->y = m->taskbar_y - r->h;
+}
+
+void wm_resize(struct wm *manager, int width, int height, int taskbar_y)
+{
+    if (!manager || width <= 0 || height <= 0 || taskbar_y <= 0 || taskbar_y > height)
+        return;
+    manager->screen_width = width;
+    manager->screen_height = height;
+    manager->taskbar_y = taskbar_y;
+    for (uint32_t i = 0; i < manager->count; ++i) {
+        struct wm_window *w = &manager->windows[i];
+        if (!w->open) continue;
+        clamp_rect_to_workspace(manager, &w->restore_bounds);
+        if (w->mode == WM_MAXIMIZED) {
+            w->bounds = (struct wm_rect){0, 0, width, taskbar_y};
+        } else {
+            clamp_rect_to_workspace(manager, &w->bounds);
+        }
+    }
+}
+
 int wm_create(struct wm *manager, uint32_t id, struct wm_rect bounds)
 {
     if (!valid_manager(manager) || !fits(manager, &bounds) ||
@@ -184,7 +215,12 @@ int wm_move(struct wm *manager, uint32_t id, struct wm_rect bounds)
 
 static void mirror_rect(const struct wm *m, struct wm_rect *r)
 {
-    if (r->w > 0) r->x = m->screen_width - (r->x + r->w);
+    if (r->w > 0) {
+        int64_t nx = (int64_t)m->screen_width - ((int64_t)r->x + r->w);
+        if (nx < INT32_MIN) nx = INT32_MIN;
+        if (nx > INT32_MAX) nx = INT32_MAX;
+        r->x = (int)nx;
+    }
 }
 
 void wm_mirror(struct wm *manager)

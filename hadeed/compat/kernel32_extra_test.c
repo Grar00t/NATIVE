@@ -26,6 +26,52 @@ static win32_api_fn_t find_api(const win32_export_entry_t *tbl, size_t count, co
     return NULL;
 }
 
+/* Mutex and event calls with the arguments the Win32 prototypes take. */
+typedef struct {
+    uint32_t n_length;
+    uint32_t reserved0;
+    uint64_t security_descriptor;
+    int32_t  inherit_handle;
+    uint32_t reserved1;
+} test_security_attributes_t;
+
+static uint64_t t_mutex_a(win32_api_fn_t fn, const void *sa, int owner, const char *name)
+{
+    const uint64_t a[3] = { (uint64_t)(uintptr_t)sa, (uint64_t)owner, (uint64_t)(uintptr_t)name };
+    return fn(a);
+}
+
+static uint64_t t_mutex_w(win32_api_fn_t fn, int owner, const uint16_t *name)
+{
+    const uint64_t a[3] = { 0ULL, (uint64_t)owner, (uint64_t)(uintptr_t)name };
+    return fn(a);
+}
+
+static uint64_t t_event_a(win32_api_fn_t fn, const void *sa, int manual, int initial, const char *name)
+{
+    const uint64_t a[4] = { (uint64_t)(uintptr_t)sa, (uint64_t)manual, (uint64_t)initial,
+                            (uint64_t)(uintptr_t)name };
+    return fn(a);
+}
+
+static uint64_t t_event_w(win32_api_fn_t fn, int manual, int initial, const uint16_t *name)
+{
+    const uint64_t a[4] = { 0ULL, (uint64_t)manual, (uint64_t)initial, (uint64_t)(uintptr_t)name };
+    return fn(a);
+}
+
+static uint32_t t_wait(win32_api_fn_t fn, uint64_t h, uint32_t ms)
+{
+    const uint64_t a[2] = { h, (uint64_t)ms };
+    return (uint32_t)fn(a);
+}
+
+static uint64_t t_h1(win32_api_fn_t fn, uint64_t h)
+{
+    const uint64_t a[1] = { h };
+    return fn(a);
+}
+
 static int wide_equals_ascii(const uint16_t *w, const char *s)
 {
     size_t i = 0U;
@@ -57,8 +103,13 @@ static size_t widen_ascii(const char *s, uint16_t *out, size_t cap)
     return i;
 }
 
+static size_t g_console_bytes; /* since the test cleared it */
+static unsigned g_console_bad; /* writes that do not start with a character */
+
 static void test_console_write(void *ctx, int is_stderr, const char *data, size_t len)
 {
+    g_console_bytes += len;
+    g_console_bad += (len > 0U && ((uint8_t)data[0] & 0xC0U) == 0x80U) ? 1U : 0U;
     (void)ctx;
     if (len >= sizeof(g_console_capture)) {
         len = sizeof(g_console_capture) - 1U;
@@ -116,6 +167,202 @@ static uint64_t test_tick_ms(void *ctx) { (void)ctx; return g_fake_tick_ms++; }
 static uint64_t test_unix_ms(void *ctx) { (void)ctx; return 1700000000000ULL; }
 static void test_sleep_ms(void *ctx, uint32_t ms) { (void)ctx; g_fake_tick_ms += ms; }
 
+/* Scripted platform input for the user32 queue tests. */
+typedef struct { uint32_t msg; uint64_t wp; int64_t lp; } test_event_t;
+static test_event_t g_test_events[16];
+static size_t g_test_events_n;
+static size_t g_test_events_pos;
+static int g_test_wait_event;
+
+/* A guest window procedure that handles nothing. */
+__attribute__((ms_abi)) static uint64_t test_wndproc(uint64_t hwnd, uint64_t msg, uint64_t wp, uint64_t lp)
+{
+    size_t n = 0U;
+    const win32_export_entry_t *t = win32_user32_exports(&n);
+    const uint64_t args[4] = { hwnd, msg, wp, lp };
+    for (size_t i = 0U; i < n; ++i)
+        if (strcmp(t[i].proc_name, "DefWindowProcA") == 0) return t[i].fn(args);
+    return 0ULL;
+}
+
+static void test_push_event(uint32_t msg, uint64_t wp, int64_t lp)
+{
+    if (g_test_events_n < sizeof(g_test_events) / sizeof(g_test_events[0])) {
+        g_test_events[g_test_events_n].msg = msg;
+        g_test_events[g_test_events_n].wp = wp;
+        g_test_events[g_test_events_n].lp = lp;
+        ++g_test_events_n;
+    }
+}
+
+static int64_t test_point(int x, int y)
+{
+    return (int64_t)(((uint32_t)(uint16_t)(int16_t)y << 16) | (uint32_t)(uint16_t)(int16_t)x);
+}
+
+static int test_poll_input(void *ctx, uint32_t *out_msg, uint64_t *out_wp, int64_t *out_lp)
+{
+    (void)ctx;
+    if (g_test_events_pos >= g_test_events_n) {
+        return 0;
+    }
+    *out_msg = g_test_events[g_test_events_pos].msg;
+    *out_wp = g_test_events[g_test_events_pos].wp;
+    *out_lp = g_test_events[g_test_events_pos].lp;
+    ++g_test_events_pos;
+    return 1;
+}
+
+/* Delivers one key press ('X') the first time it is asked to wait, then
+ * reports that no more input can come. */
+static int test_wait_input(void *ctx)
+{
+    (void)ctx;
+    if (!g_test_wait_event) {
+        return 0;
+    }
+    g_test_wait_event = 0;
+    test_push_event(WIN32_WM_KEYDOWN, 0x58ULL, 0LL);
+    return 1;
+}
+
+/* A small disk for the file hooks. */
+#define MEM_FILES 4
+#define MEM_FILE_BYTES 65536U
+static struct { char name[260]; int exists; uint8_t data[MEM_FILE_BYTES]; size_t size; } g_mem_files[MEM_FILES];
+static unsigned g_mem_syncs;
+static unsigned g_mem_reads;
+/* The file_write hook: calls, the last call's arguments, and faults. At most
+ * g_mem_write_max bytes are written, then g_mem_write_error is returned. */
+static unsigned g_mem_writes;
+static uint64_t g_mem_write_offset;
+static size_t g_mem_write_size;
+static uint32_t g_mem_write_flags;
+static size_t g_mem_write_max;
+static uint32_t g_mem_write_error;
+static uint32_t g_mem_delete_error;
+
+static int mem_find(const char *path)
+{
+    for (int i = 0; i < MEM_FILES; ++i) {
+        if (g_mem_files[i].exists && w32_strieq(g_mem_files[i].name, path)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static uint32_t mem_file_read(void *ctx, const char *path, uint8_t *buf, size_t cap, size_t *out_size)
+{
+    const int i = mem_find(path);
+    (void)ctx;
+    ++g_mem_reads;
+    if (i < 0) {
+        return WIN32_ERROR_FILE_NOT_FOUND;
+    }
+    const size_t take = (cap < g_mem_files[i].size) ? cap : g_mem_files[i].size;
+    if (take > 0U) {
+        memcpy(buf, g_mem_files[i].data, take);
+    }
+    *out_size = g_mem_files[i].size;
+    return WIN32_ERROR_SUCCESS;
+}
+
+static uint32_t mem_file_create(void *ctx, const char *path)
+{
+    (void)ctx;
+    if (mem_find(path) >= 0) {
+        return WIN32_ERROR_FILE_EXISTS;
+    }
+    for (int i = 0; i < MEM_FILES; ++i) {
+        if (!g_mem_files[i].exists) {
+            (void)w32_strlcpy(g_mem_files[i].name, path, sizeof(g_mem_files[i].name));
+            g_mem_files[i].exists = 1;
+            g_mem_files[i].size = 0U;
+            return WIN32_ERROR_SUCCESS;
+        }
+    }
+    return WIN32_ERROR_ACCESS_DENIED;
+}
+
+/* fat32_write_file's rules. A write that does not fit changes nothing. */
+static uint32_t mem_file_write(void *ctx, const char *path, uint64_t offset,
+                               const uint8_t *data, size_t size, uint32_t flags,
+                               size_t *out_written)
+{
+    int i = mem_find(path);
+    ++g_mem_writes;
+    g_mem_write_offset = offset;
+    g_mem_write_size = size;
+    g_mem_write_flags = flags;
+    if (g_mem_write_error != WIN32_ERROR_SUCCESS && (size == 0U || g_mem_write_max == 0U)) {
+        return g_mem_write_error;
+    }
+    if (size > g_mem_write_max) {
+        size = g_mem_write_max;
+    }
+    if (i < 0 && (flags & WIN32_HOOK_WRITE_CREATE) == 0U) {
+        return WIN32_ERROR_FILE_NOT_FOUND;
+    }
+    if (i >= 0 && (flags & WIN32_HOOK_WRITE_EXCL) != 0U) {
+        return WIN32_ERROR_FILE_EXISTS;
+    }
+    size_t old = (i < 0 || (flags & WIN32_HOOK_WRITE_TRUNC) != 0U) ? 0U : g_mem_files[i].size;
+    if ((flags & WIN32_HOOK_WRITE_APPEND) != 0U) {
+        offset = old;
+    }
+    if (size > 0U && (offset > MEM_FILE_BYTES || size > MEM_FILE_BYTES - offset)) {
+        return WIN32_ERROR_NOT_ENOUGH_MEMORY;
+    }
+    if (i < 0) {
+        const uint32_t err = mem_file_create(ctx, path);
+        if (err != WIN32_ERROR_SUCCESS) {
+            return err;
+        }
+        i = mem_find(path);
+    }
+    g_mem_files[i].size = old;
+    if (size == 0U) {
+        return WIN32_ERROR_SUCCESS;
+    }
+    if (offset > old) {
+        memset(g_mem_files[i].data + old, 0, (size_t)offset - old);
+    }
+    memcpy(g_mem_files[i].data + offset, data, size);
+    if (offset + size > old) {
+        g_mem_files[i].size = (size_t)offset + size;
+    }
+    *out_written = size;
+    return g_mem_write_error;
+}
+
+static int mem_holds(const char *path, const char *want, size_t size)
+{
+    const int i = mem_find(path);
+    return i >= 0 && g_mem_files[i].size == size && memcmp(g_mem_files[i].data, want, size) == 0;
+}
+
+static uint32_t mem_file_sync(void *ctx, const char *path)
+{
+    (void)ctx;
+    ++g_mem_syncs;
+    return mem_find(path) >= 0 ? WIN32_ERROR_SUCCESS : WIN32_ERROR_NOT_READY;
+}
+
+static uint32_t mem_file_delete(void *ctx, const char *path)
+{
+    const int i = mem_find(path);
+    (void)ctx;
+    if (g_mem_delete_error != WIN32_ERROR_SUCCESS) {
+        return g_mem_delete_error;
+    }
+    if (i < 0) {
+        return WIN32_ERROR_FILE_NOT_FOUND;
+    }
+    g_mem_files[i].exists = 0;
+    return WIN32_ERROR_SUCCESS;
+}
+
 static win32_platform_hooks_t g_test_hooks = {
     .console_write = test_console_write,
     .console_read = test_console_read,
@@ -133,11 +380,178 @@ static int __attribute__((ms_abi)) test_cmp_int(const void *a, const void *b)
     return (x > y) - (x < y);
 }
 
+#define PTR(x) ((uint64_t)(uintptr_t)(x))
+#define CRT(name, ...) crt_call(name, (const uint64_t[12]){ __VA_ARGS__ })
+
+static uint64_t crt_call(const char *name, const uint64_t *args)
+{
+    return win32_call_export("msvcrt.dll", name, args);
+}
+
+static int crt_errno(void)
+{
+    return *(const int *)(uintptr_t)CRT("_errno", 0);
+}
+
+/* C streams over a disk: what a program writes is on the disk, and what could
+ * not be written is reported. */
+static int crt_files_test(win32_runtime_t *rt)
+{
+    const char *const f = "D:\\C.TXT";
+    for (int i = 0; i < MEM_FILES; ++i) g_mem_files[i].exists = 0;
+    g_mem_write_max = SIZE_MAX;
+    g_mem_write_error = WIN32_ERROR_SUCCESS;
+    win32_msvcrt_reset(rt);
+
+    /* fopen("w") makes the file, fflush and fclose write it. */
+    uint64_t fp = CRT("fopen", PTR(f), PTR("w"));
+    CHECK(fp != 0ULL && mem_holds(f, "", 0U), 3001);
+    CHECK((int64_t)CRT("fputs", PTR("one\n"), fp) >= 0 && CRT("fflush", fp) == 0ULL && mem_holds(f, "one\n", 4U), 3002);
+    CHECK((int32_t)CRT("fprintf", fp, PTR("%d-%s\n"), 42ULL, PTR("two")) == 7, 3003);
+    CHECK(CRT("fclose", fp) == 0ULL && mem_holds(f, "one\n42-two\n", 11U), 3004);
+
+    /* fopen("a") keeps what is there, and the disk's later text is read. */
+    fp = CRT("fopen", PTR(f), PTR("a"));
+    CHECK(fp != 0ULL && CRT("fwrite", PTR("end"), 1ULL, 3ULL, fp) == 3ULL && CRT("fclose", fp) == 0ULL &&
+          mem_holds(f, "one\n42-two\nend", 14U), 3005);
+    memcpy(g_mem_files[mem_find(f)].data, "ONE", 3U);
+    char got[16] = { 0 };
+    fp = CRT("fopen", PTR(f), PTR("r"));
+    CHECK(fp != 0ULL && CRT("fread", PTR(got), 1ULL, 3ULL, fp) == 3ULL && memcmp(got, "ONE", 3U) == 0 &&
+          CRT("fclose", fp) == 0ULL, 3006);
+
+    /* Longer than the formatter's buffer: all of it, and the true length. */
+    static char big[5000];
+    memset(big, 'x', sizeof(big) - 1U);
+    fp = CRT("fopen", PTR(f), PTR("w"));
+    CHECK((int32_t)CRT("fprintf", fp, PTR("<%s>"), PTR(big)) == 5001 && CRT("fclose", fp) == 0ULL &&
+          g_mem_files[mem_find(f)].size == 5001U && g_mem_files[mem_find(f)].data[0] == '<' &&
+          g_mem_files[mem_find(f)].data[2500] == 'x' && g_mem_files[mem_find(f)].data[5000] == '>', 3007);
+    g_console_bytes = 0U;
+    CHECK((int32_t)CRT("printf", PTR("<%s>"), PTR(big)) == 5001 && g_console_bytes == 5001U, 3008);
+    static char out[6000];
+    CHECK((int32_t)CRT("sprintf", PTR(out), PTR("<%s>"), PTR(big)) == 5001 && strlen(out) == 5001U && out[5000] == '>', 3009);
+
+    /* A seek past the end leaves zeros. */
+    fp = CRT("fopen", PTR(f), PTR("w"));
+    CHECK(CRT("fseek", fp, 3ULL, 0ULL) == 0ULL && CRT("fwrite", PTR("z"), 1ULL, 1ULL, fp) == 1ULL &&
+          CRT("fclose", fp) == 0ULL && mem_holds(f, "\0\0\0z", 4U), 3010);
+
+    /* A disk that takes less, or nothing: fflush and fclose say so. */
+    fp = CRT("fopen", PTR(f), PTR("w"));
+    g_mem_write_max = 2U;
+    CHECK(CRT("fwrite", PTR("12345"), 1ULL, 5ULL, fp) == 5ULL && (int32_t)CRT("fflush", fp) == -1 &&
+          crt_errno() == 28 && CRT("ferror", fp) != 0ULL, 3011);
+    CHECK((int32_t)CRT("fclose", fp) == -1, 3012);
+    g_mem_write_max = SIZE_MAX;
+    g_mem_write_error = WIN32_ERROR_ACCESS_DENIED;
+    CHECK(CRT("fopen", PTR(f), PTR("w")) != 0ULL || crt_errno() == 13, 3013);
+    g_mem_write_error = WIN32_ERROR_SUCCESS;
+    win32_msvcrt_reset(rt);
+
+    /* remove() acts on the disk. */
+    CHECK(CRT("remove", PTR(f)) == 0ULL && mem_find(f) < 0, 3014);
+    CHECK((int32_t)CRT("remove", PTR(f)) == -1 && crt_errno() == 2, 3015);
+    CHECK(CRT("fopen", PTR(f), PTR("r")) == 0ULL && crt_errno() == 2, 3016);
+
+    /* What is still open at exit is written: _cexit runs the same flush. */
+    fp = CRT("fopen", PTR(f), PTR("w"));
+    CHECK(CRT("fwrite", PTR("left"), 1ULL, 4ULL, fp) == 4ULL && mem_holds(f, "", 0U), 3017);
+    (void)CRT("_cexit", 0);
+    CHECK(mem_holds(f, "left", 4U), 3018);
+    win32_msvcrt_reset(rt);
+    return 0;
+}
+
+/* Memory that is given back can be had again, and page records follow the
+ * newest change. */
+static int memory_test(win32_runtime_t *rt)
+{
+    const uint64_t heap = win32_call_export("kernel32.dll", "GetProcessHeap", (const uint64_t[12]){ 0 });
+    const size_t rounds = 4U * rt->pool->capacity / 65536U;
+    CHECK(rounds > 4U, 3100);
+    for (size_t i = 0U; i < rounds; ++i) {
+        uint64_t a[12] = { heap, 8ULL, 65536ULL };
+        a[2] = win32_call_export("kernel32.dll", "HeapAlloc", a);
+        CHECK(a[2] != 0ULL && *(const uint64_t *)(uintptr_t)a[2] == 0ULL, 3101);
+        memset((void *)(uintptr_t)a[2], 0xAA, 65536U);
+        a[1] = 0ULL;
+        CHECK(win32_call_export("kernel32.dll", "HeapFree", a) == WIN32_TRUE, 3102);
+        const uint64_t p = CRT("malloc", 65536ULL);
+        CHECK(p != 0ULL && (p & 15ULL) == 0ULL, 3103);
+        memset((void *)(uintptr_t)p, 0xBB, 65536U);
+        const uint64_t q = CRT("realloc", p, 65000ULL);
+        CHECK(q == p, 3104);
+        (void)CRT("free", q);
+    }
+    /* Two blocks in use are two blocks, and a block freed twice is one. */
+    const uint64_t x = CRT("malloc", 100ULL);
+    (void)CRT("free", x);
+    (void)CRT("free", x);
+    const uint64_t y = CRT("malloc", 100ULL), z = CRT("malloc", 100ULL);
+    CHECK(y != 0ULL && z != 0ULL && y != z, 3105);
+
+    win32_protect_range_t r = { 0x10000ULL, 0x1000ULL, 0x10000ULL, 2U, 4U, 0x1000U, 0x20000U }, hit;
+    win32_protect_track_reset();
+    r.base = 0x11000ULL;
+    win32_protect_track_record(&r);          /* one page read-only */
+    r.base = 0x10000ULL;
+    r.size = 0x4000ULL;
+    r.protect = 4U;
+    win32_protect_track_record(&r);          /* then the whole region writable */
+    CHECK(win32_protect_track_find(0x11800ULL, &hit) != 0 && hit.protect == 4U && hit.size == 0x4000ULL, 3106);
+    r.base = 0x12000ULL;
+    r.size = 0x1000ULL;
+    r.protect = 1U;
+    win32_protect_track_record(&r);          /* and a page out of its middle */
+    CHECK(win32_protect_track_find(0x12000ULL, &hit) != 0 && hit.protect == 1U && hit.size == 0x1000ULL, 3107);
+    CHECK(win32_protect_track_find(0x11FFFULL, &hit) != 0 && hit.protect == 4U && hit.base == 0x10000ULL &&
+          hit.size == 0x2000ULL, 3108);
+    CHECK(win32_protect_track_find(0x13000ULL, &hit) != 0 && hit.protect == 4U && hit.base == 0x13000ULL &&
+          hit.size == 0x1000ULL, 3109);
+    win32_protect_track_reset();
+
+    /* clock() is the time that passed, not the number of calls. */
+    win32_msvcrt_reset(rt);
+    const uint64_t c = CRT("clock", 0);
+    (void)win32_call_export("kernel32.dll", "Sleep", (const uint64_t[12]){ 500ULL });
+    const uint64_t passed = CRT("clock", 0) - c;
+    CHECK(passed >= 500ULL && passed < 520ULL, 3110);
+    return 0;
+}
+
+static uint32_t cwd_mock_path_info(void *ctx, const char *path, win32_path_info_t *out)
+{
+    (void)ctx;
+    if (path == NULL || out == NULL) {
+        return WIN32_ERROR_INVALID_PARAMETER;
+    }
+    memset(out, 0, sizeof(*out));
+    if (strcmp(path, "C:\\") == 0 ||
+        strcmp(path, "D:\\") == 0 ||
+        strcmp(path, "C:\\sub") == 0 ||
+        strcmp(path, "C:\\sub\\nested") == 0 ||
+        strcmp(path, "D:\\work") == 0) {
+        out->attributes = WIN32_FILE_ATTRIBUTE_DIRECTORY;
+        return WIN32_ERROR_SUCCESS;
+    }
+    if (strcmp(path, "C:\\note.txt") == 0 ||
+        strcmp(path, "C:\\sub\\file.bin") == 0) {
+        out->attributes = WIN32_FILE_ATTRIBUTE_NORMAL;
+        out->size = 12U;
+        return WIN32_ERROR_SUCCESS;
+    }
+    if (strncmp(path, "C:\\missing\\", 11U) == 0) {
+        return WIN32_ERROR_PATH_NOT_FOUND;
+    }
+    return WIN32_ERROR_FILE_NOT_FOUND;
+}
+
 int main(void)
 {
     static const char *const required[] = {
         "GetCurrentProcessId", "GetCurrentThreadId", "GetCurrentProcess", "GetCurrentThread",
-        "GetProcessId", "GetThreadId", "GetSystemInfo", "GetNativeSystemInfo", "GetVersionExA",
+        "GetProcessId", "GetThreadId", "GetSystemInfo", "GetNativeSystemInfo", "GetVersion", "GetVersionExA",
         "GetModuleFileNameA", "GetModuleFileNameW", "GetCommandLineW", "GetStartupInfoA",
         "GetStartupInfoW", "GetTickCount", "GetTickCount64", "GetSystemTimeAsFileTime",
         "QueryPerformanceCounter", "QueryPerformanceFrequency", "GetACP", "GetOEMCP",
@@ -154,6 +568,9 @@ int main(void)
         "ExpandEnvironmentStringsW", "GetSystemDirectoryA",
         "GetSystemDirectoryW", "GetWindowsDirectoryA", "GetWindowsDirectoryW",
         "GetSystemWindowsDirectoryA", "GetSystemWindowsDirectoryW",
+        "GetCurrentDirectoryA", "GetCurrentDirectoryW",
+        "SetCurrentDirectoryA", "SetCurrentDirectoryW",
+        "SetErrorMode",
         "GetModuleHandleW", "GetFileType", "GetConsoleMode",
         "SetConsoleMode", "WriteConsoleA", "WriteConsoleW", "ReadConsoleA",
         "ReadConsoleW", "VirtualProtect", "VirtualQuery", "AddAtomA",
@@ -204,6 +621,7 @@ int main(void)
     CHECK(find_api(tbl, count, "GetNativeSystemInfo")(si_args) == 0ULL, 12);
     CHECK(si.dwPageSize == 4096U, 13);
 
+    CHECK(find_api(tbl, count, "GetVersion")(NULL) == 0x0ECE0205ULL, 14);
     WIN32_OSVERSIONINFOA os;
     memset(&os, 0, sizeof(os));
     os.dwOSVersionInfoSize = (uint32_t)sizeof(os);
@@ -261,10 +679,10 @@ int main(void)
     CHECK(find_api(tbl, count, "QueryPerformanceFrequency")(qpc_args) == WIN32_TRUE, 34);
     CHECK(qpf == 10000000ULL, 35);
 
-    CHECK(find_api(tbl, count, "GetACP")(NULL) == 1252ULL, 36);
-    CHECK(find_api(tbl, count, "GetOEMCP")(NULL) == 437ULL, 37);
-    CHECK(find_api(tbl, count, "GetConsoleCP")(NULL) == 437ULL, 38);
-    CHECK(find_api(tbl, count, "GetConsoleOutputCP")(NULL) == 437ULL, 39);
+    CHECK(find_api(tbl, count, "GetACP")(NULL) == 65001ULL, 36);
+    CHECK(find_api(tbl, count, "GetOEMCP")(NULL) == 65001ULL, 37);
+    CHECK(find_api(tbl, count, "GetConsoleCP")(NULL) == 65001ULL, 38);
+    CHECK(find_api(tbl, count, "GetConsoleOutputCP")(NULL) == 65001ULL, 39);
     CHECK(find_api(tbl, count, "IsDebuggerPresent")(NULL) == 0ULL, 40);
 
     const win32_api_fn_t fn_galloc = find_api(tbl, count, "GlobalAlloc");
@@ -625,7 +1043,6 @@ int main(void)
     ptr_args[0] = encoded_null;
     CHECK(find_api(tbl, count, "DecodePointer")(ptr_args) == 0ULL, 1523);
 
-
     /* ---- Batch #1: environment & Unicode bootstrap ---- */
     const win32_api_fn_t fn_env_strings = find_api(tbl, count, "GetEnvironmentStringsW");
     const win32_api_fn_t fn_free_env = find_api(tbl, count, "FreeEnvironmentStringsW");
@@ -797,7 +1214,7 @@ int main(void)
     cf_enf[1] = WIN32_FILE_WRITE_DATA;
     cf_enf[2] = WIN32_FILE_SHARE_READ | WIN32_FILE_SHARE_WRITE;
     CHECK(fn_createfile(cf_enf) == WIN32_INVALID_HANDLE_VALUE &&
-          win32_get_last_error(&rt) == WIN32_ERROR_ACCESS_DENIED, 909);
+          win32_get_last_error(&rt) == WIN32_ERROR_NOT_SUPPORTED, 909); /* no file_write hook */
     cf_enf[1] = WIN32_GENERIC_ALL;
     CHECK(fn_createfile(cf_enf) == WIN32_INVALID_HANDLE_VALUE &&
           win32_get_last_error(&rt) == WIN32_ERROR_ACCESS_DENIED, 910);
@@ -870,6 +1287,15 @@ int main(void)
     CHECK(fn_setcm(cm_args) == WIN32_TRUE, 133);
     cm_args[1] = (uint64_t)(uintptr_t)&mode;
     CHECK(fn_getcm(cm_args) == WIN32_TRUE && mode == 0x7U, 134);
+    /* Input is always by the line and echoed: turning that off is refused. */
+    {
+        const uint64_t in[1] = { (uint64_t)WIN32_STD_INPUT_HANDLE };
+        uint64_t set[2] = { find_api(tbl, count, "GetStdHandle")(in), 0x3ULL };
+        CHECK(fn_setcm(set) == WIN32_FALSE && win32_get_last_error(&rt) == WIN32_ERROR_NOT_SUPPORTED, 1341);
+        CHECK(fn_getcm(cm_args) == WIN32_TRUE && mode == 0x7U, 1342);
+        set[1] = 0x7ULL;
+        CHECK(fn_setcm(set) == WIN32_TRUE, 1343);
+    }
     cm_args[0] = 0ULL;
     CHECK(fn_getcm(cm_args) == WIN32_FALSE && win32_get_last_error(&rt) == WIN32_ERROR_INVALID_HANDLE, 135);
     cm_args[0] = h_stdout;
@@ -924,7 +1350,23 @@ int main(void)
     g_console_capture_len = 0U;
     g_console_capture[0] = '\0';
     CHECK(fn_wcw(wc_args) == WIN32_TRUE, 146);
-    CHECK(written == 3U && g_console_capture_len == 3U && memcmp(g_console_capture, "Hi?", 3U) == 0, 147);
+    CHECK(written == 3U && g_console_capture_len == 5U &&
+          memcmp(g_console_capture, "Hi\xE2\x82\xAC", 5U) == 0, 147);
+    /* A surrogate pair is one character, also across the console's chunks. */
+    static uint16_t wlong[600];
+    for (size_t i = 0U; i < 600U; i += 2U) {
+        wlong[i] = 0xD83DU;
+        wlong[i + 1U] = 0xDE00U;
+    }
+    for (uint32_t odd = 0U; odd < 2U; ++odd) {
+        g_console_bytes = 0U;
+        g_console_bad = 0U;
+        wc_args[1] = (uint64_t)(uintptr_t)(wlong + 0U);
+        wc_args[2] = 600ULL;
+        if (odd != 0U) wlong[0] = wlong[1] = (uint16_t)'a';
+        CHECK(fn_wcw(wc_args) == WIN32_TRUE && written == 600U && g_console_bad == 0U &&
+              g_console_bytes == (odd != 0U ? 299U * 4U + 2U : 1200U), 1471);
+    }
     wc_args[1] = 0ULL;
     wc_args[2] = 1ULL;
     CHECK(fn_wcw(wc_args) == WIN32_FALSE && win32_get_last_error(&rt) == WIN32_ERROR_INVALID_PARAMETER, 148);
@@ -1237,14 +1679,10 @@ int main(void)
         fp_args[1] = iob;
         CHECK(fn_fputc(fp_args) == (uint64_t)(int64_t)-1 && *errno_ptr == 9, 186);
 
-        uint32_t *cp_ptr = (uint32_t *)(uintptr_t)fn_cp(NULL);
-        int32_t *mb_ptr = (int32_t *)(uintptr_t)fn_mb(NULL);
-        CHECK(cp_ptr != NULL && mb_ptr != NULL, 187);
-        *cp_ptr = 999U;
-        *mb_ptr = 5;
+        CHECK(fn_cp(NULL) == 65001ULL && fn_mb(NULL) == 4ULL, 187);
         lconv[0] = NULL;
         win32_msvcrt_reset(&rt);
-        CHECK(*cp_ptr == 1252U && *mb_ptr == 1 && *errno_ptr == 0, 188);
+        CHECK(*errno_ptr == 0, 188);
         CHECK(lconv[0] != NULL && strcmp(lconv[0], ".") == 0, 189);
     }
 
@@ -1361,7 +1799,6 @@ int main(void)
         fo_args[0] = (uint64_t)(uintptr_t)"t.txt";
         CHECK(fn_fopen(fo_args) == 0ULL && *errno_ptr == 2, 217);
     }
-
 
     {
         size_t mcount = 0U;
@@ -1726,7 +2163,6 @@ int main(void)
         CHECK(fn_remove(rm_args) == 0ULL, 315);
     }
 
-
     {
         const win32_api_fn_t fn_add_a = find_api(tbl, count, "AddAtomA");
         const win32_api_fn_t fn_add_w = find_api(tbl, count, "AddAtomW");
@@ -1846,7 +2282,6 @@ int main(void)
         bad[2] = 0ULL;
         CHECK(fn_name_a(bad) == 0ULL, 1635);
     }
-
 
     {
         const win32_api_fn_t fn_len_a = find_api(tbl, count, "lstrlenA");
@@ -1972,7 +2407,6 @@ int main(void)
         CHECK(fn_cmpi_w(two) == 0ULL && (int64_t)fn_cmp_w(two) != 0, 1728);
     }
 
-
     {
         const win32_api_fn_t fn_expand_a = find_api(tbl, count, "ExpandEnvironmentStringsA");
         const win32_api_fn_t fn_expand_w = find_api(tbl, count, "ExpandEnvironmentStringsW");
@@ -1982,10 +2416,12 @@ int main(void)
         const win32_api_fn_t fn_windir_w = find_api(tbl, count, "GetWindowsDirectoryW");
         const win32_api_fn_t fn_syswin_a = find_api(tbl, count, "GetSystemWindowsDirectoryA");
         const win32_api_fn_t fn_syswin_w = find_api(tbl, count, "GetSystemWindowsDirectoryW");
+        const win32_api_fn_t fn_curdir_w = find_api(tbl, count, "GetCurrentDirectoryW");
         CHECK(fn_expand_a != NULL && fn_expand_w != NULL &&
               fn_sysdir_a != NULL && fn_sysdir_w != NULL &&
               fn_windir_a != NULL && fn_windir_w != NULL &&
-              fn_syswin_a != NULL && fn_syswin_w != NULL, 1800);
+              fn_syswin_a != NULL && fn_syswin_w != NULL &&
+              fn_curdir_w != NULL, 1800);
 
         char buf[128] = { 0 };
         uint64_t args3[3] = { (uint64_t)(uintptr_t)"%SystemRoot%\\System32",
@@ -2100,8 +2536,1175 @@ int main(void)
         args2[1] = 128ULL;
         CHECK(fn_syswin_w(args2) == (uint64_t)strlen("C:\\Windows") &&
               wide_equals_ascii(wbuf, "C:\\Windows"), 1824);
+
+        args2[0] = 0ULL;
+        args2[1] = 0ULL;
+        CHECK(fn_curdir_w(args2) == (uint64_t)strlen("D:\\") + 1ULL &&
+              win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 1825);
+        args2[0] = 1ULL;
+        args2[1] = 0ULL;
+        CHECK(fn_curdir_w(args2) == 0ULL &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_PARAMETER, 1826);
+        widen_ascii("sentinel", wbuf, 128U);
+        args2[0] = (uint64_t)strlen("D:\\");
+        args2[1] = (uint64_t)(uintptr_t)wbuf;
+        CHECK(fn_curdir_w(args2) == (uint64_t)strlen("D:\\") + 1ULL &&
+              wide_equals_ascii(wbuf, "sentinel") &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INSUFFICIENT_BUFFER, 1827);
+        args2[0] = (uint64_t)strlen("D:\\") + 1ULL;
+        args2[1] = (uint64_t)(uintptr_t)wbuf;
+        CHECK(fn_curdir_w(args2) == (uint64_t)strlen("D:\\") &&
+              wide_equals_ascii(wbuf, "D:\\") &&
+              win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 1828);
+        args2[0] = 128ULL;
+        args2[1] = (uint64_t)(uintptr_t)wbuf;
+        CHECK(fn_curdir_w(args2) == (uint64_t)strlen("D:\\") &&
+              wide_equals_ascii(wbuf, "D:\\"), 1829);
+
+        /* SetCurrentDirectoryW/A + GetCurrentDirectoryW/A + =X: drive env. */
+        const win32_api_fn_t fn_curdir_a = find_api(tbl, count, "GetCurrentDirectoryA");
+        const win32_api_fn_t fn_setdir_a = find_api(tbl, count, "SetCurrentDirectoryA");
+        const win32_api_fn_t fn_setdir_w = find_api(tbl, count, "SetCurrentDirectoryW");
+        CHECK(fn_curdir_a != NULL && fn_setdir_a != NULL && fn_setdir_w != NULL, 1830);
+
+        const win32_platform_hooks_t saved_cwd_hooks = g_test_hooks;
+        g_test_hooks.path_info = cwd_mock_path_info;
+
+        /* NULL and empty path -> ERROR_INVALID_NAME (123). */
+        uint64_t sarg[1] = { 0ULL };
+        CHECK(fn_setdir_w(sarg) == WIN32_FALSE &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_NAME, 1831);
+        wsrc[0] = 0U;
+        sarg[0] = (uint64_t)(uintptr_t)wsrc;
+        CHECK(fn_setdir_w(sarg) == WIN32_FALSE &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_NAME, 1832);
+        sarg[0] = 0ULL;
+        CHECK(fn_setdir_a(sarg) == WIN32_FALSE &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_NAME, 1833);
+        sarg[0] = (uint64_t)(uintptr_t)"";
+        CHECK(fn_setdir_a(sarg) == WIN32_FALSE &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_NAME, 1834);
+
+        /* Drive root C:\ */
+        widen_ascii("C:\\", wsrc, 128U);
+        sarg[0] = (uint64_t)(uintptr_t)wsrc;
+        CHECK(fn_setdir_w(sarg) == WIN32_TRUE &&
+              win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 1835);
+        args2[0] = 128ULL;
+        args2[1] = (uint64_t)(uintptr_t)wbuf;
+        CHECK(fn_curdir_w(args2) == 3ULL && wide_equals_ascii(wbuf, "C:\\"), 1836);
+        args2[0] = (uint64_t)sizeof(buf);
+        args2[1] = (uint64_t)(uintptr_t)buf;
+        CHECK(fn_curdir_a(args2) == 3ULL && strcmp(buf, "C:\\") == 0, 1837);
+
+        /* Drive env variable =C: updated. */
+        args3[0] = (uint64_t)(uintptr_t)"=C:";
+        args3[1] = (uint64_t)(uintptr_t)buf;
+        args3[2] = (uint64_t)sizeof(buf);
+        CHECK(fn_getenv_a(args3) == 3ULL && strcmp(buf, "C:\\") == 0, 1838);
+
+        /* Relative subdir + trailing slash + forward slashes + .. clamping at root. */
+        widen_ascii("sub\\", wsrc, 128U);
+        sarg[0] = (uint64_t)(uintptr_t)wsrc;
+        CHECK(fn_setdir_w(sarg) == WIN32_TRUE, 1839);
+        args2[0] = (uint64_t)sizeof(buf);
+        args2[1] = (uint64_t)(uintptr_t)buf;
+        CHECK(fn_curdir_a(args2) == (uint64_t)strlen("C:\\sub") &&
+              strcmp(buf, "C:\\sub") == 0, 1840);
+
+        widen_ascii("nested/", wsrc, 128U);
+        sarg[0] = (uint64_t)(uintptr_t)wsrc;
+        CHECK(fn_setdir_w(sarg) == WIN32_TRUE, 1841);
+        CHECK(fn_curdir_a(args2) == (uint64_t)strlen("C:\\sub\\nested") &&
+              strcmp(buf, "C:\\sub\\nested") == 0, 1842);
+
+        widen_ascii("..", wsrc, 128U);
+        sarg[0] = (uint64_t)(uintptr_t)wsrc;
+        CHECK(fn_setdir_w(sarg) == WIN32_TRUE, 1843);
+        CHECK(fn_curdir_a(args2) == (uint64_t)strlen("C:\\sub") &&
+              strcmp(buf, "C:\\sub") == 0, 1844);
+
+        /* .. past root must clamp at C:\ */
+        widen_ascii("..\\..\\..", wsrc, 128U);
+        sarg[0] = (uint64_t)(uintptr_t)wsrc;
+        CHECK(fn_setdir_w(sarg) == WIN32_TRUE, 1845);
+        CHECK(fn_curdir_a(args2) == 3ULL && strcmp(buf, "C:\\") == 0, 1846);
+
+        /* Forward-slash absolute path with trailing slash. */
+        widen_ascii("c:/sub/./nested/", wsrc, 128U);
+        sarg[0] = (uint64_t)(uintptr_t)wsrc;
+        CHECK(fn_setdir_w(sarg) == WIN32_TRUE, 1847);
+        CHECK(fn_curdir_a(args2) == (uint64_t)strlen("C:\\sub\\nested") &&
+              strcmp(buf, "C:\\sub\\nested") == 0, 1848);
+        args3[0] = (uint64_t)(uintptr_t)"=C:";
+        args3[1] = (uint64_t)(uintptr_t)buf;
+        args3[2] = (uint64_t)sizeof(buf);
+        CHECK(fn_getenv_a(args3) == (uint64_t)strlen("C:\\sub\\nested") &&
+              strcmp(buf, "C:\\sub\\nested") == 0, 1849);
+
+        /* Nonexistent directory -> ERROR_FILE_NOT_FOUND (2), cwd unchanged. */
+        widen_ascii("C:\\nope", wsrc, 128U);
+        sarg[0] = (uint64_t)(uintptr_t)wsrc;
+        CHECK(fn_setdir_w(sarg) == WIN32_FALSE &&
+              win32_get_last_error(&rt) == WIN32_ERROR_FILE_NOT_FOUND, 1850);
+        CHECK(fn_curdir_a(args2) == (uint64_t)strlen("C:\\sub\\nested") &&
+              strcmp(buf, "C:\\sub\\nested") == 0, 1851);
+
+        /* Nonexistent parent -> ERROR_PATH_NOT_FOUND (3), cwd unchanged. */
+        widen_ascii("C:\\missing\\child", wsrc, 128U);
+        sarg[0] = (uint64_t)(uintptr_t)wsrc;
+        CHECK(fn_setdir_w(sarg) == WIN32_FALSE &&
+              win32_get_last_error(&rt) == WIN32_ERROR_PATH_NOT_FOUND, 1852);
+
+        /* Regular file instead of directory -> ERROR_DIRECTORY (267), cwd unchanged. */
+        widen_ascii("C:\\note.txt", wsrc, 128U);
+        sarg[0] = (uint64_t)(uintptr_t)wsrc;
+        CHECK(fn_setdir_w(sarg) == WIN32_FALSE &&
+              win32_get_last_error(&rt) == WIN32_ERROR_DIRECTORY, 1853);
+        CHECK(fn_curdir_a(args2) == (uint64_t)strlen("C:\\sub\\nested") &&
+              strcmp(buf, "C:\\sub\\nested") == 0, 1854);
+
+        /* Restore D:\ via SetCurrentDirectoryA and restore hooks. */
+        sarg[0] = (uint64_t)(uintptr_t)"D:\\";
+        CHECK(fn_setdir_a(sarg) == WIN32_TRUE &&
+              win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 1855);
+        CHECK(fn_curdir_a(args2) == 3ULL && strcmp(buf, "D:\\") == 0, 1856);
+        g_test_hooks = saved_cwd_hooks;
+
+        /* SetErrorMode returns previous mode and persists new mode. */
+        const win32_api_fn_t fn_errmode = find_api(tbl, count, "SetErrorMode");
+        CHECK(fn_errmode != NULL, 1857);
+        sarg[0] = 0x8001ULL; /* SEM_NOOPENFILEERRORBOX | SEM_FAILCRITICALERRORS */
+        CHECK(fn_errmode(sarg) == 0ULL, 1858);
+        sarg[0] = 0x0002ULL; /* SEM_NOGPFAULTERRORBOX */
+        CHECK(fn_errmode(sarg) == 0x8001ULL, 1859);
+        sarg[0] = 0ULL;
+        CHECK(fn_errmode(sarg) == 0x0002ULL, 1860);
     }
 
-    printf("KERNEL32_EXTRA_TEST=PASS apis=%zu\n", count);
+    /* Mutex and event objects. */
+    {
+        const win32_api_fn_t fn_cma = find_api(tbl, count, "CreateMutexA");
+        const win32_api_fn_t fn_cmw = find_api(tbl, count, "CreateMutexW");
+        const win32_api_fn_t fn_cea = find_api(tbl, count, "CreateEventA");
+        const win32_api_fn_t fn_cew = find_api(tbl, count, "CreateEventW");
+        const win32_api_fn_t fn_rel = find_api(tbl, count, "ReleaseMutex");
+        const win32_api_fn_t fn_set = find_api(tbl, count, "SetEvent");
+        const win32_api_fn_t fn_reset = find_api(tbl, count, "ResetEvent");
+        const win32_api_fn_t fn_wait = find_api(tbl, count, "WaitForSingleObject");
+        CHECK(fn_cma != NULL && fn_cmw != NULL && fn_cea != NULL && fn_cew != NULL &&
+              fn_rel != NULL && fn_set != NULL && fn_reset != NULL && fn_wait != NULL, 2001);
+
+        /* A named mutex created twice: two handles to one object. The second
+         * call's initial-owner flag is ignored, which the release count
+         * proves: nothing is held, so the first release fails. */
+        const uint64_t m1 = t_mutex_a(fn_cma, NULL, 0, "Foo");
+        CHECK(m1 != 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 2002);
+        const uint64_t m2 = t_mutex_a(fn_cma, NULL, 1, "Foo");
+        CHECK(m2 != 0ULL && m2 != m1 && win32_get_last_error(&rt) == WIN32_ERROR_ALREADY_EXISTS, 2003);
+        CHECK(t_h1(fn_rel, m1) == WIN32_FALSE && win32_get_last_error(&rt) == WIN32_ERROR_NOT_OWNER, 2004);
+        CHECK(t_h1(fn_close, m1) == WIN32_TRUE, 2005);
+        CHECK(t_wait(fn_wait, m2, 0U) == WIN32_WAIT_OBJECT_0, 2006);   /* still alive through m2 */
+        CHECK(t_h1(fn_rel, m2) == WIN32_TRUE, 2007);
+        CHECK(t_h1(fn_close, m2) == WIN32_TRUE, 2008);
+        const uint64_t m3 = t_mutex_a(fn_cma, NULL, 0, "Foo");   /* both closed: a new object */
+        CHECK(m3 != 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 2009);
+        CHECK(t_h1(fn_close, m3) == WIN32_TRUE, 2010);
+
+        /* One name, two kinds: refused both ways. */
+        uint64_t a = t_mutex_a(fn_cma, NULL, 0, "Kind");
+        CHECK(a != 0ULL, 2011);
+        CHECK(t_event_a(fn_cea, NULL, 1, 0, "Kind") == 0ULL &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_HANDLE, 2012);
+        CHECK(t_h1(fn_close, a) == WIN32_TRUE, 2013);
+        a = t_event_a(fn_cea, NULL, 1, 0, "Kind");
+        CHECK(a != 0ULL, 2014);
+        CHECK(t_mutex_a(fn_cma, NULL, 0, "Kind") == 0ULL &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_HANDLE, 2015);
+        CHECK(t_h1(fn_close, a) == WIN32_TRUE, 2016);
+
+        /* Names are case sensitive; Local\ is the same namespace, Global\ is not. */
+        a = t_mutex_a(fn_cma, NULL, 0, "Foo");
+        uint64_t b = t_mutex_a(fn_cma, NULL, 0, "foo");
+        CHECK(a != 0ULL && b != 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 2017);
+        uint64_t c = t_mutex_a(fn_cma, NULL, 0, "Local\\Foo");
+        CHECK(c != 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_ALREADY_EXISTS, 2018);
+        uint64_t d = t_mutex_a(fn_cma, NULL, 0, "Global\\Foo");
+        CHECK(d != 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 2019);
+        uint64_t d2 = t_mutex_a(fn_cma, NULL, 0, "Global\\Foo");
+        CHECK(d2 != 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_ALREADY_EXISTS, 2020);
+        /* The wide-character entry reaches the same names. */
+        uint16_t wname[300];
+        widen_ascii("Foo", wname, 300U);
+        uint64_t w = t_mutex_w(fn_cmw, 0, wname);
+        CHECK(w != 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_ALREADY_EXISTS, 2021);
+        uint64_t we = t_event_w(fn_cew, 1, 0, wname);   /* same name, other kind */
+        CHECK(we == 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_INVALID_HANDLE, 2022);
+        CHECK(t_h1(fn_close, a) == WIN32_TRUE && t_h1(fn_close, b) == WIN32_TRUE &&
+              t_h1(fn_close, c) == WIN32_TRUE && t_h1(fn_close, d) == WIN32_TRUE &&
+              t_h1(fn_close, d2) == WIN32_TRUE && t_h1(fn_close, w) == WIN32_TRUE, 2023);
+
+        /* Bad names fail and are never truncated or guessed at. */
+        CHECK(t_mutex_a(fn_cma, NULL, 0, "") == 0ULL &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_NAME, 2024);
+        CHECK(t_mutex_a(fn_cma, NULL, 0, "A\\B") == 0ULL &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_NAME, 2025);
+        CHECK(t_mutex_a(fn_cma, NULL, 0, "Local\\A\\B") == 0ULL &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_NAME, 2026);
+        CHECK(t_mutex_a(fn_cma, NULL, 0, "Local\\") == 0ULL &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_NAME, 2027);
+        char longname[270];
+        memset(longname, 'x', sizeof(longname));
+        longname[261] = '\0';
+        CHECK(t_mutex_a(fn_cma, NULL, 0, longname) == 0ULL &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_NAME, 2028);   /* 261 characters */
+        longname[260] = '\0';
+        a = t_mutex_a(fn_cma, NULL, 0, longname);   /* 260 characters is the limit */
+        CHECK(a != 0ULL, 2029);
+        CHECK(t_h1(fn_close, a) == WIN32_TRUE, 2030);
+        /* Names outside ASCII work: each is kept distinct, never mangled into
+         * another name, and the wide and 8-bit entries agree on them (an
+         * 8-bit name is read as Latin-1, as everywhere else in this shim). */
+        wname[0] = 'N'; wname[1] = 0x00E9U; wname[2] = 0U;
+        a = t_mutex_w(fn_cmw, 0, wname);
+        CHECK(a != 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 2031);
+        b = t_mutex_w(fn_cmw, 0, wname);
+        CHECK(b != 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_ALREADY_EXISTS, 2076);
+        static const char latin_name[] = { 'N', (char)0xE9, '\0' };
+        c = t_mutex_a(fn_cma, NULL, 0, latin_name);   /* the same name through the 8-bit entry */
+        CHECK(c != 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_ALREADY_EXISTS, 2077);
+        wname[1] = 0x00E8U;   /* one code unit different: a different object */
+        d = t_mutex_w(fn_cmw, 0, wname);
+        CHECK(d != 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 2078);
+        wname[1] = 0x20ACU;   /* beyond Latin-1 */
+        d2 = t_mutex_w(fn_cmw, 0, wname);
+        CHECK(d2 != 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 2079);
+        /* The text a non-ASCII unit is stored as cannot be typed to collide with it. */
+        const uint64_t lit = t_mutex_a(fn_cma, NULL, 0, "N%00E9");
+        CHECK(lit != 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 2080);
+        CHECK(t_h1(fn_close, a) == WIN32_TRUE && t_h1(fn_close, b) == WIN32_TRUE &&
+              t_h1(fn_close, c) == WIN32_TRUE && t_h1(fn_close, d) == WIN32_TRUE &&
+              t_h1(fn_close, d2) == WIN32_TRUE && t_h1(fn_close, lit) == WIN32_TRUE, 2081);
+        /* Units that differ in only one hex digit each stay distinct, so every
+         * digit of the stored form is exercised. */
+        {
+            static const uint16_t units[4] = { 0x00E9U, 0x01E9U, 0x10E9U, 0x80E9U };
+            uint64_t made[4];
+            for (size_t i = 0U; i < 4U; ++i) {
+                wname[0] = 'D';
+                wname[1] = units[i];
+                wname[2] = 0U;
+                made[i] = t_mutex_w(fn_cmw, 0, wname);
+                CHECK(made[i] != 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 2088);
+            }
+            for (size_t i = 0U; i < 4U; ++i) {
+                CHECK(t_h1(fn_close, made[i]) == WIN32_TRUE, 2089);
+            }
+        }
+        /* Local\ is still dropped, a backslash is still refused, and the
+         * length limit counts characters, not stored bytes. */
+        wname[0] = 'L'; wname[1] = 'o'; wname[2] = 'c'; wname[3] = 'a'; wname[4] = 'l'; wname[5] = '\\';
+        wname[6] = 0x00E9U; wname[7] = 0U;
+        a = t_mutex_w(fn_cmw, 0, wname);
+        wname[0] = 0x00E9U; wname[1] = 0U;
+        b = t_mutex_w(fn_cmw, 0, wname);
+        CHECK(a != 0ULL && b != 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_ALREADY_EXISTS, 2082);
+        wname[0] = 0x00E9U; wname[1] = '\\'; wname[2] = 0x00E9U; wname[3] = 0U;
+        CHECK(t_mutex_w(fn_cmw, 0, wname) == 0ULL &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_NAME, 2083);
+        CHECK(t_h1(fn_close, a) == WIN32_TRUE && t_h1(fn_close, b) == WIN32_TRUE, 2084);
+        for (size_t i = 0U; i < 260U; ++i) {
+            wname[i] = 0x00E9U;
+        }
+        wname[260] = 0U;
+        a = t_mutex_w(fn_cmw, 0, wname);   /* 260 characters, the limit */
+        CHECK(a != 0ULL, 2085);
+        wname[260] = 0x00E9U;
+        wname[261] = 0U;
+        CHECK(t_mutex_w(fn_cmw, 0, wname) == 0ULL &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_NAME, 2086);   /* 261 characters */
+        CHECK(t_h1(fn_close, a) == WIN32_TRUE, 2087);
+
+        /* Re-creating an event ignores the new parameters: it stays auto-reset
+         * and unsignaled, and a signal is consumed by one wait. */
+        const uint64_t e1 = t_event_a(fn_cea, NULL, 0, 0, "Ev");
+        const uint64_t e2 = t_event_a(fn_cea, NULL, 1, 1, "Ev");
+        CHECK(e1 != 0ULL && e2 != 0ULL && e1 != e2 && win32_get_last_error(&rt) == WIN32_ERROR_ALREADY_EXISTS, 2032);
+        CHECK(t_wait(fn_wait, e2, 0U) == WIN32_WAIT_TIMEOUT, 2033);
+        CHECK(t_h1(fn_set, e1) == WIN32_TRUE, 2034);
+        CHECK(t_wait(fn_wait, e2, 0U) == WIN32_WAIT_OBJECT_0, 2035);
+        CHECK(t_wait(fn_wait, e2, 0U) == WIN32_WAIT_TIMEOUT, 2036);
+        CHECK(t_h1(fn_close, e1) == WIN32_TRUE && t_h1(fn_close, e2) == WIN32_TRUE, 2037);
+
+        /* Manual reset stays signaled until reset. Unnamed objects never match. */
+        const uint64_t mr = t_event_a(fn_cea, NULL, 1, 1, NULL);
+        const uint64_t mr2 = t_event_a(fn_cea, NULL, 1, 0, NULL);
+        CHECK(mr != 0ULL && mr2 != 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 2038);
+        CHECK(t_wait(fn_wait, mr, 0U) == WIN32_WAIT_OBJECT_0 && t_wait(fn_wait, mr, 0U) == WIN32_WAIT_OBJECT_0, 2039);
+        CHECK(t_wait(fn_wait, mr2, 0U) == WIN32_WAIT_TIMEOUT, 2040);   /* a separate object */
+        CHECK(t_h1(fn_reset, mr) == WIN32_TRUE, 2041);
+        CHECK(t_wait(fn_wait, mr, 0U) == WIN32_WAIT_TIMEOUT, 2042);
+
+        /* A timeout that cannot end in a signal moves the guest clock. */
+        const uint64_t clock_before = g_fake_tick_ms;
+        CHECK(t_wait(fn_wait, mr, 100U) == WIN32_WAIT_TIMEOUT && g_fake_tick_ms - clock_before >= 100ULL, 2043);
+        /* Waiting forever on something nothing can signal is refused, never "timed out". */
+        CHECK(t_wait(fn_wait, mr, WIN32_INFINITE) == WIN32_WAIT_FAILED &&
+              win32_get_last_error(&rt) == WIN32_ERROR_NOT_SUPPORTED, 2044);
+        CHECK(t_h1(fn_close, mr) == WIN32_TRUE && t_h1(fn_close, mr2) == WIN32_TRUE, 2045);
+
+        /* Recursion: initial owner holds once, a wait takes it twice. */
+        const uint64_t rm = t_mutex_a(fn_cma, NULL, 1, NULL);
+        CHECK(rm != 0ULL, 2046);
+        CHECK(t_wait(fn_wait, rm, 0U) == WIN32_WAIT_OBJECT_0, 2047);
+        CHECK(t_h1(fn_rel, rm) == WIN32_TRUE && t_h1(fn_rel, rm) == WIN32_TRUE, 2048);
+        CHECK(t_h1(fn_rel, rm) == WIN32_FALSE && win32_get_last_error(&rt) == WIN32_ERROR_NOT_OWNER, 2049);
+        CHECK(t_wait(fn_wait, rm, WIN32_INFINITE) == WIN32_WAIT_OBJECT_0, 2050);   /* a free mutex never blocks */
+        CHECK(t_h1(fn_rel, rm) == WIN32_TRUE, 2051);
+
+        /* The wrong kind of handle, an invalid one, and one that is not a sync object. */
+        const uint64_t ev = t_event_a(fn_cea, NULL, 0, 0, NULL);
+        CHECK(t_h1(fn_rel, ev) == WIN32_FALSE && win32_get_last_error(&rt) == WIN32_ERROR_INVALID_HANDLE, 2052);
+        CHECK(t_h1(fn_set, rm) == WIN32_FALSE && win32_get_last_error(&rt) == WIN32_ERROR_INVALID_HANDLE, 2053);
+        CHECK(t_h1(fn_reset, rm) == WIN32_FALSE && win32_get_last_error(&rt) == WIN32_ERROR_INVALID_HANDLE, 2054);
+        CHECK(t_h1(fn_rel, 0x9999ULL) == WIN32_FALSE && win32_get_last_error(&rt) == WIN32_ERROR_INVALID_HANDLE, 2055);
+        CHECK(t_wait(fn_wait, 0x9999ULL, 0U) == WIN32_WAIT_FAILED &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_HANDLE, 2056);
+        CHECK(t_wait(fn_wait, h_stdout, 0U) == WIN32_WAIT_FAILED &&
+              win32_get_last_error(&rt) == WIN32_ERROR_NOT_SUPPORTED, 2057);
+
+        /* A closed handle stays dead after its slot is reused. */
+        CHECK(t_h1(fn_close, ev) == WIN32_TRUE, 2058);
+        const uint64_t ev2 = t_event_a(fn_cea, NULL, 1, 1, NULL);
+        CHECK(ev2 != 0ULL && ev2 != ev, 2059);
+        CHECK(t_wait(fn_wait, ev, 0U) == WIN32_WAIT_FAILED &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_HANDLE, 2060);
+        CHECK(t_wait(fn_wait, ev2, 0U) == WIN32_WAIT_OBJECT_0, 2061);
+        CHECK(t_h1(fn_close, ev2) == WIN32_TRUE && t_h1(fn_close, rm) == WIN32_TRUE, 2062);
+
+        /* Security attributes: a descriptor on a new object is refused, a bad
+         * length is refused, and on an existing object they change nothing. */
+        test_security_attributes_t sa = { sizeof(sa), 0U, 0ULL, 1, 0U };
+        a = t_mutex_a(fn_cma, &sa, 0, "Sec");
+        CHECK(a != 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 2063);
+        sa.security_descriptor = 1ULL;
+        CHECK(t_mutex_a(fn_cma, &sa, 0, "SecNew") == 0ULL &&
+              win32_get_last_error(&rt) == WIN32_ERROR_NOT_SUPPORTED, 2064);
+        CHECK(t_event_a(fn_cea, &sa, 0, 0, NULL) == 0ULL &&
+              win32_get_last_error(&rt) == WIN32_ERROR_NOT_SUPPORTED, 2065);
+        b = t_mutex_a(fn_cma, &sa, 0, "Sec");   /* existing: attributes ignored */
+        CHECK(b != 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_ALREADY_EXISTS, 2066);
+        sa.n_length = 4U;
+        CHECK(t_mutex_a(fn_cma, &sa, 0, "SecBad") == 0ULL &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_PARAMETER, 2067);
+        CHECK(t_h1(fn_close, a) == WIN32_TRUE && t_h1(fn_close, b) == WIN32_TRUE, 2068);
+
+        /* A full handle table fails cleanly and leaks nothing: the name's
+         * reference count is unchanged by the failed attempt. */
+        const uint64_t keep = t_mutex_a(fn_cma, NULL, 0, "Leak");
+        CHECK(keep != 0ULL, 2069);
+        uint64_t fill[80];
+        size_t filled = 0U;
+        while (filled < 80U) {
+            fill[filled] = t_event_a(fn_cea, NULL, 0, 0, NULL);
+            if (fill[filled] == 0ULL) {
+                break;
+            }
+            ++filled;
+        }
+        CHECK(filled > 0U && filled < 80U && win32_get_last_error(&rt) == WIN32_ERROR_NOT_ENOUGH_MEMORY, 2070);
+        CHECK(t_mutex_a(fn_cma, NULL, 0, "Leak") == 0ULL &&
+              win32_get_last_error(&rt) == WIN32_ERROR_NOT_ENOUGH_MEMORY, 2071);   /* existing name, no slot */
+        CHECK(t_h1(fn_close, keep) == WIN32_TRUE, 2072);
+        for (size_t i = 0U; i < filled; ++i) {
+            CHECK(t_h1(fn_close, fill[i]) == WIN32_TRUE, 2073);
+        }
+        a = t_mutex_a(fn_cma, NULL, 0, "Leak");   /* the failed call left no reference behind */
+        CHECK(a != 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 2074);
+        CHECK(t_h1(fn_close, a) == WIN32_TRUE, 2075);
+    }
+
+    /* C stdio on the console streams. A stock MinGW program turns
+     * fprintf(stderr, "text") into fwrite on stderr and reads input with
+     * fgets(stdin): found by running one, where both silently did nothing. */
+    {
+        size_t mcount = 0U;
+        const win32_export_entry_t *mtbl = win32_msvcrt_exports(&mcount);
+        const win32_api_fn_t fn_iob = find_api(mtbl, mcount, "__iob_func");
+        const win32_api_fn_t fn_fwrite = find_api(mtbl, mcount, "fwrite");
+        const win32_api_fn_t fn_fputs = find_api(mtbl, mcount, "fputs");
+        const win32_api_fn_t fn_fprintf = find_api(mtbl, mcount, "fprintf");
+        const win32_api_fn_t fn_fgets = find_api(mtbl, mcount, "fgets");
+        const win32_api_fn_t fn_fgetc = find_api(mtbl, mcount, "fgetc");
+        const win32_api_fn_t fn_getc = find_api(mtbl, mcount, "getc");
+        const win32_api_fn_t fn_ungetc = find_api(mtbl, mcount, "ungetc");
+        const win32_api_fn_t fn_fread = find_api(mtbl, mcount, "fread");
+        const win32_api_fn_t fn_feof = find_api(mtbl, mcount, "feof");
+        const win32_api_fn_t fn_ferror = find_api(mtbl, mcount, "ferror");
+        const win32_api_fn_t fn_clearerr = find_api(mtbl, mcount, "clearerr");
+        const win32_api_fn_t fn_errno2 = find_api(mtbl, mcount, "_errno");
+        CHECK(fn_iob != NULL && fn_fwrite != NULL && fn_fputs != NULL && fn_fprintf != NULL &&
+              fn_fgets != NULL && fn_fgetc != NULL && fn_getc != NULL && fn_ungetc != NULL &&
+              fn_fread != NULL && fn_feof != NULL && fn_ferror != NULL && fn_clearerr != NULL &&
+              fn_errno2 != NULL, 2100);
+        const uint64_t in_s = fn_iob(NULL);
+        const uint64_t out_s = in_s + 48ULL;
+        const uint64_t err_s = in_s + 96ULL;
+        int32_t *en = (int32_t *)(uintptr_t)fn_errno2(NULL);
+
+        /* Output: fwrite reaches the console on the right stream, whole. */
+        g_console_capture_len = 0U;
+        g_console_capture[0] = '\0';
+        g_console_capture_stderr = -1;
+        uint64_t fw[4] = { (uint64_t)(uintptr_t)"hello\n", 1ULL, 6ULL, out_s };
+        CHECK(fn_fwrite(fw) == 6ULL, 2101);
+        CHECK(g_console_capture_len == 6U && memcmp(g_console_capture, "hello\n", 6U) == 0 &&
+              g_console_capture_stderr == 0, 2102);
+        g_console_capture_len = 0U;
+        fw[0] = (uint64_t)(uintptr_t)"abcdef";
+        fw[1] = 2ULL;
+        fw[2] = 3ULL;
+        fw[3] = err_s;
+        CHECK(fn_fwrite(fw) == 3ULL, 2103);   /* three items of two bytes */
+        CHECK(g_console_capture_len == 6U && memcmp(g_console_capture, "abcdef", 6U) == 0 &&
+              g_console_capture_stderr == 1, 2104);
+        g_console_capture_len = 0U;
+        fw[2] = 0ULL;
+        CHECK(fn_fwrite(fw) == 0ULL && g_console_capture_len == 0U, 2105);   /* nothing asked, nothing written */
+        *en = 0;
+        fw[0] = (uint64_t)(uintptr_t)"x";
+        fw[1] = 1ULL;
+        fw[2] = 1ULL;
+        fw[3] = in_s;   /* stdin is not writable */
+        CHECK(fn_fwrite(fw) == 0ULL && *en == 9 && g_console_capture_len == 0U, 2106);
+        fw[3] = 0ULL;   /* not a stream */
+        CHECK(fn_fwrite(fw) == 0ULL && g_console_capture_len == 0U, 2107);
+        uint64_t fs[2] = { (uint64_t)(uintptr_t)"xyz", err_s };
+        fn_fputs(fs);
+        CHECK(g_console_capture_len == 3U && memcmp(g_console_capture, "xyz", 3U) == 0 &&
+              g_console_capture_stderr == 1, 2108);
+        g_console_capture_len = 0U;
+        uint64_t fpa[4] = { out_s, (uint64_t)(uintptr_t)"%d-%s", 42ULL, (uint64_t)(uintptr_t)"ok" };
+        CHECK(fn_fprintf(fpa) == 5ULL && g_console_capture_len == 5U &&
+              memcmp(g_console_capture, "42-ok", 5U) == 0, 2109);
+
+        /* Input: lines come cooked as the C library sees them, CR LF as LF. */
+        char ib[32];
+        memset(ib, '#', sizeof(ib));
+        g_test_input = "abc\ndef\r\n";
+        g_test_input_pos = 0U;
+        win32_msvcrt_reset(&rt);
+        win32_kernel32_reset(&rt);
+        uint64_t fg[3] = { (uint64_t)(uintptr_t)ib, 16ULL, in_s };
+        CHECK(fn_fgets(fg) == (uint64_t)(uintptr_t)ib && strcmp(ib, "abc\n") == 0, 2110);
+        CHECK(fn_fgets(fg) == (uint64_t)(uintptr_t)ib && strcmp(ib, "def\n") == 0, 2111);
+        uint64_t one[1] = { in_s };
+        CHECK(fn_feof(one) == 0ULL, 2112);
+        CHECK(fn_fgets(fg) == 0ULL && fn_feof(one) != 0ULL && fn_ferror(one) == 0ULL, 2113);
+        CHECK(fn_clearerr(one) == 0ULL && fn_feof(one) == 0ULL, 2114);
+
+        /* A small buffer takes the line in pieces; a byte at a time works; pushback works. */
+        g_test_input = "abcdef\nxy\n";
+        g_test_input_pos = 0U;
+        win32_msvcrt_reset(&rt);
+        win32_kernel32_reset(&rt);
+        fg[1] = 3ULL;
+        CHECK(fn_fgets(fg) != 0ULL && strcmp(ib, "ab") == 0, 2115);
+        CHECK(fn_fgets(fg) != 0ULL && strcmp(ib, "cd") == 0, 2116);
+        CHECK(fn_fgets(fg) != 0ULL && strcmp(ib, "ef") == 0, 2117);
+        CHECK(fn_fgets(fg) != 0ULL && strcmp(ib, "\n") == 0, 2118);
+        CHECK(fn_fgetc(one) == (uint64_t)'x', 2119);
+        uint64_t ug[2] = { (uint64_t)'q', in_s };
+        CHECK(fn_ungetc(ug) == (uint64_t)'q', 2120);
+        CHECK(fn_getc(one) == (uint64_t)'q' && fn_getc(one) == (uint64_t)'y' &&
+              fn_getc(one) == (uint64_t)'\n', 2121);
+        CHECK(fn_fgetc(one) == (uint64_t)(int64_t)-1 && fn_feof(one) != 0ULL, 2122);
+
+        /* fread crosses line boundaries. */
+        g_test_input = "12345\n67\n";
+        g_test_input_pos = 0U;
+        win32_msvcrt_reset(&rt);
+        win32_kernel32_reset(&rt);
+        memset(ib, 0, sizeof(ib));
+        uint64_t fr[4] = { (uint64_t)(uintptr_t)ib, 1ULL, 5ULL, in_s };
+        CHECK(fn_fread(fr) == 5ULL && memcmp(ib, "12345", 5U) == 0, 2123);
+        fr[2] = 8ULL;
+        CHECK(fn_fread(fr) == 4ULL && memcmp(ib, "\n67\n", 4U) == 0 && fn_feof(one) != 0ULL, 2124);
+
+        /* A platform with no console input reports an error, not an empty file. */
+        g_test_hooks.console_read = NULL;
+        win32_msvcrt_reset(&rt);
+        win32_kernel32_reset(&rt);
+        *en = 0;
+        fg[1] = 16ULL;
+        CHECK(fn_fgets(fg) == 0ULL && fn_ferror(one) != 0ULL && fn_feof(one) == 0ULL && *en != 0, 2125);
+        g_test_hooks.console_read = test_console_read;
+        win32_msvcrt_reset(&rt);
+        win32_kernel32_reset(&rt);
+    }
+
+    /* Imports a stock MinGW GUI program makes that the shim lacked: found by
+     * running one, which faulted at the first unresolved call. */
+    {
+        size_t ucount = 0U;
+        const win32_export_entry_t *utbl = win32_user32_exports(&ucount);
+        size_t mcount2 = 0U;
+        const win32_export_entry_t *mtbl2 = win32_msvcrt_exports(&mcount2);
+        const win32_api_fn_t fn_lca = find_api(utbl, ucount, "LoadCursorA");
+        const win32_api_fn_t fn_lcw = find_api(utbl, ucount, "LoadCursorW");
+        const win32_api_fn_t fn_mbl = find_api(mtbl2, mcount2, "_ismbblead");
+        CHECK(fn_lca != NULL && fn_lcw != NULL && fn_mbl != NULL, 2130);
+
+        /* The stock cursors come back as stable, distinct, non-NULL handles. */
+        uint64_t lc[2] = { 0ULL, 32512ULL };   /* IDC_ARROW */
+        const uint64_t arrow = fn_lca(lc);
+        lc[1] = 32513ULL;                       /* IDC_IBEAM */
+        const uint64_t ibeam = fn_lca(lc);
+        lc[1] = 32512ULL;
+        CHECK(arrow != 0ULL && ibeam != 0ULL && arrow != ibeam && fn_lca(lc) == arrow &&
+              fn_lcw(lc) == arrow, 2131);
+        /* Anything else is refused: no cursor resources are loaded, and a
+         * made-up handle would be a fake success. */
+        lc[1] = 5ULL;
+        CHECK(fn_lca(lc) == 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_NOT_SUPPORTED, 2132);
+        lc[1] = (uint64_t)(uintptr_t)"mycursor";
+        CHECK(fn_lca(lc) == 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_NOT_SUPPORTED, 2133);
+        lc[0] = 0x400000ULL;                    /* a module's own cursor resource */
+        lc[1] = 101ULL;
+        CHECK(fn_lca(lc) == 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_NOT_SUPPORTED, 2134);
+
+        /* No byte leads a double-byte character in the single-byte code page in use. */
+        uint64_t mb[1] = { 0x81ULL };
+        CHECK(fn_mbl(mb) == 0ULL, 2135);
+        mb[0] = (uint64_t)'A';
+        CHECK(fn_mbl(mb) == 0ULL, 2136);
+
+        /* _acmdln is the command line the guest was started with. */
+        char **acmdln = (char **)win32_msvcrt_lookup_data("msvcrt.dll", "_acmdln");
+        CHECK(acmdln != NULL && *acmdln != NULL && strcmp(*acmdln, "extra.exe arg") == 0, 2137);
+    }
+
+    /* scanf family: string, stream and va_list sources over one engine. */
+    {
+        size_t scount = 0U;
+        const win32_export_entry_t *stbl = win32_msvcrt_exports(&scount);
+        const win32_api_fn_t fn_sscanf = find_api(stbl, scount, "sscanf");
+        const win32_api_fn_t fn_scanf = find_api(stbl, scount, "scanf");
+        const win32_api_fn_t fn_fscanf = find_api(stbl, scount, "fscanf");
+        const win32_api_fn_t fn_vsscanf = find_api(stbl, scount, "vsscanf");
+        const win32_api_fn_t fn_iob2 = find_api(stbl, scount, "__iob_func");
+        CHECK(fn_sscanf != NULL && fn_scanf != NULL && fn_fscanf != NULL && fn_vsscanf != NULL &&
+              fn_iob2 != NULL, 2140);
+
+        int32_t i1 = 0, i2 = 0, n = -1;
+        uint32_t ux = 0U;
+        char word[16];
+        uint64_t a[12];
+        memset(a, 0, sizeof(a));
+        memset(word, 0, sizeof(word));
+        a[0] = (uint64_t)(uintptr_t)"  -42 0x1F hello rest";
+        a[1] = (uint64_t)(uintptr_t)"%d %x %5s%n";
+        a[2] = (uint64_t)(uintptr_t)&i1;
+        a[3] = (uint64_t)(uintptr_t)&ux;
+        a[4] = (uint64_t)(uintptr_t)word;
+        a[5] = (uint64_t)(uintptr_t)&n;
+        CHECK((int64_t)fn_sscanf(a) == 3 && i1 == -42 && ux == 0x1FU &&
+              strcmp(word, "hello") == 0 && n == 16, 2141);
+
+        /* %i picks the base from the prefix; '*' skips without assigning. */
+        a[0] = (uint64_t)(uintptr_t)"010 077 0x10";
+        a[1] = (uint64_t)(uintptr_t)"%i %*i %i";
+        a[2] = (uint64_t)(uintptr_t)&i1;
+        a[3] = (uint64_t)(uintptr_t)&i2;
+        CHECK((int64_t)fn_sscanf(a) == 2 && i1 == 8 && i2 == 16, 2142);
+
+        /* Scan sets, %c with a width, and a literal match. */
+        char cs[8];
+        char set[8];
+        memset(cs, 0, sizeof(cs));
+        memset(set, 0, sizeof(set));
+        a[0] = (uint64_t)(uintptr_t)"abc:key=val";
+        a[1] = (uint64_t)(uintptr_t)"%3c:%[^=]=";
+        a[2] = (uint64_t)(uintptr_t)cs;
+        a[3] = (uint64_t)(uintptr_t)set;
+        CHECK((int64_t)fn_sscanf(a) == 2 && memcmp(cs, "abc", 3U) == 0 && strcmp(set, "key") == 0, 2143);
+
+        /* Floats: %f stores a float, %lf a double. */
+        float fv = 0.0f;
+        double dv = 0.0;
+        a[0] = (uint64_t)(uintptr_t)"1.5 -2.25e2";
+        a[1] = (uint64_t)(uintptr_t)"%f %lf";
+        a[2] = (uint64_t)(uintptr_t)&fv;
+        a[3] = (uint64_t)(uintptr_t)&dv;
+        CHECK((int64_t)fn_sscanf(a) == 2 && fv == 1.5f && dv == -225.0, 2144);
+
+        /* A mismatch stops at the count so far; empty input is EOF. */
+        a[0] = (uint64_t)(uintptr_t)"7 x";
+        a[1] = (uint64_t)(uintptr_t)"%d %d";
+        a[2] = (uint64_t)(uintptr_t)&i1;
+        a[3] = (uint64_t)(uintptr_t)&i2;
+        i2 = 99;
+        CHECK((int64_t)fn_sscanf(a) == 1 && i1 == 7 && i2 == 99, 2145);
+        a[0] = (uint64_t)(uintptr_t)"   ";
+        CHECK((int64_t)fn_sscanf(a) == -1, 2146);
+
+        /* 64-bit and short sizes. */
+        int64_t big = 0;
+        int16_t sh = 0;
+        a[0] = (uint64_t)(uintptr_t)"-9000000000 70000";
+        a[1] = (uint64_t)(uintptr_t)"%lld %hd";
+        a[2] = (uint64_t)(uintptr_t)&big;
+        a[3] = (uint64_t)(uintptr_t)&sh;
+        CHECK((int64_t)fn_sscanf(a) == 2 && big == -9000000000LL && sh == (int16_t)70000, 2147);
+
+        /* vsscanf reads its pointers from a Win64 va_list (8-byte slots). */
+        uint64_t va[2] = { (uint64_t)(uintptr_t)&i1, (uint64_t)(uintptr_t)&i2 };
+        uint64_t v[3] = { (uint64_t)(uintptr_t)"5,6", (uint64_t)(uintptr_t)"%d,%d",
+                          (uint64_t)(uintptr_t)va };
+        CHECK((int64_t)fn_vsscanf(v) == 2 && i1 == 5 && i2 == 6, 2148);
+
+        /* scanf and fscanf(stdin) read the console across lines. */
+        g_test_input = "12 34\nname\n";
+        g_test_input_pos = 0U;
+        win32_msvcrt_reset(&rt);
+        win32_kernel32_reset(&rt);
+        a[0] = (uint64_t)(uintptr_t)"%d%d";
+        a[1] = (uint64_t)(uintptr_t)&i1;
+        a[2] = (uint64_t)(uintptr_t)&i2;
+        CHECK((int64_t)fn_scanf(a) == 2 && i1 == 12 && i2 == 34, 2149);
+        memset(word, 0, sizeof(word));
+        a[0] = fn_iob2(NULL);
+        a[1] = (uint64_t)(uintptr_t)"%15s";
+        a[2] = (uint64_t)(uintptr_t)word;
+        CHECK((int64_t)fn_fscanf(a) == 1 && strcmp(word, "name") == 0, 2150);
+        a[1] = (uint64_t)(uintptr_t)"%d";
+        a[2] = (uint64_t)(uintptr_t)&i1;
+        CHECK((int64_t)fn_fscanf(a) == -1, 2151);
+        win32_msvcrt_reset(&rt);
+        win32_kernel32_reset(&rt);
+
+        /* printf family on the same formatter: buffers get the C99 length. */
+        const win32_api_fn_t fn_snprintf = find_api(stbl, scount, "snprintf");
+        const win32_api_fn_t fn_sprintf = find_api(stbl, scount, "sprintf");
+        const win32_api_fn_t fn_vsnprintf = find_api(stbl, scount, "vsnprintf");
+        const win32_api_fn_t fn_printf = find_api(stbl, scount, "printf");
+        CHECK(fn_snprintf != NULL && fn_sprintf != NULL && fn_vsnprintf != NULL && fn_printf != NULL, 2152);
+        char pb[16];
+        memset(pb, 'Z', sizeof(pb));
+        uint64_t sp[12];
+        memset(sp, 0, sizeof(sp));
+        sp[0] = (uint64_t)(uintptr_t)pb;
+        sp[1] = 8ULL;
+        sp[2] = (uint64_t)(uintptr_t)"%s=%d";
+        sp[3] = (uint64_t)(uintptr_t)"width";
+        sp[4] = (uint64_t)(uint32_t)-77;
+        CHECK((int64_t)fn_snprintf(sp) == 9 && strcmp(pb, "width=-") == 0, 2153);
+        sp[1] = 0ULL;
+        pb[0] = 'Q';
+        CHECK((int64_t)fn_snprintf(sp) == 9 && pb[0] == 'Q', 2154);
+        sp[1] = (uint64_t)(uintptr_t)"%x/%u";
+        sp[2] = 255ULL;
+        sp[3] = 7ULL;
+        CHECK((int64_t)fn_sprintf(sp) == 4 && strcmp(pb, "ff/7") == 0, 2155);
+        uint64_t vslots[1] = { 42ULL };
+        uint64_t vs[4] = { (uint64_t)(uintptr_t)pb, sizeof(pb), (uint64_t)(uintptr_t)"n%d",
+                           (uint64_t)(uintptr_t)vslots };
+        CHECK((int64_t)fn_vsnprintf(vs) == 3 && strcmp(pb, "n42") == 0, 2156);
+        g_console_capture_len = 0U;
+        memset(g_console_capture, 0, sizeof(g_console_capture));
+        sp[0] = (uint64_t)(uintptr_t)"p%c\n";
+        sp[1] = (uint64_t)'!';
+        CHECK((int64_t)fn_printf(sp) == 3 && g_console_capture_len == 3U &&
+              memcmp(g_console_capture, "p!\n", 3U) == 0 && !g_console_capture_stderr, 2157);
+    }
+
+    /* user32 message queue: input routed by hit test, capture and focus;
+     * filtered removal; virtual keys translated to characters. */
+    {
+        size_t ucount = 0U;
+        const win32_export_entry_t *utbl = win32_user32_exports(&ucount);
+        const win32_api_fn_t fn_rc = find_api(utbl, ucount, "RegisterClassA");
+        const win32_api_fn_t fn_rcx = find_api(utbl, ucount, "RegisterClassExA");
+        const win32_api_fn_t fn_cw = find_api(utbl, ucount, "CreateWindowExA");
+        const win32_api_fn_t fn_sw = find_api(utbl, ucount, "ShowWindow");
+        const win32_api_fn_t fn_peek = find_api(utbl, ucount, "PeekMessageA");
+        const win32_api_fn_t fn_get = find_api(utbl, ucount, "GetMessageA");
+        const win32_api_fn_t fn_tm = find_api(utbl, ucount, "TranslateMessage");
+        const win32_api_fn_t fn_li = find_api(utbl, ucount, "LoadIconA");
+        CHECK(fn_rc != NULL && fn_rcx != NULL && fn_cw != NULL && fn_sw != NULL && fn_peek != NULL &&
+              fn_get != NULL && fn_tm != NULL && fn_li != NULL, 2160);
+        win32_user32_gdi_reset(&rt);
+
+        /* RegisterClassExA checks cbSize and shares the class table. */
+        WIN32_WNDCLASSEXA wcx;
+        memset(&wcx, 0, sizeof(wcx));
+        wcx.cbSize = 48U;
+        wcx.lpfnWndProc = (uint64_t)(uintptr_t)test_wndproc;
+        wcx.lpszClassName = "probeX";
+        uint64_t one[1] = { (uint64_t)(uintptr_t)&wcx };
+        CHECK(fn_rcx(one) == 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_INVALID_PARAMETER, 2161);
+        wcx.cbSize = (uint32_t)sizeof(wcx);
+        CHECK(fn_rcx(one) != 0ULL, 2162);
+        WIN32_WNDCLASSA wc;
+        memset(&wc, 0, sizeof(wc));
+        wc.lpfnWndProc = (uint64_t)(uintptr_t)test_wndproc;
+        wc.lpszClassName = "PROBEX";
+        one[0] = (uint64_t)(uintptr_t)&wc;
+        CHECK(fn_rc(one) == 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_CLASS_EXISTS, 2163);
+
+        /* Stock icons only. */
+        uint64_t li[2] = { 0ULL, 32512ULL };
+        CHECK(fn_li(li) != 0ULL, 2164);
+        li[1] = 7ULL;
+        CHECK(fn_li(li) == 0ULL && win32_get_last_error(&rt) == WIN32_ERROR_NOT_SUPPORTED, 2165);
+
+        /* Two overlapping visible windows; B is created last, so on top. */
+        uint64_t cw[12];
+        memset(cw, 0, sizeof(cw));
+        cw[1] = (uint64_t)(uintptr_t)"probeX";
+        cw[3] = 0x80000000ULL | WIN32_WS_VISIBLE;   /* WS_POPUP: no frame, so client area = window */
+        cw[4] = 10ULL; cw[5] = 10ULL; cw[6] = 200ULL; cw[7] = 100ULL;
+        const uint64_t ha = fn_cw(cw);
+        cw[4] = 100ULL; cw[5] = 50ULL; cw[6] = 200ULL; cw[7] = 100ULL;
+        const uint64_t hb = fn_cw(cw);
+        CHECK(ha != 0ULL && hb != 0ULL && ha != hb, 2166);
+
+        WIN32_MSG m;
+        uint64_t pk[5] = { (uint64_t)(uintptr_t)&m, 0ULL, 0ULL, 0ULL, 1ULL };
+        /* Drain the initial paints. */
+        while (fn_peek(pk) != 0ULL) { }
+
+        /* A click where both overlap goes to B, in B's client coordinates. */
+        g_test_events_n = 0U;
+        test_push_event(WIN32_WM_LBUTTONDOWN, 1ULL, test_point(120, 60));
+        test_push_event(WIN32_WM_MOUSEMOVE, 1ULL, test_point(5, 5));  /* captured by B */
+        test_push_event(WIN32_WM_LBUTTONUP, 0ULL, test_point(6, 6));
+        test_push_event(WIN32_WM_LBUTTONDOWN, 1ULL, test_point(20, 20)); /* only A */
+        g_test_hooks.poll_input = test_poll_input;
+        CHECK(fn_peek(pk) != 0ULL && m.hwnd == hb && m.message == WIN32_WM_LBUTTONDOWN &&
+              m.lParam == test_point(20, 10), 2167);
+        CHECK(fn_peek(pk) != 0ULL && m.hwnd == hb && m.message == WIN32_WM_MOUSEMOVE &&
+              m.lParam == test_point(-95, -45), 2168);
+        CHECK(fn_peek(pk) != 0ULL && m.hwnd == hb && m.message == WIN32_WM_LBUTTONUP, 2169);
+        CHECK(fn_peek(pk) != 0ULL && m.hwnd == ha && m.message == WIN32_WM_LBUTTONDOWN &&
+              m.lParam == test_point(10, 10), 2170);
+
+        /* The click raised and focused A: keys go there. */
+        g_test_events_n = 0U;
+        g_test_events_pos = 0U;
+        test_push_event(WIN32_WM_LBUTTONUP, 0ULL, test_point(20, 20));
+        test_push_event(WIN32_WM_KEYDOWN, 0x41ULL, 0LL);   /* 'A' */
+
+        /* A filtered peek skips the earlier button message and takes the first key. */
+        pk[2] = WIN32_WM_KEYFIRST;
+        pk[3] = WIN32_WM_KEYLAST;
+        CHECK(fn_peek(pk) != 0ULL && m.hwnd == ha && m.message == WIN32_WM_KEYDOWN && m.wParam == 0x41ULL, 2171);
+        pk[2] = 0ULL;
+        pk[3] = 0ULL;
+        CHECK(fn_peek(pk) != 0ULL && m.message == WIN32_WM_LBUTTONUP, 2172);
+
+        /* Translation uses the shift, control and caps lock state as of the
+         * last routed key, so each key is routed and translated in turn. */
+        win32_user32_gdi_reset(&rt);
+        CHECK(fn_rcx((uint64_t[]){ (uint64_t)(uintptr_t)&wcx }) != 0ULL, 2173);
+        cw[4] = 0ULL; cw[5] = 0ULL;
+        const uint64_t hc = fn_cw(cw);
+        CHECK(hc != 0ULL, 2174);
+        while (fn_peek(pk) != 0ULL) { }
+        static const struct { uint32_t msg; uint64_t vk; uint32_t want; } keys[] = {
+            { WIN32_WM_KEYDOWN, 0x41ULL, 'a' },
+            { WIN32_WM_KEYDOWN, 0x10ULL, 0U },
+            { WIN32_WM_KEYDOWN, 0x42ULL, 'B' },
+            { WIN32_WM_KEYDOWN, 0x32ULL, '@' },
+            { WIN32_WM_KEYUP,   0x10ULL, 0U },
+            { WIN32_WM_KEYDOWN, 0xBDULL, '-' },
+            { WIN32_WM_KEYDOWN, 0x14ULL, 0U },   /* caps lock on */
+            { WIN32_WM_KEYDOWN, 0x43ULL, 'C' },
+            { WIN32_WM_KEYDOWN, 0x0DULL, '\r' },
+            { WIN32_WM_KEYDOWN, 0x70ULL, 0U },
+        };
+        for (size_t k = 0U; k < sizeof(keys) / sizeof(keys[0]); ++k) {
+            g_test_events_n = 0U;
+            g_test_events_pos = 0U;
+            test_push_event(keys[k].msg, keys[k].vk, 0LL);
+            CHECK(fn_peek(pk) != 0ULL && m.hwnd == hc && m.message == keys[k].msg &&
+                  m.wParam == keys[k].vk, 2175);
+            const uint64_t tm[1] = { (uint64_t)(uintptr_t)&m };
+            const uint64_t translated = fn_tm(tm);
+            if (keys[k].want == 0U) {
+                CHECK(translated == 0ULL && fn_peek(pk) == 0ULL, 2176);
+            } else {
+                CHECK(translated != 0ULL && fn_peek(pk) != 0ULL && m.message == WIN32_WM_CHAR &&
+                      m.wParam == keys[k].want, 2177);
+            }
+        }
+
+        /* Hidden windows take no clicks; a click on the desktop goes nowhere. */
+        const uint64_t hide[2] = { hc, (uint64_t)WIN32_SW_HIDE };
+        (void)fn_sw(hide);
+        g_test_events_n = 0U;
+        g_test_events_pos = 0U;
+        test_push_event(WIN32_WM_LBUTTONDOWN, 1ULL, test_point(5, 5));
+        test_push_event(WIN32_WM_KEYDOWN, 0x41ULL, 0LL);
+        CHECK(fn_peek(pk) == 0ULL, 2178);
+
+        /* GetMessage with an empty queue and no wait hook ends the loop with WM_QUIT. */
+        memset(&m, 0xAB, sizeof(m));
+        const uint64_t gm[4] = { (uint64_t)(uintptr_t)&m, 0ULL, 0ULL, 0ULL };
+        CHECK(fn_get(gm) == 0ULL && m.message == WIN32_WM_QUIT && m.wParam == 0ULL && m.hwnd == 0ULL, 2179);
+        /* With a wait hook, GetMessage waits for the event it then returns. */
+        g_test_events_n = 0U;
+        g_test_events_pos = 0U;
+        (void)fn_sw((uint64_t[]){ hc, 5ULL });
+        while (fn_peek(pk) != 0ULL) { }
+        g_test_wait_event = 1;
+        g_test_hooks.wait_input = test_wait_input;
+        CHECK(fn_get(gm) == 1ULL && m.message == WIN32_WM_KEYDOWN && m.hwnd == hc && m.wParam == 0x58ULL, 2180);
+        CHECK(fn_get(gm) == 0ULL && m.message == WIN32_WM_QUIT, 2181);
+        g_test_hooks.wait_input = NULL;
+        g_test_hooks.poll_input = NULL;
+        win32_user32_gdi_reset(&rt);
+    }
+
+    /* ---- DeleteFileA, FlushFileBuffers and CREATE_NEW ---- */
+    {
+        const win32_platform_hooks_t saved = g_test_hooks;
+        memset(g_mem_files, 0, sizeof(g_mem_files));
+        g_mem_syncs = 0U;
+        g_mem_delete_error = WIN32_ERROR_SUCCESS;
+        g_mem_reads = 0U;
+        g_mem_writes = 0U;
+        g_mem_write_max = SIZE_MAX;
+        g_mem_write_error = WIN32_ERROR_SUCCESS;
+        const win32_api_fn_t fn_delete = find_api(tbl, count, "DeleteFileA");
+        const win32_api_fn_t fn_flush = find_api(tbl, count, "FlushFileBuffers");
+        CHECK(fn_delete != NULL && fn_flush != NULL, 2200);
+        const char *const path = "D:\\A.TXT";
+        const uint64_t del[1] = { (uint64_t)(uintptr_t)path };
+        const uint64_t del_same[1] = { (uint64_t)(uintptr_t)"d://a.txt" };
+        uint64_t open_args[7] = { (uint64_t)(uintptr_t)path, WIN32_GENERIC_READ,
+                                  WIN32_FILE_SHARE_READ | WIN32_FILE_SHARE_WRITE | WIN32_FILE_SHARE_DELETE,
+                                  0ULL, WIN32_OPEN_EXISTING, 0ULL, 0ULL };
+        uint64_t h[1];
+
+        /* Without the hooks both calls are not supported. */
+        CHECK(fn_delete(del) == WIN32_FALSE &&
+              win32_get_last_error(&rt) == WIN32_ERROR_NOT_SUPPORTED, 2201);
+        g_test_hooks.file_read = mem_file_read;
+        (void)mem_file_create(NULL, path);
+        h[0] = fn_createfile(open_args);
+        CHECK(h[0] != WIN32_INVALID_HANDLE_VALUE, 2202);
+        CHECK(fn_flush(h) == WIN32_FALSE &&
+              win32_get_last_error(&rt) == WIN32_ERROR_NOT_SUPPORTED, 2203);
+        g_test_hooks.file_create = mem_file_create;
+        g_test_hooks.file_sync = mem_file_sync;
+        g_test_hooks.file_delete = mem_file_delete;
+        g_test_hooks.file_write = mem_file_write;
+
+        /* FlushFileBuffers: a disk file reaches the hook, nothing else does. */
+        CHECK(fn_flush(h) == WIN32_TRUE && g_mem_syncs == 1U &&
+              win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 2204);
+        const uint64_t console[1] = { h_stdout };
+        CHECK(fn_flush(console) == WIN32_FALSE && g_mem_syncs == 1U &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_HANDLE, 2205);
+
+        /* An open handle blocks the delete, under any spelling of the path. */
+        CHECK(fn_delete(del) == WIN32_FALSE && mem_find(path) >= 0 &&
+              win32_get_last_error(&rt) == WIN32_ERROR_SHARING_VIOLATION, 2206);
+        CHECK(fn_delete(del_same) == WIN32_FALSE && mem_find(path) >= 0 &&
+              win32_get_last_error(&rt) == WIN32_ERROR_SHARING_VIOLATION, 2207);
+        CHECK(fn_close(h) == WIN32_TRUE, 2208);
+        CHECK(fn_flush(h) == WIN32_FALSE && g_mem_syncs == 1U &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_HANDLE, 2209);
+
+        /* A hook error is passed on and the file stays. */
+        g_mem_delete_error = WIN32_ERROR_NOT_READY;
+        CHECK(fn_delete(del) == WIN32_FALSE && mem_find(path) >= 0 &&
+              win32_get_last_error(&rt) == WIN32_ERROR_NOT_READY, 2210);
+        g_mem_delete_error = WIN32_ERROR_SUCCESS;
+
+        CHECK(fn_delete(del) == WIN32_TRUE && mem_find(path) < 0 &&
+              win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 2211);
+        CHECK(fn_createfile(open_args) == WIN32_INVALID_HANDLE_VALUE &&
+              win32_get_last_error(&rt) == WIN32_ERROR_FILE_NOT_FOUND, 2212);
+        CHECK(fn_delete(del) == WIN32_FALSE &&
+              win32_get_last_error(&rt) == WIN32_ERROR_FILE_NOT_FOUND, 2213);
+
+        /* CREATE_NEW after the delete; what a new file cannot honor fails. */
+        open_args[4] = WIN32_CREATE_NEW;
+        open_args[5] = 0x1ULL; /* FILE_ATTRIBUTE_READONLY */
+        CHECK(fn_createfile(open_args) == WIN32_INVALID_HANDLE_VALUE && mem_find(path) < 0 &&
+              win32_get_last_error(&rt) == WIN32_ERROR_NOT_SUPPORTED, 2214);
+        open_args[5] = WIN32_FILE_ATTRIBUTE_NORMAL;
+        h[0] = fn_createfile(open_args);
+        CHECK(h[0] != WIN32_INVALID_HANDLE_VALUE && mem_find(path) >= 0 &&
+              win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 2215);
+        CHECK(fn_close(h) == WIN32_TRUE, 2216);
+        CHECK(fn_createfile(open_args) == WIN32_INVALID_HANDLE_VALUE &&
+              win32_get_last_error(&rt) == WIN32_ERROR_FILE_EXISTS, 2217);
+
+        const uint64_t null_path[1] = { 0ULL };
+        const uint64_t empty_path[1] = { (uint64_t)(uintptr_t)"" };
+        CHECK(fn_delete(null_path) == WIN32_FALSE &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_PARAMETER, 2218);
+        CHECK(fn_delete(empty_path) == WIN32_FALSE &&
+              win32_get_last_error(&rt) == WIN32_ERROR_INVALID_PARAMETER, 2219);
+        char long_path[300];
+        memset(long_path, 'a', sizeof(long_path) - 1U);
+        long_path[sizeof(long_path) - 1U] = '\0';
+        const uint64_t del_long[1] = { (uint64_t)(uintptr_t)long_path };
+        CHECK(fn_delete(del_long) == WIN32_FALSE &&
+              win32_get_last_error(&rt) == WIN32_ERROR_FILENAME_EXCED_RANGE, 2220);
+
+        /* The write hook of the fake disk, flag by flag, and what it wrote
+         * read back through CreateFileA and ReadFile. */
+        const char *const wr = "D:\\W.BIN";
+        const uint8_t *const abcdef = (const uint8_t *)"abcdef";
+        size_t done = 0U;
+        uint32_t (*const put)(void *, const char *, uint64_t, const uint8_t *, size_t, uint32_t, size_t *) =
+            g_test_hooks.file_write;
+        CHECK(put(NULL, wr, 0ULL, abcdef, 3U, 0U, &done) == WIN32_ERROR_FILE_NOT_FOUND &&
+              mem_find(wr) < 0, 2240);
+        CHECK(put(NULL, wr, 0ULL, abcdef, 3U, WIN32_HOOK_WRITE_CREATE, &done) == WIN32_ERROR_SUCCESS &&
+              mem_holds(wr, "abc", 3U), 2241);
+        CHECK(put(NULL, wr, 0ULL, abcdef, 1U, WIN32_HOOK_WRITE_CREATE | WIN32_HOOK_WRITE_EXCL, &done) ==
+              WIN32_ERROR_FILE_EXISTS && mem_holds(wr, "abc", 3U), 2242);
+        CHECK(mem_file_create(NULL, "d:\\w.bin") == WIN32_ERROR_FILE_EXISTS &&
+              mem_holds(wr, "abc", 3U), 2243);
+        CHECK(put(NULL, wr, 1ULL, abcdef + 5, 1U, 0U, &done) == WIN32_ERROR_SUCCESS &&
+              mem_holds(wr, "afc", 3U), 2244);
+        CHECK(put(NULL, wr, 0ULL, abcdef + 3, 2U, WIN32_HOOK_WRITE_APPEND, &done) == WIN32_ERROR_SUCCESS &&
+              mem_holds(wr, "afcde", 5U), 2245);
+        /* Shrink first, so the gap covers old bytes and must be zeroed. */
+        CHECK(put(NULL, wr, 0ULL, abcdef, 1U, WIN32_HOOK_WRITE_TRUNC, &done) == WIN32_ERROR_SUCCESS &&
+              mem_holds(wr, "a", 1U), 2246);
+        CHECK(put(NULL, wr, 4ULL, abcdef + 1, 1U, 0U, &done) == WIN32_ERROR_SUCCESS &&
+              mem_holds(wr, "a\0\0\0b", 5U), 2247);
+        CHECK(put(NULL, wr, MEM_FILE_BYTES, abcdef, 1U, WIN32_HOOK_WRITE_TRUNC, &done) ==
+              WIN32_ERROR_NOT_ENOUGH_MEMORY && mem_holds(wr, "a\0\0\0b", 5U), 2248);
+        open_args[0] = (uint64_t)(uintptr_t)wr;
+        open_args[4] = WIN32_OPEN_EXISTING;
+        h[0] = fn_createfile(open_args);
+        CHECK(h[0] != WIN32_INVALID_HANDLE_VALUE, 2249);
+        uint8_t got[8];
+        uint32_t got_n = 0U;
+        const uint64_t rd[5] = { h[0], (uint64_t)(uintptr_t)got, sizeof(got),
+                                 (uint64_t)(uintptr_t)&got_n, 0ULL };
+        CHECK(fn_readfile(rd) == WIN32_TRUE && got_n == 5U && memcmp(got, "a\0\0\0b", 5U) == 0, 2250);
+        CHECK(fn_close(h) == WIN32_TRUE, 2251);
+        size_t real_size = 0U;
+        memset(got, 0xEE, sizeof(got));
+        CHECK(mem_file_read(NULL, wr, got, 1U, &real_size) == WIN32_ERROR_SUCCESS &&
+              real_size == 5U && got[0] == 'a' && got[1] == 0xEEU, 2252);
+
+        /* ---- CreateFileA for writing, and WriteFile to a file ---- */
+        const win32_api_fn_t fn_write = find_api(tbl, count, "WriteFile");
+        CHECK(fn_write != NULL, 2260);
+        const char *const nf = "D:\\N.BIN";
+        const uint32_t rw = WIN32_GENERIC_READ | WIN32_GENERIC_WRITE;
+        const uint32_t all = WIN32_FILE_SHARE_READ | WIN32_FILE_SHARE_WRITE | WIN32_FILE_SHARE_DELETE;
+#define T_OPEN(p, acc, shr, disp) \
+        fn_createfile((uint64_t[]){ (uint64_t)(uintptr_t)(p), (acc), (shr), 0ULL, (disp), 0ULL, 0ULL })
+#define T_WRITE(handle, bytes, len) \
+        fn_write((uint64_t[]){ (handle), (uint64_t)(uintptr_t)(bytes), (len), (uint64_t)(uintptr_t)&n, 0ULL })
+#define T_READ(handle) \
+        fn_readfile((uint64_t[]){ (handle), (uint64_t)(uintptr_t)got, sizeof(got), (uint64_t)(uintptr_t)&n, 0ULL })
+#define T_CLOSE(handle) fn_close((uint64_t[]){ (handle) })
+#define T_FAILS(handle, code) \
+        ((handle) == WIN32_INVALID_HANDLE_VALUE && win32_get_last_error(&rt) == (code))
+        uint32_t n = 0U;
+        for (int i = 0; i < MEM_FILES; ++i) {
+            g_mem_files[i].exists = 0;
+        }
+        g_mem_writes = 0U;
+
+        /* No file_write hook: write access fails first, whatever the disposition. */
+        g_test_hooks.file_write = NULL;
+        for (uint32_t disp = WIN32_CREATE_NEW; disp <= WIN32_TRUNCATE_EXISTING; ++disp) {
+            CHECK(T_FAILS(T_OPEN(nf, WIN32_GENERIC_WRITE, all, disp), WIN32_ERROR_NOT_SUPPORTED) &&
+                  mem_find(nf) < 0, 2261);
+        }
+        CHECK(T_FAILS(T_OPEN(nf, WIN32_FILE_APPEND_DATA, all, WIN32_OPEN_ALWAYS), WIN32_ERROR_NOT_SUPPORTED) &&
+              mem_find(nf) < 0, 2262);
+        g_test_hooks.file_write = mem_file_write;
+
+        /* Truncating needs FILE_WRITE_DATA, and says so before looking. */
+        for (uint32_t disp = WIN32_CREATE_ALWAYS; disp <= WIN32_TRUNCATE_EXISTING; disp += 3U) {
+            CHECK(T_FAILS(T_OPEN(nf, WIN32_GENERIC_READ, all, disp), WIN32_ERROR_ACCESS_DENIED), 2263);
+            CHECK(T_FAILS(T_OPEN(nf, WIN32_FILE_APPEND_DATA, all, disp), WIN32_ERROR_ACCESS_DENIED), 2264);
+        }
+        CHECK(g_mem_writes == 0U, 2265);
+        CHECK(T_FAILS(T_OPEN(nf, rw, all, WIN32_TRUNCATE_EXISTING), WIN32_ERROR_FILE_NOT_FOUND) &&
+              mem_find(nf) < 0 && g_mem_writes == 1U && g_mem_write_flags == WIN32_HOOK_WRITE_TRUNC, 2266);
+        CHECK(T_FAILS(T_OPEN(nf, rw, all, WIN32_OPEN_EXISTING), WIN32_ERROR_FILE_NOT_FOUND) &&
+              mem_find(nf) < 0, 2267);
+
+        /* Creating: last error SUCCESS; read-only access goes to file_create. */
+        g_mem_writes = 0U;
+        uint64_t a = T_OPEN(nf, WIN32_GENERIC_READ, all, WIN32_OPEN_ALWAYS);
+        CHECK(a != WIN32_INVALID_HANDLE_VALUE && win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS &&
+              mem_holds(nf, "", 0U) && g_mem_writes == 0U, 2268);
+        CHECK(T_WRITE(a, "x", 1U) == WIN32_FALSE && n == 0U && g_mem_writes == 0U &&
+              win32_get_last_error(&rt) == WIN32_ERROR_ACCESS_DENIED, 2269);
+        CHECK(T_CLOSE(a) == WIN32_TRUE, 2270);
+        g_mem_files[mem_find(nf)].exists = 0;
+        static const uint32_t creating[] = { WIN32_CREATE_NEW, WIN32_CREATE_ALWAYS, WIN32_OPEN_ALWAYS };
+        for (size_t i = 0U; i < 3U; ++i) {
+            a = T_OPEN(nf, rw, all, creating[i]);
+            CHECK(a != WIN32_INVALID_HANDLE_VALUE && win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS &&
+                  mem_holds(nf, "", 0U), 2271);
+            CHECK(g_mem_write_size == 0U && g_mem_write_offset == 0ULL &&
+                  g_mem_write_flags == (WIN32_HOOK_WRITE_CREATE | WIN32_HOOK_WRITE_EXCL), 2272);
+            CHECK(T_CLOSE(a) == WIN32_TRUE, 2273);
+            if (i < 2U) {
+                g_mem_files[mem_find(nf)].exists = 0;
+            }
+        }
+
+        /* Two handles share the file; each has its own position. */
+        a = T_OPEN(nf, rw, all, WIN32_OPEN_ALWAYS);
+        CHECK(a != WIN32_INVALID_HANDLE_VALUE &&
+              win32_get_last_error(&rt) == WIN32_ERROR_ALREADY_EXISTS, 2274);
+        CHECK(T_WRITE(a, "abc", 3U) == WIN32_TRUE && n == 3U && mem_holds(nf, "abc", 3U) &&
+              g_mem_write_flags == 0U && g_mem_write_offset == 0ULL &&
+              win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 2275);
+        uint64_t b = T_OPEN("d:/n.bin", WIN32_GENERIC_READ, all, WIN32_OPEN_EXISTING);
+        CHECK(T_READ(b) == WIN32_TRUE && n == 3U && memcmp(got, "abc", 3U) == 0, 2276);
+        CHECK(T_WRITE(a, "de", 2U) == WIN32_TRUE && n == 2U && g_mem_write_offset == 3ULL, 2277);
+        CHECK(T_READ(b) == WIN32_TRUE && n == 2U && memcmp(got, "de", 2U) == 0, 2278);
+        CHECK(T_READ(a) == WIN32_TRUE && n == 0U, 2279);
+        CHECK(T_FAILS(T_OPEN(nf, rw, all, WIN32_CREATE_NEW), WIN32_ERROR_FILE_EXISTS) &&
+              mem_holds(nf, "abcde", 5U), 2280);
+
+        /* Truncating reads nothing, empties the shared file, moves no position. */
+        g_mem_reads = 0U;
+        uint64_t c = T_OPEN(nf, WIN32_GENERIC_WRITE, all, WIN32_TRUNCATE_EXISTING);
+        CHECK(c != WIN32_INVALID_HANDLE_VALUE && win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS &&
+              mem_holds(nf, "", 0U) && g_mem_reads == 0U && g_mem_write_offset == 0ULL &&
+              g_mem_write_size == 0U && g_mem_write_flags == WIN32_HOOK_WRITE_TRUNC, 2281);
+        CHECK(T_READ(c) == WIN32_FALSE && win32_get_last_error(&rt) == WIN32_ERROR_ACCESS_DENIED, 2282);
+        CHECK(T_READ(b) == WIN32_TRUE && n == 0U, 2283);
+        CHECK(T_WRITE(a, "Z", 1U) == WIN32_TRUE && n == 1U && mem_holds(nf, "\0\0\0\0\0Z", 6U), 2284);
+        CHECK(T_READ(b) == WIN32_TRUE && n == 1U && got[0] == 'Z', 2285);
+        CHECK(T_CLOSE(b) == WIN32_TRUE, 2286);
+        b = T_OPEN(nf, WIN32_GENERIC_READ, all, WIN32_OPEN_EXISTING);
+        CHECK(T_READ(b) == WIN32_TRUE && n == 6U && memcmp(got, "\0\0\0\0\0Z", 6U) == 0 &&
+              g_mem_reads == 0U, 2287);
+        CHECK(T_CLOSE(b) == WIN32_TRUE && T_CLOSE(c) == WIN32_TRUE && T_CLOSE(a) == WIN32_TRUE, 2288);
+        a = T_OPEN(nf, rw, all, WIN32_CREATE_ALWAYS);
+        CHECK(a != WIN32_INVALID_HANDLE_VALUE && mem_holds(nf, "", 0U) && g_mem_reads == 0U &&
+              win32_get_last_error(&rt) == WIN32_ERROR_ALREADY_EXISTS, 2289);
+
+        /* FILE_APPEND_DATA alone always writes at the end. */
+        b = T_OPEN(nf, WIN32_FILE_APPEND_DATA, all, WIN32_OPEN_EXISTING);
+        CHECK(T_WRITE(b, "12", 2U) == WIN32_TRUE && n == 2U &&
+              g_mem_write_flags == WIN32_HOOK_WRITE_APPEND, 2290);
+        CHECK(T_WRITE(a, "abc", 3U) == WIN32_TRUE && g_mem_write_flags == 0U && mem_holds(nf, "abc", 3U), 2291);
+        CHECK(T_WRITE(b, "34", 2U) == WIN32_TRUE && mem_holds(nf, "abc34", 5U), 2292);
+        CHECK(T_CLOSE(b) == WIN32_TRUE, 2293);
+
+        /* A short write succeeds with its count; a partial error reports both. */
+        g_mem_write_max = 2U;
+        CHECK(T_WRITE(a, "WXYZ", 4U) == WIN32_TRUE && n == 2U && mem_holds(nf, "abcWX", 5U) &&
+              win32_get_last_error(&rt) == WIN32_ERROR_SUCCESS, 2294);
+        g_mem_write_error = WIN32_ERROR_NOT_READY;
+        CHECK(T_WRITE(a, "QRST", 4U) == WIN32_FALSE && n == 2U && g_mem_write_offset == 5ULL &&
+              mem_holds(nf, "abcWXQR", 7U) && win32_get_last_error(&rt) == WIN32_ERROR_NOT_READY, 2295);
+        g_mem_write_max = 0U;
+        CHECK(T_WRITE(a, "no", 2U) == WIN32_FALSE && n == 0U && mem_holds(nf, "abcWXQR", 7U), 2296);
+        b = T_OPEN(nf, WIN32_GENERIC_READ, all, WIN32_OPEN_EXISTING);
+        CHECK(T_READ(b) == WIN32_TRUE && n == 7U && memcmp(got, "abcWXQR", 7U) == 0, 2297);
+        CHECK(T_CLOSE(b) == WIN32_TRUE, 2298);
+
+        /* A failed disposition: the hook's error, no handle, the file as it was. */
+        g_mem_write_error = WIN32_ERROR_PATH_NOT_FOUND;
+        CHECK(T_FAILS(T_OPEN(nf, rw, all, WIN32_CREATE_ALWAYS), WIN32_ERROR_PATH_NOT_FOUND) &&
+              mem_holds(nf, "abcWXQR", 7U), 2299);
+        CHECK(T_FAILS(T_OPEN("D:\\O.BIN", rw, all, WIN32_CREATE_NEW), WIN32_ERROR_PATH_NOT_FOUND) &&
+              mem_find("D:\\O.BIN") < 0, 2300);
+        CHECK(T_FAILS(T_OPEN("D:\\O.BIN", rw, all, WIN32_TRUNCATE_EXISTING), WIN32_ERROR_PATH_NOT_FOUND), 2301);
+        g_mem_write_error = WIN32_ERROR_SUCCESS;
+        g_mem_write_max = SIZE_MAX;
+        CHECK(T_WRITE(a, "!", 1U) == WIN32_TRUE && mem_holds(nf, "abcWXQR!", 8U), 2302);
+        CHECK(T_FAILS(fn_createfile((uint64_t[]){ (uint64_t)(uintptr_t)nf, rw, all, 0ULL,
+                          WIN32_CREATE_ALWAYS, 0x1ULL, 0ULL }), WIN32_ERROR_NOT_SUPPORTED) &&
+              mem_holds(nf, "abcWXQR!", 8U), 2303);
+        CHECK(T_CLOSE(a) == WIN32_TRUE, 2304);
+
+        /* Write sharing, checked both ways and before the hook. */
+        g_mem_writes = 0U;
+        a = T_OPEN(nf, WIN32_GENERIC_READ, WIN32_FILE_SHARE_READ, WIN32_OPEN_EXISTING);
+        CHECK(T_FAILS(T_OPEN(nf, WIN32_GENERIC_WRITE, all, WIN32_TRUNCATE_EXISTING),
+                      WIN32_ERROR_SHARING_VIOLATION), 2305);
+        CHECK(T_CLOSE(a) == WIN32_TRUE, 2306);
+        a = T_OPEN(nf, WIN32_FILE_APPEND_DATA, all, WIN32_OPEN_EXISTING);
+        CHECK(T_FAILS(T_OPEN(nf, WIN32_GENERIC_READ, WIN32_FILE_SHARE_READ, WIN32_OPEN_EXISTING),
+                      WIN32_ERROR_SHARING_VIOLATION), 2307);
+        CHECK(T_CLOSE(a) == WIN32_TRUE && g_mem_writes == 0U && mem_holds(nf, "abcWXQR!", 8U), 2308);
+
+        /* No memory means no hook call. */
+        a = T_OPEN(nf, rw, all, WIN32_OPEN_EXISTING);
+        const size_t pool_at = rt.pool->offset;
+        rt.pool->offset = rt.pool->capacity;
+        static uint8_t big[MEM_FILE_BYTES + 8U];
+        memset(big, 'k', sizeof(big));
+        CHECK(T_WRITE(a, big, 100U) == WIN32_FALSE && n == 0U && g_mem_writes == 0U &&
+              win32_get_last_error(&rt) == WIN32_ERROR_NOT_ENOUGH_MEMORY, 2309);
+        CHECK(T_FAILS(T_OPEN("D:\\O.BIN", rw, all, WIN32_OPEN_ALWAYS), WIN32_ERROR_NOT_ENOUGH_MEMORY) &&
+              g_mem_writes == 0U && mem_find("D:\\O.BIN") < 0, 2310);
+        rt.pool->offset = pool_at;
+
+        /* Growing the shared buffer keeps what was in it. */
+        b = T_OPEN(nf, WIN32_FILE_APPEND_DATA, all, WIN32_OPEN_EXISTING);
+        c = T_OPEN(nf, WIN32_GENERIC_READ, all, WIN32_OPEN_EXISTING);
+        CHECK(T_WRITE(b, big, 100U) == WIN32_TRUE && n == 100U, 2318);
+        CHECK(T_READ(c) == WIN32_TRUE && n == 8U && memcmp(got, "abcWXQR!", 8U) == 0, 2319);
+        CHECK(T_CLOSE(b) == WIN32_TRUE && T_CLOSE(c) == WIN32_TRUE, 2320);
+
+        /* Backend disk limit propagation when the file exceeds mock disk capacity; zero bytes always succeed. */
+        CHECK(T_WRITE(a, big, MEM_FILE_BYTES - 2U) == WIN32_TRUE && n == MEM_FILE_BYTES - 2U, 2311);
+        CHECK(T_WRITE(a, "12", 2U) == WIN32_TRUE && n == 2U && g_mem_write_size == 2U &&
+              g_mem_files[mem_find(nf)].size == MEM_FILE_BYTES, 2312);
+        g_mem_writes = 0U;
+        CHECK(T_WRITE(a, "5", 1U) == WIN32_FALSE && n == 0U &&
+              win32_get_last_error(&rt) == WIN32_ERROR_NOT_ENOUGH_MEMORY, 2313);
+        g_mem_writes = 0U;
+        CHECK(T_WRITE(a, "", 0U) == WIN32_TRUE && n == 0U && g_mem_writes == 0U, 2314);
+        CHECK(memcmp(g_mem_files[mem_find(nf)].data, big, MEM_FILE_BYTES - 2U) == 0 &&
+              memcmp(g_mem_files[mem_find(nf)].data + MEM_FILE_BYTES - 2U, "12", 2U) == 0, 2315);
+        CHECK(T_CLOSE(a) == WIN32_TRUE, 2316);
+        CHECK(mem_file_create(NULL, path) == WIN32_ERROR_SUCCESS, 2317);
+#undef T_OPEN
+#undef T_WRITE
+#undef T_READ
+#undef T_CLOSE
+#undef T_FAILS
+
+        /* Only the delete hook missing. */
+        g_test_hooks.file_delete = NULL;
+        CHECK(fn_delete(del) == WIN32_FALSE && mem_find(path) >= 0 &&
+              win32_get_last_error(&rt) == WIN32_ERROR_NOT_SUPPORTED, 2221);
+        g_test_hooks.file_delete = mem_file_delete;
+        const int crt = crt_files_test(&rt);
+        CHECK(crt == 0, crt);
+        g_test_hooks = saved;
+        const int memory = memory_test(&rt);
+        CHECK(memory == 0, memory);
+    }
+
+    /* Export table sizes: kernel32, then with user32, gdi32, msvcrt and media/net. */
+    size_t user32_count = 0U, gdi32_count = 0U, msvcrt_count = 0U, text_count = 0U, more_count = 0U, mn_count = 0U;
+    (void)win32_user32_exports(&user32_count);
+    (void)win32_user32_text_exports(&text_count);
+    (void)win32_gdi32_exports(&gdi32_count);
+    (void)win32_msvcrt_exports(&msvcrt_count);
+    (void)win32_more_exports(&more_count);
+    (void)win32_media_net_exports(&mn_count);
+    const size_t total_exports = count + user32_count + text_count + gdi32_count + msvcrt_count + more_count + mn_count;
+
+    CHECK(count >= 154U, 2230);
+    CHECK(total_exports >= 500U, 2231);
+
+    printf("KERNEL32_EXTRA_TEST=PASS apis=%zu exports=%zu\n", count, total_exports);
     return 0;
 }

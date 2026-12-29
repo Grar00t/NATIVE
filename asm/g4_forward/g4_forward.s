@@ -56,6 +56,7 @@ f_eps:      .float 0.000001
 f_embscale: .float 73.32121111929359      # sqrt(5376)
 i_4:        .long 4
 i_6:        .long 6
+i_exp_mask: .long 0x7F800000
 MSG m_hello, "reading BF16 weights from both safetensors shards\n"
 MSG m_embed, "embedding    262144 x 5376\n"
 MSG m_layer, "layer "
@@ -526,6 +527,10 @@ layer:
     FIELD rax, 5                    # x *= layer_scalar
     movzx eax, word ptr [rax]
     shl eax, 16
+    test eax, 0x7F800000
+    jnz .Lscalar_ok
+    xor eax, eax
+.Lscalar_ok:
     vmovd xmm1, eax
     vbroadcastss ymm1, xmm1
     lea rdi, [rip+x]
@@ -535,15 +540,22 @@ layer:
     pop r12
     ret
 
-# bf16_to_f32(rsi=src, rdi=dst, rcx=n, n % 8 == 0)
+# bf16_to_f32(rsi=src, rdi=dst, rcx=n, n % 8 == 0). Clobbers rsi, rdi, rcx, ymm0, ymm2-4.
+# Flushes BF16 subnormals and -0.0 (exp == 0) to +0.0 before downstream FMA/x87 math.
 bf16_to_f32:
+    vpbroadcastd ymm2, dword ptr [rip+i_exp_mask]
+    vpxor ymm4, ymm4, ymm4
+.Lbf16:
     vpmovzxwd ymm0, [rsi]
     vpslld ymm0, ymm0, 16
+    vpand ymm3, ymm0, ymm2
+    vpcmpeqd ymm3, ymm3, ymm4
+    vpandn ymm0, ymm3, ymm0
     vmovups [rdi], ymm0
     add rsi, 16
     add rdi, 32
     sub rcx, 8
-    jnz bf16_to_f32
+    jnz .Lbf16
     ret
 
 # scale_vec(rdi=ptr, rcx=n, ymm1=factor), n % 8 == 0

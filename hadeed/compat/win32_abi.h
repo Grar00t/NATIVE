@@ -79,6 +79,10 @@ typedef win32_lresult_t (*win32_wndproc_addr_t)(void);
 #define WIN32_WRITE_DAC             0x00040000U
 #define WIN32_WRITE_OWNER           0x00080000U
 #define WIN32_SYNCHRONIZE           0x00100000U
+#define WIN32_MUTEX_MODIFY_STATE    0x0001U
+#define WIN32_EVENT_MODIFY_STATE    0x0002U
+#define WIN32_MUTEX_ALL_ACCESS      0x001F0001U
+#define WIN32_EVENT_ALL_ACCESS      0x001F0003U
 #define WIN32_FILE_READ_DATA        0x0001U
 #define WIN32_FILE_WRITE_DATA       0x0002U
 #define WIN32_FILE_APPEND_DATA      0x0004U
@@ -122,14 +126,24 @@ typedef win32_lresult_t (*win32_wndproc_addr_t)(void);
 #define WIN32_ERROR_NOT_SUPPORTED     50U
 #define WIN32_ERROR_FILE_EXISTS       80U
 #define WIN32_ERROR_INVALID_PARAMETER 87U
+#define WIN32_ERROR_DISK_FULL         112U
+#define WIN32_ERROR_INVALID_NAME      123U
 #define WIN32_ERROR_MOD_NOT_FOUND     126U
 #define WIN32_ERROR_PROC_NOT_FOUND    127U
 #define WIN32_ERROR_NOT_LOCKED        158U
 #define WIN32_ERROR_ALREADY_EXISTS    183U
 #define WIN32_ERROR_FILENAME_EXCED_RANGE 206U
+#define WIN32_ERROR_NOT_OWNER         288U
 #define WIN32_ERROR_INVALID_ADDRESS   487U
 #define WIN32_ERROR_CLASS_NOT_FOUND   1407U
 #define WIN32_ERROR_CLASS_EXISTS      1410U
+
+/* WaitForSingleObject results and the infinite timeout */
+#define WIN32_WAIT_OBJECT_0   0U
+#define WIN32_WAIT_ABANDONED  128U
+#define WIN32_WAIT_TIMEOUT    258U
+#define WIN32_WAIT_FAILED     0xFFFFFFFFU
+#define WIN32_INFINITE        0xFFFFFFFFU
 
 /* Window messages & styles */
 #define WIN32_WM_DESTROY     0x0002U
@@ -137,10 +151,19 @@ typedef win32_lresult_t (*win32_wndproc_addr_t)(void);
 #define WIN32_WM_CLOSE       0x0010U
 #define WIN32_WM_QUIT        0x0012U
 #define WIN32_WM_KEYDOWN     0x0100U
+#define WIN32_WM_KEYUP       0x0101U
+#define WIN32_WM_SYSKEYDOWN  0x0104U
+#define WIN32_WM_SYSKEYUP    0x0105U
 #define WIN32_WM_CHAR        0x0102U
 #define WIN32_WM_MOUSEMOVE   0x0200U
 #define WIN32_WM_LBUTTONDOWN 0x0201U
 #define WIN32_WM_LBUTTONUP   0x0202U
+#define WIN32_WM_RBUTTONDOWN 0x0204U
+#define WIN32_WM_RBUTTONUP   0x0205U
+#define WIN32_WM_MOUSEFIRST  0x0200U
+#define WIN32_WM_MOUSELAST   0x020EU
+#define WIN32_WM_KEYFIRST    0x0100U
+#define WIN32_WM_KEYLAST     0x0109U
 
 #define WIN32_SW_HIDE 0
 #define WIN32_SW_SHOW 5
@@ -190,6 +213,21 @@ typedef struct {
 } WIN32_WNDCLASSA;
 
 typedef struct {
+    uint32_t    cbSize;
+    uint32_t    style;
+    uint64_t    lpfnWndProc;
+    int32_t     cbClsExtra;
+    int32_t     cbWndExtra;
+    uint64_t    hInstance;
+    uint64_t    hIcon;
+    uint64_t    hCursor;
+    uint64_t    hbrBackground;
+    const char *lpszMenuName;
+    const char *lpszClassName;
+    uint64_t    hIconSm;
+} WIN32_WNDCLASSEXA;
+
+typedef struct {
     win32_hdc_t  hdc;
     win32_bool_t fErase;
     WIN32_RECT   rcPaint;
@@ -224,6 +262,10 @@ _Static_assert(sizeof(WIN32_MSG) == 48U, "WIN32_MSG x64 size");
 _Static_assert(offsetof(WIN32_MSG, wParam) == 16U, "WIN32_MSG.wParam x64 offset");
 _Static_assert(offsetof(WIN32_MSG, lParam) == 24U, "WIN32_MSG.lParam x64 offset");
 _Static_assert(sizeof(WIN32_WNDCLASSA) == 72U, "WIN32_WNDCLASSA x64 size");
+_Static_assert(sizeof(WIN32_WNDCLASSEXA) == 80U, "WIN32_WNDCLASSEXA x64 size");
+_Static_assert(offsetof(WIN32_WNDCLASSEXA, lpfnWndProc) == 8U, "WIN32_WNDCLASSEXA.lpfnWndProc x64 offset");
+_Static_assert(offsetof(WIN32_WNDCLASSEXA, hbrBackground) == 48U, "WIN32_WNDCLASSEXA.hbrBackground x64 offset");
+_Static_assert(offsetof(WIN32_WNDCLASSEXA, lpszClassName) == 64U, "WIN32_WNDCLASSEXA.lpszClassName x64 offset");
 _Static_assert(offsetof(WIN32_WNDCLASSA, lpfnWndProc) == 8U, "WIN32_WNDCLASSA.lpfnWndProc x64 offset");
 _Static_assert(offsetof(WIN32_WNDCLASSA, lpszClassName) == 64U, "WIN32_WNDCLASSA.lpszClassName x64 offset");
 _Static_assert(sizeof(WIN32_PAINTSTRUCT) == 72U, "WIN32_PAINTSTRUCT x64 size");
@@ -237,11 +279,13 @@ _Static_assert(offsetof(WIN32_TEB, ProcessEnvironmentBlock) == 0x60U, "WIN32_TEB
 _Static_assert(offsetof(WIN32_TEB, LastErrorValue) == 0x68U, "WIN32_TEB.LastErrorValue offset");
 
 /* Assembly bridge (win32_trampoline.asm) */
-#define WIN32_MAX_IMPORT_SLOTS     256U
+#define WIN32_MAX_IMPORT_SLOTS     768U
 #define WIN32_MAX_UNRESOLVED_SLOTS 256U
-#define WIN32_MAX_TRAMP_ARGS       12U
+#define WIN32_MAX_TRAMP_ARGS       16U
 
 extern uint32_t win32_trampoline_sse;
+/* Top of the stack a guest program runs on; 0 keeps the caller's. */
+extern uint64_t win32_guest_stack_top;
 
 uint64_t win32_call_guest(
     const void *entry,

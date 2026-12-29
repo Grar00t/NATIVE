@@ -17,7 +17,28 @@ enum desktop_key {
     /* GUI+Up maximizes the focused window; GUI+Down restores a maximized one
      * and minimizes a normal one. */
     DESKTOP_KEY_MAXIMIZE,
-    DESKTOP_KEY_MINIMIZE
+    DESKTOP_KEY_MINIMIZE,
+    DESKTOP_KEY_START,         /* GUI pressed and released on its own */
+    DESKTOP_KEY_CLOSE,         /* Alt+F4 */
+    DESKTOP_KEY_SHOW_DESKTOP,  /* GUI+D */
+    DESKTOP_KEY_FILES,         /* GUI+E */
+    DESKTOP_KEY_INPUT_LANGUAGE,/* GUI+Space */
+    DESKTOP_KEY_LINE_CANCEL,   /* Ctrl+C */
+    DESKTOP_KEY_LINE_ERASE,    /* Ctrl+U */
+    DESKTOP_KEY_CLEAR,         /* Ctrl+L */
+    DESKTOP_KEY_LINE_START,    /* Ctrl+A */
+    DESKTOP_KEY_LINE_CUT,      /* Ctrl+K */
+    DESKTOP_KEY_SEARCH,        /* Ctrl+R */
+    DESKTOP_KEY_SAVE,          /* Ctrl+S */
+    DESKTOP_KEY_NEW,           /* Ctrl+N */
+    DESKTOP_KEY_TAB,
+    DESKTOP_KEY_HOME,
+    DESKTOP_KEY_END,           /* also Ctrl+E */
+    DESKTOP_KEY_DELETE,
+    DESKTOP_KEY_PAGE_UP,
+    DESKTOP_KEY_PAGE_DOWN,
+    DESKTOP_KEY_EDGE_LEFT,     /* GUI+Left */
+    DESKTOP_KEY_EDGE_RIGHT     /* GUI+Right */
 };
 
 /* Physical keys, numbered as usages of the USB HID Keyboard/Keypad page
@@ -116,6 +137,7 @@ enum input_usage {
 
 /* Button bits follow the PS/2 packet: left=1, right=2, middle=4.
  * pressed/released contain all transitions observed in the current poll. */
+#define DESKTOP_KEY_EVENTS 32U
 struct desktop_input {
     int x, y;
     unsigned buttons;
@@ -129,15 +151,29 @@ struct desktop_input {
      * Backspace and '\n' for Enter. text_len is reset by each poll. */
     char text[32];
     unsigned text_len;
+    /* The physical key events behind this poll, in order: releases too, which
+     * text and key leave out. */
+    struct desktop_key_event {
+        unsigned char usage;     /* enum input_usage */
+        unsigned char down;
+        unsigned char repeat;
+        unsigned char modifiers; /* after the event */
+        unsigned char locks;
+    } events[DESKTOP_KEY_EVENTS];
+    unsigned event_count;
 };
 
 int desktop_input_init(struct desktop_input *state,
                        unsigned width, unsigned height);
+void desktop_input_set_bounds(struct desktop_input *state,
+                              unsigned width, unsigned height);
 /* Routes IRQ1 and IRQ12 to the input queue. Call with interrupts off, after
  * idt_install and pic_remap_irq0. */
 void desktop_input_irq_enable(void);
 /* Interrupts taken so far from the keyboard (0) or the mouse (1). */
 unsigned desktop_input_irq_count(int mouse);
+/* 1 when buffered key or mouse bytes remain to be drained without sleeping. */
+int desktop_input_pending(void);
 void desktop_input_poll(struct desktop_input *state);
 
 #endif

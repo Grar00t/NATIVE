@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<window title="Question" title-ar="سؤال" width="560" height="172">
+  <column pad="16" gap="6">
+    <label id="title"/>
+    <label id="text" ink="muted"/>
+    <space grow="1"/>
+    <row gap="8">
+      <space grow="1"/>
+      <button id="no" text="Cancel" text-ar="إلغاء" width="110"/>
+      <button id="yes" style="accent"/>
+    </row>
+  </column>
+</window>

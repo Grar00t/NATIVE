@@ -4,11 +4,15 @@
 #include <stddef.h>
 #include <stdint.h>
 typedef int (*blk_read_fn)(void *ctx, uint64_t lba, uint32_t count, void *buf);
+typedef int (*blk_write_fn)(void *ctx, uint64_t lba, uint32_t count, const void *buf);
+typedef int (*blk_flush_fn)(void *ctx);
 struct blkdev {
     char name[16];
     uint64_t sectors;
     uint32_t sector_size;
     blk_read_fn read;
+    blk_write_fn write; /* NULL when the device cannot be written */
+    blk_flush_fn flush;
     void *ctx;
 };
 struct partition {

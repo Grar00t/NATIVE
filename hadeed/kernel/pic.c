@@ -36,6 +36,15 @@ void pic_remap_irq0(void)
         : : : "rax", "memory");
 }
 
+void pic_mask_all(void)
+{
+    __asm__ volatile (
+        "movb $0xff, %%al\n\t"
+        "outb %%al, $0x21\n\t"
+        "outb %%al, $0xa1\n\t"
+        : : : "rax", "memory");
+}
+
 void pic_send_eoi(u8 irq)
 {
     if (irq >= 8U) {

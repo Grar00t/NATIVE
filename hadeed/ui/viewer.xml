@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<window title="Viewer" title-ar="العارض" width="600" height="480">
+  <column pad="6" gap="6">
+    <row gap="6">
+      <button id="list" text="Contents" text-ar="المحتويات" width="100"/>
+      <label id="name" grow="1"/>
+    </row>
+    <canvas id="page" grow="1"/>
+    <row gap="6">
+      <label id="info" ink="muted" grow="1"/>
+      <button id="back" text="Previous" text-ar="السابق" width="100"/>
+      <button id="more" text="Next" text-ar="التالي" width="100"/>
+    </row>
+  </column>
+</window>

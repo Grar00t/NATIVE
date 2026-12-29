@@ -1,0 +1,16 @@
+IMPORT_SUMMARY total=12 resolved_func=12 resolved_data=0 missing=0 delay_total=0 delay_missing=0
+STDOUT_BEGIN bytes=44 oom=0
+O1 fprintf
+O2 puts
+fgets=ok line=[line-in
+]
+STDOUT_END
+STDERR_BEGIN bytes=46 oom=0
+E1 fprintf
+E2 fputs
+E3
+E4 fwrite
+E5 WriteFile
+STDERR_END
+RESULT status=exited exit_code=0 fb_fill=0 fb_blit=0 fb_text=0
+BLOCKER none

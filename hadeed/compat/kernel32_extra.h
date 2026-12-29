@@ -8,8 +8,10 @@
  * Kept in a separate header so the original compat ABI header stays untouched. */
 
 #define WIN32_ERROR_INSUFFICIENT_BUFFER 122U
-#define WIN32_ERROR_INVALID_NAME        123U
 #define WIN32_ERROR_ENVVAR_NOT_FOUND    203U
+#define WIN32_ERROR_DIRECTORY           267U
+
+#define WIN32_FILE_ATTRIBUTE_DIRECTORY  0x00000010U
 
 #define WIN32_GMEM_FIXED       0x0000U
 #define WIN32_GMEM_MOVEABLE    0x0002U

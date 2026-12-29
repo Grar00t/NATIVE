@@ -3,7 +3,8 @@
  * check-usb IMAGE SLAVE: boots the desktop with PS/2 disabled and a USB
  * keyboard and mouse on an xHCI controller, types "a" and moves the mouse
  * through QMP, and requires the kernel to log both HID devices and a report
- * from each. QMP runs over the emulator's stdin and stdout (-qmp stdio), as in
+ * from each. Then it unplugs the mouse and plugs in another, which has to be
+ * attached. QMP runs over the emulator's stdin and stdout (-qmp stdio), as in
  * desktop/check.cpp. The emulator is started without a network card. */
 #define _POSIX_C_SOURCE 200809L
 #include "yyjson.h"
@@ -24,6 +25,7 @@
 #define COMMAND_MS 5000
 #define REPORT_MS 5000      /* each HID report after the input is sent */
 #define KEY_GAP_MS 200      /* between key down, key up and the motion */
+#define PLUG_MS 1500        /* attach after a plug is seen */
 #define POLL_STEP_MS 50
 #define REAP_MS 5000
 #define QMP_BUFFER (1U << 20)
@@ -251,6 +253,14 @@ static int run(const char *qemu, const char *image, const char *slave)
     const char *log = read_log();
     if (!strstr(log, "XHCI_HID keyboard")) return fail("no XHCI_HID keyboard line");
     if (!strstr(log, "XHCI_HID mouse")) return fail("no XHCI_HID mouse line");
+    if (!command("device_del", "{\"id\":\"usbmouse\"}")) return 0;
+    if (!wait_log("XHCI_UNPLUG", REPORT_MS)) return 0;
+    if (!command("device_add", "{\"driver\":\"usb-mouse\",\"id\":\"second\",\"bus\":\"xhci.0\"}"))
+        return 0;
+    if (!wait_log("XHCI_PLUG", REPORT_MS)) return 0;
+    sleep_ms(PLUG_MS);
+    const char *first = strstr(read_log(), "XHCI_HID mouse");
+    if (!first || !strstr(first + 1, "XHCI_HID mouse")) return fail("the second mouse was not attached");
     return command("quit", NULL);
 }
 

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<window title="Memory" title-ar="الذاكرة" width="398" height="273">
+  <column pad="16" gap="10">
+    <row gap="8"><label id="n0" ink="muted" width="190"/><label id="v0" grow="1"/></row>
+    <row gap="8"><label id="n1" ink="muted" width="190"/><label id="v1" grow="1"/></row>
+    <row gap="8"><label id="n2" ink="muted" width="190"/><label id="v2" grow="1"/></row>
+    <row gap="8"><label id="n3" ink="muted" width="190"/><label id="v3" grow="1"/></row>
+  </column>
+</window>

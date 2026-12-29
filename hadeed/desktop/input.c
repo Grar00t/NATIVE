@@ -1,3 +1,4 @@
+#include "apic.h"
 #include "xhci.h"
 /* Interrupt driven i8042/PS/2 input for the HADEED desktop. See ../LICENSE. */
 #include "input.h"
@@ -103,6 +104,7 @@ int desktop_input_init(struct desktop_input *state,
     state->key = DESKTOP_KEY_NONE;
     state->modifiers = state->locks = 0U;
     state->text_len = 0U;
+    state->event_count = 0U;
     /* USB keyboards feed the queue even when there is no PS/2 controller. */
     input_queue_init(&queue, 0U);
 
@@ -160,7 +162,8 @@ void desktop_input_irq(unsigned irq)
     controller_drain();
     unsigned *count = &irq_count[irq == MOUSE_IRQ];
     __atomic_store_n(count, *count + 1U, __ATOMIC_RELAXED);
-    pic_send_eoi((unsigned char)irq);
+    if (apic_is_active()) lapic_eoi();
+    else pic_send_eoi((unsigned char)irq);
 }
 
 unsigned desktop_input_irq_count(int mouse)
@@ -187,17 +190,14 @@ void desktop_input_irq_enable(void)
 {
     gate_point(KEYBOARD_IRQ, desktop_irq1);
     gate_point(MOUSE_IRQ, desktop_irq12);
-    /* Line 2 of the master carries every interrupt of the slave. */
-    input_out(PIC_MASTER_MASK, input_in(PIC_MASTER_MASK) & (input_u8)~0x06U);
-    input_out(PIC_SLAVE_MASK, input_in(PIC_SLAVE_MASK) & (input_u8)~0x10U);
-}
-
-static void clamp_pointer(struct desktop_input *state)
-{
-    if (state->x < 0) state->x = 0;
-    if (state->y < 0) state->y = 0;
-    if ((unsigned)state->x >= input_width) state->x = (int)input_width - 1;
-    if ((unsigned)state->y >= input_height) state->y = (int)input_height - 1;
+    if (apic_is_active()) {
+        (void)apic_route_isa_irq(KEYBOARD_IRQ, (uint8_t)(IRQ_VECTOR_BASE + KEYBOARD_IRQ));
+        (void)apic_route_isa_irq(MOUSE_IRQ, (uint8_t)(IRQ_VECTOR_BASE + MOUSE_IRQ));
+    } else {
+        /* Line 2 of the master carries every interrupt of the slave. */
+        input_out(PIC_MASTER_MASK, input_in(PIC_MASTER_MASK) & (input_u8)~0x06U);
+        input_out(PIC_SLAVE_MASK, input_in(PIC_SLAVE_MASK) & (input_u8)~0x10U);
+    }
 }
 
 /* Decodes waiting controller bytes into the queue while it has room. A byte
@@ -218,15 +218,39 @@ static void decode_ps2(void)
     }
 }
 
+static int gui_alone;
+
+int desktop_input_pending(void)
+{
+    const unsigned head = __atomic_load_n(&ring.head, __ATOMIC_ACQUIRE);
+    const unsigned tail = __atomic_load_n(&ring.tail, __ATOMIC_RELAXED);
+    return head != tail ||
+           (ps2_present && (input_in(INPUT_STATUS_PORT) & INPUT_OUTPUT_FULL)) ||
+           input_queue_key_count(&queue) || input_queue_mouse_count(&queue);
+}
+
+void desktop_input_set_bounds(struct desktop_input *state,
+                              unsigned width, unsigned height)
+{
+    input_width = width ? width : 1U;
+    input_height = height ? height : 1U;
+    if (state) {
+        if (state->x >= (int)input_width) state->x = (int)input_width - 1;
+        if (state->y >= (int)input_height) state->y = (int)input_height - 1;
+        if (state->x < 0) state->x = 0;
+        if (state->y < 0) state->y = 0;
+    }
+}
+
 void desktop_input_poll(struct desktop_input *state)
 {
     unsigned long flags;
-    struct input_mouse_packet packet;
     struct input_key_event event;
     if (!state || !input_width || !input_height) return;
     state->pressed = state->released = 0U;
     state->key = DESKTOP_KEY_NONE;
     state->text_len = 0U;
+    state->event_count = 0U;
     /* The lines are edge triggered: a byte that was waiting before they were
      * unmasked raises no interrupt and would block the ones after it. */
     __asm__ volatile ("pushfq; popq %0; cli" : "=r" (flags) : : "memory");
@@ -235,26 +259,23 @@ void desktop_input_poll(struct desktop_input *state)
     decode_ps2();
     xhci_poll_input(&queue);
 
-    /* Deliver the position of each primary-button edge before applying the
+    /* Deliver the position of each button edge before applying the
      * motion queued after it. */
-    while (input_queue_pop_mouse(&queue, &packet)) {
-        state->x += packet.dx;
-        state->y += packet.dy;
-        clamp_pointer(state);
-        state->pressed |= packet.buttons & ~state->buttons;
-        state->released |= state->buttons & ~packet.buttons;
-        state->buttons = packet.buttons;
-        if ((state->pressed | state->released) & 1U) break;
-    }
+    input_queue_drain_mouse(&queue, state, input_width, input_height);
 
     /* One command per poll: the rest stay queued, in order, for the next. */
     while (state->key == DESKTOP_KEY_NONE && state->text_len < sizeof state->text &&
+           state->event_count < DESKTOP_KEY_EVENTS &&
            input_queue_pop_key(&queue, &event)) {
         state->modifiers = event.modifiers;
         state->locks = event.locks;
+        state->events[state->event_count++] = (struct desktop_key_event){
+            event.usage, event.down, event.repeat, event.modifiers, event.locks};
         const char c = input_key_char(&event);
         if (c) state->text[state->text_len++] = c;
         const unsigned command = input_key_command(&event);
+        const int tapped = input_key_tap(&gui_alone, &event);
         if (command != DESKTOP_KEY_NONE) state->key = command;
+        else if (tapped) state->key = DESKTOP_KEY_START;
     }
 }

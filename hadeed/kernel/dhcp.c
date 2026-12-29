@@ -18,6 +18,7 @@
 #define OPT_PARAM_LIST 55U
 #define OPT_END 255U
 #define DEFAULT_LEASE_S 3600U   /* when a server omits option 51 */
+#define LEASE_FOREVER 0xffffffffU   /* RFC 2131 3.3 */
 #define MS_PER_S 1000U
 #define ARP_RETRY_MS 100U      /* resend soon after an ARP miss */
 
@@ -97,12 +98,14 @@ static int send_message(dhcp_client_t *c, net_iface_t *iface, uint8_t type)
     at = put_option(m, at, OPT_MSG_TYPE, 1U, &type);
     if (type == DHCP_REQUEST && !renewing) {
         at = put_option32(m, at, OPT_REQUESTED_IP, c->offered_ip);
-        at = put_option32(m, at, OPT_SERVER_ID, c->server_id);
+        if (c->server_id != 0U)
+            at = put_option32(m, at, OPT_SERVER_ID, c->server_id);
     }
-    if (type == DHCP_RELEASE) at = put_option32(m, at, OPT_SERVER_ID, c->server_id);
+    if (type == DHCP_RELEASE && c->server_id != 0U)
+        at = put_option32(m, at, OPT_SERVER_ID, c->server_id);
     if (type != DHCP_RELEASE) at = put_option(m, at, OPT_PARAM_LIST, sizeof params, params);
     m[at] = OPT_END;
-    const uint32_t dst = renewing ? c->server_id : NET_IPV4_BROADCAST;
+    const uint32_t dst = (renewing && c->server_id != 0U) ? c->server_id : NET_IPV4_BROADCAST;
     return net_udp_send(iface, dst, DHCP_CLIENT_PORT, DHCP_SERVER_PORT, m, sizeof m);
 }
 
@@ -160,6 +163,7 @@ static void receive(void *ctx, net_iface_t *iface, uint32_t src_ip, uint16_t src
     if (m.type != DHCP_ACK || m.yiaddr == 0U) return;
     c->offered_ip = m.yiaddr;
     if (m.server_id) c->server_id = m.server_id;
+    else if (c->server_id == 0U && src_ip != 0U) c->server_id = src_ip;
     c->netmask = m.netmask ? m.netmask : NET_IPV4(255, 255, 255, 0);
     c->router = m.router;
     c->dns = m.dns;
@@ -170,6 +174,14 @@ static void receive(void *ctx, net_iface_t *iface, uint32_t src_ip, uint16_t src
     iface->dns_server = c->dns;
     enter(c, DHCP_BOUND);
     c->next_tx_ms = 0U;  /* dhcp_tick records the lease start */
+}
+
+/* The lease in milliseconds, within what reached() can tell apart: a longer
+ * one is renewed early, never dropped early. */
+static uint32_t lease_ms(const dhcp_client_t *c)
+{
+    const uint32_t most = 0x7fffffffU / MS_PER_S;
+    return (c->lease_s < most ? c->lease_s : most) * MS_PER_S;
 }
 
 bool dhcp_start(dhcp_client_t *c, net_iface_t *iface, uint32_t xid, uint32_t now_ms)
@@ -200,9 +212,10 @@ void dhcp_tick(dhcp_client_t *c, net_iface_t *iface, uint32_t now_ms)
         transmit(c, iface, c->state == DHCP_SELECTING ? DHCP_DISCOVER : DHCP_REQUEST, now_ms);
         return;
     case DHCP_BOUND:
+        if (c->lease_s == LEASE_FOREVER) return;
         if (c->next_tx_ms == 0U) {           /* first tick after the ACK */
             c->bound_ms = now_ms;
-            c->next_tx_ms = now_ms + c->lease_s / 2U * MS_PER_S;  /* T1 */
+            c->next_tx_ms = now_ms + lease_ms(c) / 2U;  /* T1 */
             return;
         }
         if (!reached(now_ms, c->next_tx_ms)) return;
@@ -210,7 +223,7 @@ void dhcp_tick(dhcp_client_t *c, net_iface_t *iface, uint32_t now_ms)
         transmit(c, iface, DHCP_REQUEST, now_ms);
         return;
     case DHCP_RENEWING:
-        if (reached(now_ms, c->bound_ms + c->lease_s * MS_PER_S)) {
+        if (reached(now_ms, c->bound_ms + lease_ms(c))) {
             clear_address(iface);          /* lease over: start again */
             enter(c, DHCP_SELECTING);
             transmit(c, iface, DHCP_DISCOVER, now_ms);
@@ -226,14 +239,16 @@ void dhcp_tick(dhcp_client_t *c, net_iface_t *iface, uint32_t now_ms)
     }
 }
 
-void dhcp_stop(dhcp_client_t *c, net_iface_t *iface)
+bool dhcp_stop(dhcp_client_t *c, net_iface_t *iface)
 {
-    if (!c || !iface) return;
+    bool told = false;
+    if (!c || !iface) return false;
     if ((c->state == DHCP_BOUND || c->state == DHCP_RENEWING) && iface->ip)
-        (void)send_message(c, iface, DHCP_RELEASE);
+        told = send_message(c, iface, DHCP_RELEASE) == NET_OK;
     (void)net_udp_unbind(iface, DHCP_CLIENT_PORT);
     clear_address(iface);
     c->state = DHCP_IDLE;
+    return told;
 }
 
 const char *dhcp_state_name(dhcp_state_t state)

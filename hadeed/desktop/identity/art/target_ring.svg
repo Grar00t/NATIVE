@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" shape-rendering="geometricPrecision">
+  <!-- Hadeed target ring. Colours: C11 shell dark tokens. -->
+  <rect x="0" y="0" width="256" height="256" fill="#0F1115"/>
+  <rect x="16" y="16" width="224" height="224" fill="#1B1F27" stroke="#353B49" stroke-width="2"/>
+  <circle cx="128" cy="128" r="88" fill="#262B36" stroke="#6B7488" stroke-width="4"/>
+  <circle cx="128" cy="128" r="64" fill="#181B21" stroke="#E07A3F" stroke-width="8"/>
+  <circle cx="128" cy="128" r="40" fill="#1B1F27" stroke="#9CA5B8" stroke-width="4"/>
+  <circle cx="128" cy="128" r="16" fill="#E07A3F"/>
+  <circle cx="128" cy="128" r="6" fill="#E6E9EF"/>
+  <rect x="124" y="28" width="8" height="24" fill="#E6E9EF"/>
+  <rect x="124" y="204" width="8" height="24" fill="#E6E9EF"/>
+  <rect x="28" y="124" width="24" height="8" fill="#E6E9EF"/>
+  <rect x="204" y="124" width="24" height="8" fill="#E6E9EF"/>
+</svg>

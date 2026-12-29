@@ -48,6 +48,7 @@ f_eps:      .float 0.000001
 f_embscale: .float 73.32121111929359      # sqrt(5376)
 i_256:      .long 256
 i_4:        .long 4
+i_exp_mask: .long 0x7F800000
 MSG m_hello, "reading BF16 weights from model-00001-of-00002.safetensors"
 MSG m_embed, "embedding    262144 x 5376"
 MSG m_qkv,   "q k v        8192x5376  4096x5376  4096x5376"
@@ -329,15 +330,22 @@ say:
     syscall
     ret
 
-# bf16_to_f32(rsi=src, rdi=dst, rcx=n, n % 8 == 0). Clobbers rsi, rdi, rcx, ymm0.
+# bf16_to_f32(rsi=src, rdi=dst, rcx=n, n % 8 == 0). Clobbers rsi, rdi, rcx, ymm0, ymm2-4.
+# Flushes BF16 subnormals and -0.0 (exp == 0) to +0.0 before downstream FMA/x87 math.
 bf16_to_f32:
+    vpbroadcastd ymm2, dword ptr [rip+i_exp_mask]
+    vpxor ymm4, ymm4, ymm4
+.Lbf16:
     vpmovzxwd ymm0, [rsi]
     vpslld ymm0, ymm0, 16
+    vpand ymm3, ymm0, ymm2
+    vpcmpeqd ymm3, ymm3, ymm4
+    vpandn ymm0, ymm3, ymm0
     vmovups [rdi], ymm0
     add rsi, 16
     add rdi, 32
     sub rcx, 8
-    jnz bf16_to_f32
+    jnz .Lbf16
     ret
 
 # scale_vec(rdi=ptr, rcx=n, ymm1=factor), n % 8 == 0.

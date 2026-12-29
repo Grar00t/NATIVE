@@ -1,0 +1,65 @@
+<Window xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:app="using:NativeTerminal"
+        x:Class="NativeTerminal.MainWindow" Title="NATIVE Terminal" Width="1280" Height="780" MinWidth="800" MinHeight="480"
+        Background="#15171c">
+  <Window.Styles>
+    <Style Selector="Button"><Setter Property="Padding" Value="12,6" /><Setter Property="VerticalAlignment" Value="Center" /></Style>
+    <Style Selector="TextBlock.muted"><Setter Property="Foreground" Value="#a9b0bd" /><Setter Property="TextWrapping" Value="Wrap" /></Style>
+  </Window.Styles>
+  <DockPanel>
+    <DockPanel DockPanel.Dock="Top" Margin="8" LastChildFill="True">
+      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6">
+        <Button x:Name="NewPowerShell" Content="+ PowerShell" Click="OnNewPowerShell" />
+        <Button x:Name="NewBash" Content="+ Bash" Click="OnNewBash" />
+        <Button x:Name="CloseTab" Content="Close tab" Click="OnCloseTab" ToolTip.Tip="Ctrl+Shift+W" />
+      </StackPanel>
+      <TabStrip x:Name="Tabs" SelectionChanged="OnTabSelected" AutomationProperties.Name="Terminals" />
+    </DockPanel>
+    <TextBlock x:Name="Status" DockPanel.Dock="Bottom" Classes="muted" Margin="12,4,12,8" />
+    <Grid ColumnDefinitions="*,6,380">
+      <Panel x:Name="Terminals" Margin="8,0,0,0" />
+      <GridSplitter Grid.Column="1" Background="Transparent" />
+      <TabControl Grid.Column="2" Margin="0,0,8,0">
+        <TabItem Header="AI" FontSize="16">
+          <DockPanel Margin="0,8,0,0">
+            <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" ColumnSpacing="6">
+              <ComboBox x:Name="ModelChoice" HorizontalAlignment="Stretch" AutomationProperties.Name="Model" PlaceholderText="No model found" />
+              <Button x:Name="ModelSwitch" Grid.Column="1" Content="Start" Click="OnModelSwitch" />
+            </Grid>
+            <TextBlock x:Name="ModelState" DockPanel.Dock="Top" Classes="muted" Margin="0,6" />
+            <StackPanel DockPanel.Dock="Bottom" Spacing="6">
+              <CheckBox x:Name="SendScreen" Content="Send the terminal's last 40 lines too" />
+              <TextBox x:Name="Question" AcceptsReturn="False" TextWrapping="Wrap" PlaceholderText="Ask about a command or an error"
+                       KeyDown="OnQuestionKey" MaxLength="4000" />
+              <StackPanel Orientation="Horizontal" Spacing="6">
+                <Button x:Name="Ask" Content="Ask" Click="OnAsk" IsEnabled="False" />
+                <Button x:Name="Insert" Content="Put command at the prompt" Click="OnInsert" IsEnabled="False"
+                        ToolTip.Tip="Types the command without running it" />
+              </StackPanel>
+            </StackPanel>
+            <ScrollViewer x:Name="AnswerScroll" Margin="0,0,0,8">
+              <SelectableTextBlock x:Name="Answer" TextWrapping="Wrap" />
+            </ScrollViewer>
+          </DockPanel>
+        </TabItem>
+        <TabItem Header="Tools" FontSize="16">
+          <DockPanel Margin="0,8,0,0">
+            <TextBox x:Name="ToolFilter" DockPanel.Dock="Top" PlaceholderText="Search programs" TextChanged="OnToolFilter" />
+            <TextBlock x:Name="ToolCount" DockPanel.Dock="Top" Classes="muted" Margin="0,6" />
+            <Button DockPanel.Dock="Bottom" Content="Open" Click="OnOpenTool" Margin="0,8,0,0" ToolTip.Tip="An app starts; a command is typed at the prompt" />
+            <ListBox x:Name="ToolList" DoubleTapped="OnOpenTool" AutomationProperties.Name="Programs">
+              <ListBox.ItemTemplate>
+                <DataTemplate x:DataType="app:Tool">
+                  <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Path}" />
+                    <TextBlock Grid.Column="1" Text="{Binding Kind}" Classes="muted" Margin="8,0,0,0" />
+                  </Grid>
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+          </DockPanel>
+        </TabItem>
+      </TabControl>
+    </Grid>
+  </DockPanel>
+</Window>

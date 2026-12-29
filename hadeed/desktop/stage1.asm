@@ -84,7 +84,7 @@ e820_ready:
     /* Fail closed if conventional memory does not cover the bounce buffer. */
     movzwl 0x413, %eax
     shll $10, %eax
-    cmpl $(0x10000 + KERNEL_SECTORS * 512), %eax
+    cmpl $(KERNEL_BOUNCE + CHUNK_SECTORS * 512), %eax
     jb mem_error
     movw $KERNEL_SECTORS, kernel_remaining
 load_chunk:
@@ -104,7 +104,19 @@ load_chunk:
     movw %ax, %ds
     movw %ax, %es
     cld
-    addw $(CHUNK_SECTORS * 32), kernel_dap + 6   /* segment of the next 32 KiB */
+    /* BIOS block move to its place above 1 MiB: the kernel may be larger
+       than all of conventional memory. */
+    movw kernel_chunk, %cx
+    shlw $8, %cx                                 /* sectors to 16-bit words */
+    movw $move_gdt, %si
+    movb $0x87, %ah
+    int $0x15
+    jc move_error
+    xorw %ax, %ax
+    movw %ax, %ds
+    movw %ax, %es
+    cld
+    addl $(CHUNK_SECTORS * 512), move_dest + 2   /* base bits 0 to 23 */
     addl $CHUNK_SECTORS, kernel_dap + 8
     movw kernel_chunk, %ax
     subw %ax, kernel_remaining
@@ -144,8 +156,10 @@ load_chunk:
 
     lgdt gdt_descriptor
 
+    /* PAE, and SSE for guest code (OSFXSR, OSXMMEXCPT): Win32 programs a
+     * compiler built use XMM registers. The kernel itself never does. */
     movl %cr4, %eax
-    orl $0x20, %eax
+    orl $0x620, %eax
     movl %eax, %cr4
 
     movl $PML4_ADDR, %eax
@@ -157,7 +171,8 @@ load_chunk:
     wrmsr
 
     movl %cr0, %eax
-    orl $0x80000001, %eax
+    andl $0xfffffffb, %eax /* EM off: x87 and SSE run, not trap */
+    orl $0x80000003, %eax  /* PG, MP, PE */
     movl %eax, %cr0
 
     ljmpl $0x18, $long_mode
@@ -170,6 +185,15 @@ mem_error:
 4:
     hlt
     jmp 4b
+
+move_error:
+    movb $'H', %al
+    outb %al, $0xe9
+    movb $'\n', %al
+    outb %al, $0xe9
+3:
+    hlt
+    jmp 3b
 
 disk_error:
     movb $'D', %al
@@ -201,6 +225,21 @@ kernel_dap:
     .word 0x1000
     .quad KERNEL_LBA
 
+/* INT 15h AH=87h: two empty descriptors, source, destination, two for the
+   BIOS. The access byte follows the 24-bit base, so adding to the base as a
+   long leaves it alone while the kernel ends below 16 MiB. */
+.align 8
+move_gdt:
+    .quad 0, 0
+    .word 0xffff
+    .long KERNEL_BOUNCE | 0x93000000
+    .word 0
+move_dest:
+    .word 0xffff
+    .long KERNEL_PHYS | 0x93000000
+    .word 0
+    .quad 0, 0
+
 boot_drive:
     .byte 0
 .align 2
@@ -220,11 +259,6 @@ long_mode:
     movq $0x7c00, %rsp
     xorq %rbp, %rbp
     cld
-
-    movq $KERNEL_BOUNCE, %rsi
-    movq $KERNEL_PHYS, %rdi
-    movl $(KERNEL_SECTORS * 512), %ecx
-    rep movsb
 
     movq $KERNEL_PHYS, %rax
     jmp *%rax

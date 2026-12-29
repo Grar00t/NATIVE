@@ -54,9 +54,11 @@ typedef struct {
     char name[DNS_NAME_MAX + 1U];
 } dns_query_t;
 
-/* Starts a query; tcp may be NULL, which disables the TCP transport. */
+/* Starts a query; tcp may be NULL, which disables the TCP transport. The query
+ * id is the low half of seed and the source port comes from the high half: a
+ * forged answer has to guess both, so seed must be hard to predict (RFC 5452). */
 bool dns_start(dns_query_t *q, net_iface_t *iface, tcp_stack_t *tcp, const char *name,
-               uint16_t id, bool over_tcp, uint32_t now_ms);
+               uint32_t seed, bool over_tcp, uint32_t now_ms);
 void dns_tick(dns_query_t *q, net_iface_t *iface, uint32_t now_ms);
 void dns_cancel(dns_query_t *q, net_iface_t *iface);
 const char *dns_failure_text(dns_failure_t failure);
