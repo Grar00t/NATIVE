@@ -62,6 +62,10 @@ g4_read_exact_at:
 	jmp .Ldone
 
 .Lio_fail:
+	test rax, rax
+	jnz .Lio_keep
+	mov rax, -5         # -EIO on unexpected EOF / short read
+.Lio_keep:
 	mov rbx, rax
 	mov rdi, r15
 	mov eax, 3          # sys_close
