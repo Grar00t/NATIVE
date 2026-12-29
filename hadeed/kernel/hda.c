@@ -3,6 +3,7 @@
 #include <stdbool.h>
 
 #include "hda.h"
+#include "hda_graph.h"
 
 #include "hw_io.h"
 #include "memory.h"
@@ -119,6 +120,9 @@ static uint64_t in_captured_bytes;
 static bool has_rx;
 static bool rx_running;
 static bool hda_dma64;
+static hda_out_set_t g_out_set;
+static bool g_unsol_pending;
+static uint64_t g_last_jack_tick;
 
 static uint64_t hda_dma_alloc(uint32_t order)
 {
@@ -182,13 +186,37 @@ static bool command(uint8_t nid, uint32_t verb_payload, uint32_t *response)
         hw_barrier();
         const uint64_t entry = rirb[rirb_rp];
         w8(RIRBSTS, 0x05U);
-        if ((uint32_t)(entry >> 32) & RIRB_UNSOLICITED)
+        if ((uint32_t)(entry >> 32) & RIRB_UNSOLICITED) {
+            g_unsol_pending = true;
             continue;
+        }
         if (response)
             *response = (uint32_t)entry;
         return true;
     }
     return false;
+}
+
+static void rirb_drain_unsol(void)
+{
+    if (!rirb || !rirb_entries)
+        return;
+    for (uint16_t lim = 0U; lim < rirb_entries && (r16(RIRBWP) & 0xffU) != rirb_rp; ++lim) {
+        rirb_rp = (uint16_t)((rirb_rp + 1U) % rirb_entries);
+        hw_barrier();
+        const uint64_t entry = rirb[rirb_rp];
+        w8(RIRBSTS, 0x05U);
+        if ((uint32_t)(entry >> 32) & RIRB_UNSOLICITED)
+            g_unsol_pending = true;
+    }
+}
+
+static uint32_t hda_verb_cb(void *ctx, uint8_t nid, uint32_t verb_payload)
+{
+    (void)ctx;
+    uint32_t r = 0U;
+    (void)command(nid, verb_payload, &r);
+    return r;
 }
 
 static uint32_t verb12(uint8_t nid, uint32_t verb, uint8_t payload)
@@ -282,80 +310,6 @@ static bool rings_start(void)
     return wait8(CORBCTL, DMA_RUN, DMA_RUN) && wait8(RIRBCTL, DMA_RUN, DMA_RUN);
 }
 
-typedef struct {
-    uint8_t afg, pin, mixer, dac;
-    uint8_t pin_index, mixer_index;
-    bool headphone;
-} hda_path_t;
-
-/* Finds a DAC reachable from pin directly or through one mixer/selector. */
-static bool path_from_pin(uint8_t pin, hda_path_t *p)
-{
-    uint8_t list[16], inner[16];
-    const unsigned n = connections(pin, list, 16U);
-    for (unsigned i = 0; i < n; ++i) {
-        const uint8_t t = widget_type(list[i]);
-        if (t == WIDGET_OUTPUT) {
-            p->pin = pin;
-            p->dac = list[i];
-            p->mixer = 0U;
-            p->pin_index = (uint8_t)i;
-            return true;
-        }
-        if (t != WIDGET_MIXER && t != WIDGET_SELECTOR)
-            continue;
-        const unsigned m = connections(list[i], inner, 16U);
-        for (unsigned j = 0; j < m; ++j) {
-            if (widget_type(inner[j]) == WIDGET_OUTPUT) {
-                p->pin = pin;
-                p->mixer = list[i];
-                p->dac = inner[j];
-                p->pin_index = (uint8_t)i;
-                p->mixer_index = (uint8_t)j;
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
-static bool find_path(hda_path_t *p)
-{
-    const uint32_t root = param(0U, PARAM_NODE_COUNT);
-    const uint8_t fg_start = (uint8_t)(root >> 16), fg_count = (uint8_t)root;
-    p->afg = 0U;
-    for (uint8_t fg = fg_start; fg < (uint8_t)(fg_start + fg_count); ++fg) {
-        if ((param(fg, PARAM_FG_TYPE) & 0xffU) == 1U) {
-            p->afg = fg;
-            break;
-        }
-    }
-    if (!p->afg)
-        return false;
-    const uint32_t nodes = param(p->afg, PARAM_NODE_COUNT);
-    const uint8_t start = (uint8_t)(nodes >> 16), count = (uint8_t)nodes;
-    int best = -1;
-    hda_path_t candidate = *p;
-    for (uint8_t nid = start; nid < (uint8_t)(start + count); ++nid) {
-        if (widget_type(nid) != WIDGET_PIN || !(param(nid, PARAM_PIN_CAPS) & PINCAP_OUT))
-            continue;
-        const uint32_t config = verb12(nid, VERB_GET_CONFIG_DEFAULT, 0U);
-        const unsigned port = config >> 30, device = (config >> 20) & 0xfU;
-        if (!path_from_pin(nid, &candidate))
-            continue;
-        /* Prefer a connected line out, speaker or headphone jack. */
-        int score = port == 1U ? 0 : 1;
-        if (device <= 2U)
-            score += 2;
-        if (score > best) {
-            best = score;
-            candidate.headphone = device == 2U;
-            *p = candidate;
-        }
-    }
-    return best >= 0;
-}
-
 static void amp_unmute(uint8_t nid, bool input, uint8_t index, uint8_t afg)
 {
     const uint32_t caps = param(nid, PARAM_WIDGET_CAPS);
@@ -368,28 +322,6 @@ static void amp_unmute(uint8_t nid, bool input, uint8_t index, uint8_t afg)
     const uint16_t gain = (uint16_t)(amp & 0x7fU); /* offset step = 0 dB */
     const uint16_t which = input ? (uint16_t)(0x7000U | ((uint16_t)index << 8)) : 0xb000U;
     (void)verb4(nid, VERB4_SET_AMP, (uint16_t)(which | gain));
-}
-
-static void path_configure(const hda_path_t *p)
-{
-    (void)verb12(p->afg, VERB_SET_POWER_STATE, 0U);
-    (void)verb12(p->dac, VERB_SET_POWER_STATE, 0U);
-    (void)verb12(p->pin, VERB_SET_POWER_STATE, 0U);
-    (void)verb4(p->dac, VERB4_SET_FORMAT, STREAM_FORMAT);
-    (void)verb12(p->dac, VERB_SET_STREAM, (uint8_t)(STREAM_TAG << 4));
-    amp_unmute(p->dac, false, 0U, p->afg);
-    if (p->mixer) {
-        (void)verb12(p->mixer, VERB_SET_POWER_STATE, 0U);
-        if (widget_type(p->mixer) == WIDGET_SELECTOR)
-            (void)verb12(p->mixer, VERB_SET_CONN_SELECT, p->mixer_index);
-        amp_unmute(p->mixer, true, p->mixer_index, p->afg);
-        amp_unmute(p->mixer, false, 0U, p->afg);
-    }
-    (void)verb12(p->pin, VERB_SET_CONN_SELECT, p->pin_index);
-    amp_unmute(p->pin, false, 0U, p->afg);
-    (void)verb12(p->pin, VERB_SET_PIN_CTL, (uint8_t)(p->headphone ? 0xc0U : 0x40U));
-    if (param(p->pin, PARAM_PIN_CAPS) & PINCAP_EAPD)
-        (void)verb12(p->pin, VERB_SET_EAPD, 0x02U);
 }
 
 static void fill(audio_ring_t *ring, unsigned gain_percent, uint64_t until)
@@ -477,26 +409,43 @@ int hda_init(const struct pci_device *d)
     w16(STATESTS, present);
     if (!rings_start())
         return -5;
-    hda_path_t path = {0};
+    hda_out_set_t best_set = {0};
+    uint8_t best_codec = 0U;
+    int best_score = -1;
     bool found_codec = false;
     /* Scan all codecs reported in STATESTS (multi-codec systems may put HDMI
-     * on codec 0 and analog output on codec 1/2). */
+     * on codec 0 and Realtek analog output on codec 1/2). Prefer analog over
+     * digital-only codecs. */
     for (uint8_t c = 0U; c < 15U; ++c) {
         if (!(present & (1U << c))) continue;
         codec = c;
-        if (find_path(&path)) {
-            found_codec = true;
-            break;
+        hda_out_set_t cand = {0};
+        if (hda_graph_discover_outputs(hda_verb_cb, 0, &cand) > 0U) {
+            const int sc = cand.paths[0].score;
+            if (!found_codec || sc > best_score) {
+                found_codec = true;
+                best_codec = c;
+                best_score = sc;
+                best_set = cand;
+            }
+            if (sc >= 10)
+                break; /* analog Line Out / Speaker / HP found */
         }
     }
     if (!found_codec)
         return -6;
-    path_configure(&path);
+    codec = best_codec;
+    g_out_set = best_set;
+    (void)hda_graph_configure_and_select(hda_verb_cb, 0, &g_out_set,
+                                         STREAM_FORMAT, STREAM_TAG);
+    g_unsol_pending = false;
+    g_last_jack_tick = g_ticks;
+    const hda_out_path_t *active_path = &g_out_set.paths[g_out_set.active];
     audio_ring_init(&prefill);
     if (!stream_start(&prefill, 100U))
         return -7;
     running = true;
-    has_rx = in_stream_init(path.afg);
+    has_rx = in_stream_init(g_out_set.afg);
     rx_running = false;
     const uint32_t vid = param(0U, 0x00U);
     hw_debug_str("AUDIO_HDA codec=");
@@ -504,15 +453,19 @@ int hda_init(const struct pci_device *d)
     hw_debug_str(" vid=");
     hw_debug_hex(vid, 8);
     hw_debug_str(" afg=");
-    hw_debug_hex(path.afg, 2);
+    hw_debug_hex(g_out_set.afg, 2);
     hw_debug_str(" dac=");
-    hw_debug_hex(path.dac, 2);
+    hw_debug_hex(active_path->dac, 2);
     hw_debug_str(" pin=");
-    hw_debug_hex(path.pin, 2);
-    if (path.mixer) {
+    hw_debug_hex(active_path->pin, 2);
+    if (active_path->hop_count >= 2U) {
         hw_debug_str(" via=");
-        hw_debug_hex(path.mixer, 2);
+        hw_debug_hex(active_path->nodes[1], 2);
     }
+    hw_debug_str(" outs=");
+    hw_debug_dec(g_out_set.count);
+    hw_debug_str(" hops=");
+    hw_debug_dec(active_path->hop_count);
     hw_debug_str(" stream=");
     hw_debug_dec((sd - SD_BASE) / SD_STRIDE);
     hw_debug_str(" rx=");
@@ -669,6 +622,23 @@ void hda_pump(audio_ring_t *ring, unsigned gain_percent)
     }
     /* Stay one guard behind the read position: the FIFO prefetches. */
     fill(ring, gain_percent, played_bytes + DMA_BYTES - DMA_GUARD_BYTES);
+    /* Debounced jack-sense polling (every >= 200 ms or on unsolicited event). */
+    if (g_out_set.count > 1U) {
+        rirb_drain_unsol();
+        if (g_unsol_pending ||
+            (now_tick >= g_last_jack_tick && (now_tick - g_last_jack_tick) >= 20ULL)) {
+            g_unsol_pending = false;
+            g_last_jack_tick = now_tick;
+            if (hda_graph_poll_jacks(hda_verb_cb, 0, &g_out_set)) {
+                const hda_out_path_t *ap = &g_out_set.paths[g_out_set.active];
+                hw_debug_str("AUDIO_HDA_JACK active_pin=");
+                hw_debug_hex(ap->pin, 2);
+                hw_debug_str(" hp=");
+                hw_debug_dec(ap->headphone ? 1U : 0U);
+                hw_debug_str("\n");
+            }
+        }
+    }
 }
 
 uint64_t hda_played_bytes(void)

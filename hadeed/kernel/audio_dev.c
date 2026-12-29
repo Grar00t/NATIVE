@@ -375,11 +375,28 @@ int audio_dev_self_test(void)
         return -1;
     }
     static int16_t chunk[TONE_CHUNK * AUDIO_CHANNELS];
+    static const int16_t silence[TONE_CHUNK * AUDIO_CHANNELS];
     uint32_t phase = 0, generated = 0, pending = 0, offset = 0;
-    const uint64_t start = backend_played_bytes();
-    const uint32_t underruns = g_ring.underrun_frames;
+    uint32_t drain_silence_frames = 0;
     const uint64_t target =
         (uint64_t)(TONE_FRAMES + AUDIO_RING_FRAMES) * AUDIO_BYTES_PER_FRAME + 16384U;
+
+    /* Prefill the ring before starting the self-test drain measurement so the
+     * first pump observes a primed queue rather than an initially empty ring. */
+    while (generated < TONE_FRAMES && audio_ring_space(&g_ring) > 0U) {
+        const uint32_t space = audio_ring_space(&g_ring);
+        uint32_t want = TONE_FRAMES - generated;
+        if (want > TONE_CHUNK) want = TONE_CHUNK;
+        if (want > space) want = space;
+        audio_square_wave(chunk, want, TONE_HZ, TONE_AMPLITUDE, &phase);
+        const uint32_t took = audio_ring_write(&g_ring, chunk, want);
+        generated += took;
+        if (took == 0U) break;
+    }
+
+    const uint64_t start = backend_played_bytes();
+    const uint32_t underruns = g_ring.underrun_frames;
+
     for (uint32_t spin = 0; spin < SELF_TEST_SPINS; ++spin) {
         if (generated < TONE_FRAMES && pending == 0U) {
             pending = TONE_FRAMES - generated < TONE_CHUNK ? TONE_FRAMES - generated : TONE_CHUNK;
@@ -392,24 +409,39 @@ int audio_dev_self_test(void)
             offset += took;
             pending -= took;
             generated += took;
+        } else if (generated == TONE_FRAMES) {
+            /* Feed explicit zero-padding frames during the DMA flush tail so
+             * drain_silence_frames stays distinct from real playback underruns. */
+            const uint32_t space = audio_ring_space(&g_ring);
+            if (space > 0U) {
+                const uint32_t pad = space < TONE_CHUNK ? space : TONE_CHUNK;
+                drain_silence_frames += audio_ring_write(&g_ring, silence, pad);
+            }
         }
         audio_dev_pump();
         if (generated == TONE_FRAMES && backend_played_bytes() - start >= target)
             break;
     }
     const uint64_t played = backend_played_bytes() - start;
+    const uint32_t real_underruns = g_ring.underrun_frames - underruns;
     hw_debug_str("AUDIO_TONE frames=");
     hw_debug_dec(generated);
     hw_debug_str(" hz=");
     hw_debug_dec(TONE_HZ);
     hw_debug_str(" played_bytes=");
     hw_debug_dec(played);
+    hw_debug_str(" drain_silence_frames=");
+    hw_debug_dec(drain_silence_frames);
     hw_debug_str(" underrun_frames=");
-    hw_debug_dec(g_ring.underrun_frames - underruns);
+    hw_debug_dec(real_underruns);
     hw_debug_str("\n");
     if (generated != TONE_FRAMES || played < target) {
         hw_debug_str("AUDIO_SELF_TEST=FAIL dma-stalled\n");
         return -2;
+    }
+    if ((uint64_t)real_underruns * 100ULL >= (uint64_t)TONE_FRAMES) {
+        hw_debug_str("AUDIO_SELF_TEST=FAIL underrun-limit\n");
+        return -3;
     }
     hw_debug_str("AUDIO_SELF_TEST=PASS\n");
     return 0;

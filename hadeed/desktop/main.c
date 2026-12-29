@@ -5101,7 +5101,7 @@ static void draw_mic_button(const struct desktop_input *input, struct box b)
     const u32 ink = live ? PAL->accent : (avail ? PAL->text_primary : PAL->text_muted);
     const int cx = b.x + b.w / 2;
     const int cy = b.y + b.h / 2;
-    fill(canvas, b, box_has(b, input->x, input->y) ? PAL->bg_panel : PAL->bg_surface);
+    fill(canvas, b, (avail && box_has(b, input->x, input->y)) ? PAL->bg_panel : PAL->bg_surface);
     frame(canvas, b, live ? PAL->accent : PAL->border_control);
     /* Capsule, cradle, stem, and base. */
     fill(canvas, (struct box){cx - 3, cy - 8, 6, 9}, ink);
@@ -5436,8 +5436,10 @@ static int hover_id(int x, int y)
         for (int row = 0; row < TAB_MENU_ROWS; ++row)
             if (box_has(tab_menu_row_box(tab_menu_box(), row), x, y)) return -1 - row;
     static const int fixed_slots[] = {TASK_START, TASK_MIC, TASK_LANGUAGE, TASK_THEME};
-    for (usize i = 0; i < sizeof fixed_slots / sizeof fixed_slots[0]; ++i, ++id)
+    for (usize i = 0; i < sizeof fixed_slots / sizeof fixed_slots[0]; ++i, ++id) {
+        if (fixed_slots[i] == TASK_MIC && !audio_dev_has_capture()) continue;
         if (box_has(task_box(fixed_slots[i], ui.rtl), x, y)) return id;
+    }
     if (tab_at(x, y) != WIN_NONE) return id + tab_at(x, y);
     id += WIN_COUNT;
     for (int row = 0; row < LAUNCHER_ROWS; ++row, ++id)
