@@ -249,6 +249,49 @@ static int find_meta_region_impl(const struct e820_entry *entries, u32 count,
     return -1;
 }
 
+#ifndef HADEED_HOST_TEST
+/* Minimal BIOS stage1 only identity-maps [0, 2 MiB); desktop/UEFI loaders
+ * already map [0, 1 GiB). Fill any missing 2 MiB PD slots below 1 GiB that
+ * overlap an E820_USABLE span before writing the dynamically carved bitmaps. */
+static void ensure_low_1g_usable_mapped(const struct e820_entry *entries, u32 count)
+{
+    u64 *const pml4 = PML4_PTR();
+    u64 *pdpt;
+    u64 *pd;
+    u32 s;
+    int changed = 0;
+
+    if ((pml4[0] & PTE_PRESENT) == 0UL) return;
+    pdpt = PHYS_TO_PTR(pml4[0] & PTE_ADDR_MASK);
+    if ((pdpt[0] & PTE_PRESENT) == 0UL || (pdpt[0] & PTE_PS) != 0UL) return;
+    pd = PHYS_TO_PTR(pdpt[0] & PTE_ADDR_MASK);
+
+    for (s = 1U; s < 512U; ++s) {
+        const u64 slot_lo = (u64)s * TWO_MIB;
+        const u64 slot_hi = slot_lo + TWO_MIB;
+        u32 i;
+        if ((pd[s] & PTE_PRESENT) != 0UL) continue;
+        for (i = 0U; i < count; ++i) {
+            const struct e820_entry *e = &entries[i];
+            u64 end;
+            if (e->type != E820_USABLE || (e->attributes & 1U) == 0U || e->length == 0UL)
+                continue;
+            if (e->base >= slot_hi) continue;
+            end = e->length > ONE_GIB - e->base ? ONE_GIB : e->base + e->length;
+            if (end > slot_lo) {
+                pd[s] = slot_lo | PTE_PRESENT | PTE_WRITE | PTE_PS;
+                changed = 1;
+                break;
+            }
+        }
+    }
+    if (changed) {
+        u64 cr3;
+        __asm__ volatile ("mov %%cr3, %0\n\tmov %0, %%cr3" : "=&r"(cr3) : : "memory");
+    }
+}
+#endif
+
 #ifdef HADEED_HOST_TEST
 int memory_find_meta_region(const struct e820_entry *entries, u32 count,
                             u64 need_pages, u64 *out_start_page)
@@ -535,6 +578,7 @@ u64 memory_init_map(const struct e820_entry *entries, u32 count)
         managed_pages = 0UL;
         return 0UL;
     }
+    ensure_low_1g_usable_mapped(entries, count);
     {
         u8 *const base = (u8 *)(usize)(meta_base_page * HADEED_PAGE_SIZE);
         page_usable_bitmap = base;

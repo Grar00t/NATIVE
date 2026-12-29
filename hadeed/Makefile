@@ -155,8 +155,8 @@ $(BUILD)/tensor_check.o: kernel/tensor_check.c | $(BUILD)
 m4-trace-verify: $(BUILD)/hadeed.img $(BUILD)/kernel.elf $(BUILD)/m4_trace_verify
 	./$(BUILD)/m4_trace_verify
 
-$(BUILD)/memory_test: tests/memory_test.c kernel/memory.c kernel/memory.h | $(BUILD)
-	$(CC) $(HOST_CFLAGS) -DHADEED_HOST_TEST -Ikernel tests/memory_test.c kernel/memory.c $(HOST_LDFLAGS) -o $@
+$(BUILD)/memory_test: tests/memory_test.c kernel/memory.c kernel/memory.h kernel/dma.c kernel/dma.h | $(BUILD)
+	$(CC) $(HOST_CFLAGS) -DHADEED_HOST_TEST -Ikernel tests/memory_test.c kernel/memory.c kernel/dma.c $(HOST_LDFLAGS) -o $@
 
 memory-test: $(BUILD)/memory_test
 	./$(BUILD)/memory_test
