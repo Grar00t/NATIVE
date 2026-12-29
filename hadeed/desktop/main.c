@@ -10,6 +10,7 @@
 #include "codecs.h"
 #include "stb_ttf.h"
 #include "llm.h"
+#include "q4_bridge.h"
 #include "ai_guard.h"
 /* The screen size is the one the loader hands over (display_init), not the
  * 1024x768 layout.h boots at. Every SCREEN_W, SCREEN_H and TASK_Y below, and
@@ -6336,7 +6337,16 @@ void kmain(void)
             if (smp_worker_count() > 1U) {
                 if (smp_self_test() == 0) {
                     llm_set_parallel(desktop_llm_parallel, 0);
+                    q4_bridge_set_parallel(desktop_llm_parallel, 0, smp_worker_count());
                 }
+            }
+            if (fw_cfg_has_file("opt/hadeed/q4-bridge-test")) {
+                u64 q4_hash = 0UL;
+                const u32 nw = smp_worker_count();
+                if (q4_bridge_kernel_self_test(nw, &q4_hash) != 0)
+                    fail("q4_bridge_test");
+                debug_value("Q4_BRIDGE_BOOT ok=1 workers=", (u64)nw);
+                debug_value("Q4_BRIDGE_HASH ", q4_hash);
             }
             if (fw_cfg_has_file("opt/hadeed/stray-vector")) apic_send_self(0x40U);
             boot_substage_mark(7);

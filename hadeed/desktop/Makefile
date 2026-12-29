@@ -37,12 +37,12 @@ CXXFLAGS := $(filter-out -std=c11 -Wpedantic,$(CFLAGS)) -std=c++20 -fno-exceptio
 
 C_SOURCES := kernel/idt.c kernel/pic.c kernel/pit.c kernel/memory.c kernel/klog.c \
              kernel/heap.c kernel/ata.c kernel/fat32.c kernel/pci.c kernel/pci_cfg.c kernel/disk.c kernel/ahci.c kernel/nvme.c kernel/virtio_blk.c kernel/delay.c kernel/acpi_power.c kernel/acpi_madt.c kernel/power.c kernel/hid_mouse.c kernel/xhci.c \
-             desktop/document.c desktop/media.c desktop/shell_line.c desktop/shell_text.c desktop/main.c desktop/input.c desktop/input_decode.c desktop/wm.c desktop/window_manager.c desktop/win32_input.c desktop/pe_info.c desktop/codec_arena.c desktop/llm.c desktop/third_party_wiring.c desktop/plutovg_stubs.c \
+             desktop/document.c desktop/media.c desktop/shell_line.c desktop/shell_text.c desktop/main.c desktop/input.c desktop/input_decode.c desktop/wm.c desktop/window_manager.c desktop/win32_input.c desktop/pe_info.c desktop/codec_arena.c desktop/llm.c desktop/q4_bridge.c desktop/third_party_wiring.c desktop/plutovg_stubs.c \
              kernel/native_object.c tests/exclusive_harness.c tests/fat32_persist.c \
              kernel/user_mode.c kernel/net_stack.c kernel/dhcp.c kernel/tcp.c kernel/dns.c kernel/http.c kernel/tls.c kernel/net_dev.c kernel/e1000.c kernel/rtl8168.c kernel/virtio_net.c kernel/virtio_pci.c kernel/virtio_gpu.c kernel/virtio_snd.c kernel/apic.c kernel/smp.c kernel/dma.c kernel/fw_cfg.c \
              kernel/audio_ring.c kernel/audio_dev.c kernel/hda.c kernel/hda_graph.c
 CXX_SOURCES := ui/formula.cpp ui/sheet_model.cpp ui/view.cpp ui/apps.cpp ui/viewer.cpp
-ASM_SOURCES := kernel/entry.asm kernel/isr.asm kernel/smp_trampoline.asm desktop/ps2_irq.asm kernel/user_entry.asm desktop/user_programs.asm
+ASM_SOURCES := kernel/entry.asm kernel/isr.asm kernel/smp_trampoline.asm desktop/ps2_irq.asm desktop/q4_dot_sse2.asm kernel/user_entry.asm desktop/user_programs.asm
 COMPAT_C_SOURCES := compat/mem_pool.c compat/pe_loader.c compat/pe_page_permissions.c compat/test_pe_loader.c \
                     compat/win32_dispatch.c compat/kernel32_stubs.c compat/kernel32_extra.c compat/user32_gdi_bridge.c \
                     compat/user32_controls.c compat/user32_text.c compat/gdi32_draw.c compat/msvcrt_stubs.c compat/win32_crt_more.c \
@@ -75,6 +75,7 @@ $(MINIZ_OBJS): CFLAGS += -Ivendor/miniz -DMINIZ_NO_STDIO -DMINIZ_NO_TIME -DNDEBU
 STB_OBJS := $(BUILD)/desktop/stb_wiring.o $(BUILD)/desktop/stb_ttf.o
 # The language model is arithmetic: optimise it for speed and let it use SSE.
 $(BUILD)/desktop/llm.o: CFLAGS := $(filter-out -Oz -mgeneral-regs-only,$(CFLAGS)) -O3 -msse -msse2 -fno-math-errno -fno-trapping-math
+$(BUILD)/desktop/q4_bridge.o: CFLAGS := $(filter-out -Oz -mgeneral-regs-only,$(CFLAGS)) -O3 -msse -msse2 -fno-math-errno -fno-trapping-math
 $(STB_OBJS): CFLAGS := $(filter-out -mgeneral-regs-only,$(CFLAGS)) -msse -msse2 -D_FORTIFY_SOURCE=0 -isystem vendor/stb
 LEXBOR_ALL_SRCS := $(shell find vendor/lexbor/source/lexbor -name '*.c' ! -path '*/ports/*')
 LEXBOR_OBJS := $(patsubst %.c,$(BUILD)/%.o,$(LEXBOR_ALL_SRCS))
@@ -256,6 +257,30 @@ llm-test: tests/llm_test.c desktop/llm.c desktop/llm.h
 	$(CC) -std=c11 -O1 -g -fno-math-errno -Wall -Wextra -Wpedantic -Werror -D_POSIX_C_SOURCE=200809L \
 	    -fsanitize=address,undefined -fno-sanitize-recover=all desktop/llm.c tests/llm_test.c -o $(BUILD)/llm-test
 	$(BUILD)/llm-test
+
+.PHONY: q4-bridge-test
+q4-bridge-test: tests/q4_bridge_test.c desktop/q4_bridge.c desktop/q4_bridge.h desktop/q4_dot_sse2.asm
+	@mkdir -p $(BUILD)
+	$(AS) --64 desktop/q4_dot_sse2.asm -o $(BUILD)/q4_dot_sse2_host.o
+	$(CC) -std=c11 -O1 -g -msse -msse2 -fno-math-errno -Wall -Wextra -Wpedantic -Werror -Idesktop \
+	    -fsanitize=address,undefined -fno-sanitize-recover=all \
+	    desktop/q4_bridge.c tests/q4_bridge_test.c $(BUILD)/q4_dot_sse2_host.o -lm -o $(BUILD)/q4-bridge-test
+	$(BUILD)/q4-bridge-test
+
+.PHONY: q4-bridge-boot
+q4-bridge-boot: $(IMAGE)
+	@set -eu; b=$(abspath $(BUILD)); log=$$b/q4-bridge-boot.log; : > $$log; \
+	timeout -k 2 $(BOOT_TEST_TIMEOUT) $(QEMU) -machine q35,accel=tcg -smp 4 -m 256M -vga std -nic none \
+	    -drive file=$(IMAGE),format=raw,if=none,id=b,snapshot=on -device piix3-ide,id=p -device ide-hd,drive=b,bus=p.0 -boot c \
+	    -fw_cfg name=opt/hadeed/q4-bridge-test,string=1 -fw_cfg name=opt/hadeed/power-off-test,string=1 \
+	    -display none -serial none -monitor none -debugcon file:$$log -global isa-debugcon.iobase=0xe9 -no-reboot || \
+	    { echo "q4-bridge-boot: QEMU did not power off" >&2; tail -n 30 $$log >&2; exit 1; }; \
+	grep -q "^SMP_ONLINE 4/4 " $$log || { echo "q4-bridge-boot: expected SMP_ONLINE 4/4" >&2; cat $$log >&2; exit 1; }; \
+	grep -q "^SMP_WORKERS active=4 .* ok=1$$" $$log || { echo "q4-bridge-boot: expected SMP_WORKERS active=4 ok=1" >&2; cat $$log >&2; exit 1; }; \
+	grep -q "^Q4_BRIDGE_BOOT ok=1 workers=4$$" $$log || { echo "q4-bridge-boot: expected Q4_BRIDGE_BOOT ok=1 workers=4" >&2; cat $$log >&2; exit 1; }; \
+	grep -q "^Q4_BRIDGE_HASH 14856488815894124581$$" $$log || { echo "q4-bridge-boot: Q4_BRIDGE_HASH mismatch" >&2; cat $$log >&2; exit 1; }; \
+	grep -q "^POWER_OFF$$" $$log || { echo "q4-bridge-boot: no POWER_OFF" >&2; cat $$log >&2; exit 1; }; \
+	echo "q4-bridge-boot: q35 -smp 4 passed ($$(grep '^Q4_BRIDGE_BOOT ' $$log), $$(grep '^Q4_BRIDGE_HASH ' $$log))"
 
 # The ai answer guard: Niyah's loop-stop vectors and what is shown per stop.
 .PHONY: ai-guard-test
@@ -545,7 +570,7 @@ fat32-persist-boot: $(IMAGE) $(BUILD)/fat32-d.img $(BUILD)/fat32-persist-host
 	done; echo "fat32-persist-boot: $$dev passed"; done; \
 	test "$$golden" = "$$(sha256sum < $$b/fat32-d.img)"
 
-check: $(IMAGE) text-test ui-test codecs-test llm-test ai-guard-test rtc-test shell-test rtl8168-test memory-test klog-test pci-test hda-graph-test acpi-power-test acpi-madt-test power-boot smp-boot quiet-boot check-storage partition-boot audio-boot virtio-audio-boot wm-test win32-input-test app-test net-stack-test ring3-boot fat32-test fat32-write-test $(BUILD)/desktop-check $(BUILD)/generate-tokens
+check: $(IMAGE) text-test ui-test codecs-test llm-test q4-bridge-test ai-guard-test rtc-test shell-test rtl8168-test memory-test klog-test pci-test hda-graph-test acpi-power-test acpi-madt-test power-boot smp-boot q4-bridge-boot quiet-boot check-storage partition-boot audio-boot virtio-audio-boot wm-test win32-input-test app-test net-stack-test ring3-boot fat32-test fat32-write-test $(BUILD)/desktop-check $(BUILD)/generate-tokens
 	$(BUILD)/generate-icons --test desktop/icons.txt
 	$(BUILD)/generate-tokens --test desktop/identity/tokens/c11.tokens.json
 	$(MAKE) -C compat test
