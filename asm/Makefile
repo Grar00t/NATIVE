@@ -185,7 +185,7 @@ test-detect: $(BIN)/test_detect
 $(BIN)/test_detect: tests/test_detect.s src/tile_kernels.s src/tensor_dispatch.s | $(BIN)
 	$(CC) $(NATIVE_FLAGS) -o $@ tests/test_detect.s src/tile_kernels.s src/tensor_dispatch.s
 
-G4_SHARD_DIR ?= /home/user/Downloads
+G4_SHARD_DIR ?= $(HOME)/Downloads
 G4_SHARD_PATHS_S := $(BIN)/g4_shard_paths.s
 
 $(G4_SHARD_PATHS_S): FORCE | $(BIN)

@@ -3,7 +3,7 @@ set -euo pipefail
 
 API="http://127.0.0.1:${NATIVE_EMBED_PORT:-8091}/v1/embeddings"
 MODEL="${NATIVE_EMBED_MODEL:-embedding-gemma}"
-INDEX="${NATIVE_SEMANTIC_INDEX:-/home/user/niyah-data/native-gemma-index/repos_embeddings.jsonl}"
+INDEX="${NATIVE_SEMANTIC_INDEX:-$HOME/niyah-data/native-gemma-index/repos_embeddings.jsonl}"
 
 usage() {
     echo "Usage: $0 \"search query\" [top_k]"

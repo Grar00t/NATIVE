@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-REPO="${NATIVE_REPO:-/home/user/Projects/NATIVE}"
-INDEX="${NATIVE_SEMANTIC_INDEX:-/home/user/niyah-data/native-gemma-index/repos_embeddings.jsonl}"
+REPO="${NATIVE_REPO:-$HOME/Projects/NATIVE}"
+INDEX="${NATIVE_SEMANTIC_INDEX:-$HOME/niyah-data/native-gemma-index/repos_embeddings.jsonl}"
 SIDECAR="${NATIVE_SEMANTIC_SIDECAR:-${INDEX}.sha256}"
 CANDIDATES="${NATIVE_CANDIDATES:-}"
 API="http://127.0.0.1:${NATIVE_EMBED_PORT:-8091}/v1/embeddings"
