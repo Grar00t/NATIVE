@@ -36,6 +36,13 @@ int llm_vocabulary(const struct llm *m);
  * *seed. */
 int llm_pick(struct llm *m, const float *scores, unsigned percent, uint64_t *seed);
 int llm_is_end(const struct llm *m, int token);
+/* Optional parallel row-range hook for matmul (e.g. SMP AP worker pool).
+ * fn(fn_ctx, begin, end, worker_id) is invoked with distinct worker_id < max_workers. */
+typedef void (*llm_range_fn)(void *fn_ctx, uint64_t begin, uint64_t end, uint32_t worker_id);
+typedef void (*llm_parallel_fn)(void *user, uint64_t count, uint32_t max_workers,
+                                llm_range_fn fn, void *fn_ctx);
+void llm_set_parallel(llm_parallel_fn fn, void *user);
+
 /* The bytes a token stands for, never more than capacity. */
 size_t llm_piece(const struct llm *m, int token, char *out, size_t capacity);
 

@@ -6217,6 +6217,13 @@ static void check_high_paging(void)
     debug_text("HIGH_PAGING_TEST=PASS\n");
 }
 
+static void desktop_llm_parallel(void *user, uint64_t count, uint32_t max_workers,
+                                 llm_range_fn fn, void *fn_ctx)
+{
+    (void)user;
+    smp_parallel_for_capped(count, max_workers, fn, fn_ctx);
+}
+
 void kmain(void)
 {
     struct desktop_input input;
@@ -6324,6 +6331,11 @@ void kmain(void)
             desktop_input_irq_enable();
             boot_substage_mark(6);
             (void)smp_boot_aps(&madt, fw_cfg_has_file("opt/hadeed/late-ap"));
+            if (smp_worker_count() > 1U) {
+                if (smp_self_test() == 0) {
+                    llm_set_parallel(desktop_llm_parallel, 0);
+                }
+            }
             if (fw_cfg_has_file("opt/hadeed/stray-vector")) apic_send_self(0x40U);
             boot_substage_mark(7);
         } else {

@@ -53,7 +53,7 @@ tramp_pm32:
     movw %ax, %ss
 
     movl %cr4, %eax
-    orl  $0x00000020, %eax    /* CR4.PAE */
+    orl  $0x00000620, %eax    /* CR4.OSXMMEXCPT | CR4.OSFXSR | CR4.PAE */
     movl %eax, %cr4
 
     movl MB_CR3, %eax
@@ -65,8 +65,8 @@ tramp_pm32:
     wrmsr
 
     movl %cr0, %eax
-    andl $0x9fffffff, %eax    /* INIT keeps CR0.CD and CR0.NW: caches on */
-    orl  $0x80000001, %eax    /* CR0.PG | CR0.PE */
+    andl $0x9ffffff3, %eax    /* caches on (CD/NW=0), FPU/SSE active (TS/EM=0) */
+    orl  $0x80000003, %eax    /* CR0.PG | CR0.MP | CR0.PE */
     movl %eax, %cr0
 
     ljmpl $0x18, $(TRAMP_BASE + (tramp_lm64 - smp_trampoline_start))

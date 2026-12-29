@@ -133,6 +133,24 @@ static int run(const unsigned char *bytes, size_t size, void *work, int *first)
     return opened;
 }
 
+static uint32_t g_parallel_calls = 0U;
+
+static void fake_parallel_4(void *user, uint64_t count, uint32_t max_workers,
+                            llm_range_fn fn, void *fn_ctx)
+{
+    (void)user;
+    uint32_t w = max_workers < 4U ? max_workers : 4U;
+    if (w == 0U) w = 1U;
+    ++g_parallel_calls;
+    /* Run workers in reverse order to prove row-slice independence. */
+    for (uint32_t k = w; k > 0U; --k) {
+        const uint32_t wid = k - 1U;
+        const uint64_t begin = (count * (uint64_t)wid) / (uint64_t)w;
+        const uint64_t end = (count * (uint64_t)(wid + 1U)) / (uint64_t)w;
+        if (begin < end) fn(fn_ctx, begin, end, wid);
+    }
+}
+
 int main(void)
 {
     static struct out good, bad;
@@ -143,6 +161,25 @@ int main(void)
     int a = -1, b = -2;
     check(run(good.bytes, good.size, work, &a), "the tiny model opens");
     check(run(good.bytes, good.size, work, &b) && a == b, "the same prompt gives the same token");
+
+    /* Bit-exact logits parity between 1-worker and 4-worker parallel matmul. */
+    {
+        struct llm *m1 = NULL, *m4 = NULL;
+        float ref[VOCAB];
+        llm_set_parallel(NULL, NULL);
+        check(llm_open(&m1, good.bytes, good.size, work, WORK) == NULL, "serial model opens");
+        const float *s1 = m1 ? llm_eval(m1, 4) : NULL;
+        check(s1 != NULL, "serial eval succeeds");
+        if (s1) memcpy(ref, s1, sizeof ref);
+
+        g_parallel_calls = 0U;
+        llm_set_parallel(fake_parallel_4, NULL);
+        check(llm_open(&m4, good.bytes, good.size, work, WORK) == NULL, "parallel model opens");
+        const float *s4 = m4 ? llm_eval(m4, 4) : NULL;
+        check(s4 != NULL && g_parallel_calls > 0U, "parallel matmul hook ran");
+        check(s4 != NULL && memcmp(ref, s4, sizeof ref) == 0, "parallel logits match serial bit-exact");
+        llm_set_parallel(NULL, NULL);
+    }
 
     /* 200000 equal words: their table is built in time that grows with the
      * count, not with its square. */

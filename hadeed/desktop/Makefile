@@ -374,14 +374,17 @@ smp-boot: $(IMAGE)
 	grep -q "^APIC_MODE ioapic+lapic_timer pic_masked=1 x2apic=1 " $$log || { echo "smp-boot: x2apic: expected x2apic=1" >&2; cat $$log >&2; exit 1; }; \
 	grep -q "^SMP_ONLINE 4/4 " $$log || { echo "smp-boot: x2apic: expected SMP_ONLINE 4/4" >&2; cat $$log >&2; exit 1; }; \
 	echo "smp-boot: x2apic ($$accel -cpu $$cpu) -smp 4 passed (x2apic=1, SMP_ONLINE 4/4)"; \
-	if grep -h "^SMP_AP_ONLINE " $$b/smp-boot-pc.log $$b/smp-boot-q35.log $$log | grep -qv " pat4=0x01 cr0=0x80000011$$"; then \
-	    echo "smp-boot: an AP runs without WC PAT or with its caches off" >&2; exit 1; fi; \
+	if grep -h "^SMP_AP_ONLINE " $$b/smp-boot-pc.log $$b/smp-boot-q35.log $$log | grep -qv " pat4=0x01 cr0=0x80000013$$"; then \
+	    echo "smp-boot: an AP runs without WC PAT, SSE, or caches" >&2; exit 1; fi; \
+	for wlog in $$b/smp-boot-pc.log $$b/smp-boot-q35.log $$log; do \
+	    grep -q "^SMP_WORKERS active=4 .* ok=1$$" $$wlog || { echo "smp-boot: $$wlog: expected SMP_WORKERS active=4 ok=1" >&2; cat $$wlog >&2; exit 1; }; \
+	done; \
 	for case in \
 	  "stray-vector:stray-vector:^APIC_MODE ioapic:^SMP_ONLINE 4/4 " \
 	  "timer-dead:lapic-timer-dead:^LAPIC_TIMER no interrupt$$:^APIC_MODE pic_fallback=1$$" \
 	  "hpet-stuck:lapic-cal-skip-pit hpet-stuck:^LAPIC_CAL hpet timeout$$:^APIC_MODE pic_fallback=1$$" \
 	  "bad-cpus:madt-bad-cpus:^SMP_AP_SKIP id=255$$:^SMP_AP_SKIP id=256$$:^SMP_AP_SKIP id=9$$:^SMP_ONLINE 4/4 " \
-	  "late-ap:late-ap:^SMP_AP_TIMEOUT id=1 parked$$:^SMP_AP_ONLINE id=2 online=2 :^SMP_ONLINE 3/4 bsp=0 arrived=2$$"; do \
+	  "late-ap:late-ap:^SMP_AP_TIMEOUT id=1 parked$$:^SMP_AP_ONLINE id=2 online=2 :^SMP_ONLINE 3/4 bsp=0 arrived=2$$:^SMP_WORKERS active=3 .* ok=1$$"; do \
 	name=$${case%%:*}; rest=$${case#*:}; hooks=$${rest%%:*}; wants=$${rest#*:}; \
 	log=$$b/smp-boot-$$name.log; : > $$log; set --; \
 	for hook in $$hooks tick-test power-off-test; do set -- "$$@" -fw_cfg name=opt/hadeed/$$hook,string=1; done; \

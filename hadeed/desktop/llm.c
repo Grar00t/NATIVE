@@ -182,6 +182,7 @@ static void row_of(const struct tensor *t, uint64_t row, float *restrict out)
 #define WIDTH_MAX 4096
 #define VOCAB_MAX 200000
 #define WORD_MAX 256
+#define LLM_WORKERS_MAX 16U
 
 struct layer { struct tensor attn_norm, q, k, v, o, ffn_norm, gate, down, up; };
 struct text { const char *s; uint32_t n; };
@@ -197,9 +198,19 @@ struct llm {
     const unsigned char *score, *kind; /* 4 bytes each, in the file */
     struct slot *token_slot, *merge_slot;
     uint32_t token_mask, merge_mask, merges;
+    uint32_t row_stride, row_slots;
     float *keys, *values; /* layers x context x (kv_heads * head_width) */
     float *x, *normed, *q, *attended, *mixed, *gated, *lifted, *row, *scores, *weight;
 };
+
+static llm_parallel_fn g_llm_parallel;
+static void *g_llm_parallel_user;
+
+void llm_set_parallel(llm_parallel_fn fn, void *user)
+{
+    g_llm_parallel = fn;
+    g_llm_parallel_user = user;
+}
 
 /* ---- reading the file */
 
@@ -520,11 +531,23 @@ const char *llm_open(struct llm **out, const void *file, size_t size, void *work
         if (!(*vector[i] = give(&a, w * 4))) return "not enough memory";
     m->gated = give(&a, h * 4);
     m->lifted = give(&a, h * 4);
-    m->row = give(&a, longest * 4);
     m->scores = give(&a, tokens * 4);
     m->weight = give(&a, LLM_CONTEXT_MAX * 4);
-    if (!m->gated || !m->lifted || !m->row || !m->scores || !m->weight) return "not enough memory";
+    if (!m->gated || !m->lifted || !m->scores || !m->weight) return "not enough memory";
+    /* Reserve per-worker row scratch slots when arena has headroom beyond KV cache. */
     const uint64_t per_position = (uint64_t)m->layers * kv_width * 4 * 2;
+    const uint64_t min_kv = 16ULL * per_position + 64ULL;
+    uint32_t row_slots = 1U;
+    if (a.left > min_kv + longest * 4ULL) {
+        const uint64_t spare = a.left - min_kv;
+        uint64_t extra = (spare / 8ULL) / (longest * 4ULL);
+        if (extra > LLM_WORKERS_MAX - 1U) extra = LLM_WORKERS_MAX - 1U;
+        row_slots = 1U + (uint32_t)extra;
+    }
+    m->row_stride = (uint32_t)longest;
+    m->row_slots = row_slots;
+    m->row = give(&a, (uint64_t)row_slots * longest * 4ULL);
+    if (!m->row) return "not enough memory";
     if ((uint64_t)m->context * per_position + 64 > a.left)
         m->context = (int)((a.left > 64 ? a.left - 64 : 0) / per_position);
     if (m->context < 16) return "not enough memory";
@@ -544,8 +567,31 @@ static void normalize(const struct llm *m, const float *x, const struct tensor *
     for (int i = 0; i < m->width; ++i) out[i] = x[i] * r * m->row[i];
 }
 
+struct multiply_job {
+    const struct llm *m;
+    const struct tensor *w;
+    const float *x;
+    float *out;
+};
+
+static void multiply_range(void *vctx, uint64_t begin, uint64_t end, uint32_t worker_id)
+{
+    const struct multiply_job *const j = (const struct multiply_job *)vctx;
+    const uint32_t slot = worker_id < j->m->row_slots ? worker_id : 0U;
+    float *const row = j->m->row + (size_t)slot * (size_t)j->m->row_stride;
+    for (uint64_t i = begin; i < end; ++i) {
+        row_of(j->w, i, row);
+        j->out[i] = dot(row, j->x, (int)j->w->cols);
+    }
+}
+
 static void multiply(const struct llm *m, const struct tensor *w, const float *x, float *out)
 {
+    if (g_llm_parallel && m->row_slots > 1U && w->rows >= 2U) {
+        struct multiply_job job = {m, w, x, out};
+        g_llm_parallel(g_llm_parallel_user, w->rows, m->row_slots, multiply_range, &job);
+        return;
+    }
     for (uint64_t i = 0; i < w->rows; ++i) {
         row_of(w, i, m->row);
         out[i] = dot(m->row, x, (int)w->cols);
