@@ -10,7 +10,7 @@ tree=$work/tree
 mkdir "$tree"
 (
     cd "$root"
-    find . \( -path ./.git -o -path ./autopilot -o -path ./build -o -path ./hadeed/build \
+    find . \( -path ./.git -o -path ./build -o -path ./hadeed/build \
             -o -path ./model/build -o -path './retrieval/ui/*/bin' \
             -o -path './retrieval/ui/*/obj' \) -prune -o -type f -print |
         while IFS= read -r file; do

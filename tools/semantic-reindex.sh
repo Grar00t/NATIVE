@@ -8,7 +8,7 @@ API="http://127.0.0.1:${NATIVE_EMBED_PORT:-8091}/v1/embeddings"
 MODEL="${NATIVE_EMBED_MODEL:-embedding-gemma}"
 MAX_BYTES="${NATIVE_MAX_BYTES:-3500}"
 MIN_BYTES="${NATIVE_MIN_BYTES:-256}"
-LOCAL_DOCS=(     "ARCHITECTURE.md"     "CODEMAP.md"     "CONSTITUTION.md"     "DECISIONS/ADR-0001-g4-plan-walk-opt-in.md"     "DECISIONS/ADR-0002-groundwork-files-stay-local.md"     "DECISIONS/README.md"     "PROJECT.md"     "bugs/001-make-check-broken-on-main.md" )
+LOCAL_DOCS=()
 for cmd in bash python3 jq curl git sha256sum comm sort mktemp mv grep cat wc; do     command -v "$cmd" >/dev/null || {         echo "ERROR: Missing dependency: $cmd" >&2;         exit 1;     }; done
 [[ "$MAX_BYTES" =~ ^[0-9]+$ && "$MIN_BYTES" =~ ^[0-9]+$ ]] && (( MAX_BYTES >= MIN_BYTES && MIN_BYTES >= 64 )) || {     echo "ERROR: Invalid byte bounds (MAX_BYTES=$MAX_BYTES MIN_BYTES=$MIN_BYTES)" >&2;     exit 1; }
 git -C "$REPO" rev-parse --is-inside-work-tree >/dev/null 2>&1 || {     echo "ERROR: Not a git repository: $REPO" >&2;     exit 1; }
@@ -42,7 +42,7 @@ if [[ -z "$CANDIDATES" ]]; then
     grep -vE '(^|/)(third_party|upstream)/' "$TMP_TRACKED" \
         | grep -viE '\.(png|ttf|bin)$' \
         | grep -vE '(^|/)(LICENSE|\.gitignore|\.gitattributes)$' \
-        | grep -vE '^(asm/equs/|asm/data/|asm/tests/qkv/data/|docs/images/|autopilot/mmr-xdp/|agent/)' \
+        | grep -vE '^(asm/equs/|asm/data/|asm/tests/qkv/data/|docs/images/|verification/receipts/|agent/)' \
         | grep -vE '(components\.lock\.json|c11\.tokens\.json|vocab\.json|g4_table\.s|atlas\.spec|icons\.txt|\.expected)$' \
         > "$CANDIDATES"
 fi

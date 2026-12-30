@@ -28,7 +28,7 @@ under `hadeed/` may include a file of a host component.
 ## What the check fails on
 
 It scans every text file in the tree except Markdown documents, licence texts,
-`docs/images/`, run records under `autopilot/`, build output directories, and
+`docs/images/`, build output directories, and
 the check, its test and its list.
 
 | Category | Matches |
