@@ -99,8 +99,8 @@ Array maps allocate kernel memory when loaded; packet handling uses the
 preallocated values. This does not eliminate CPU/memory traffic or establish
 zero latency. Host tests do not prove verifier acceptance or NIC attachment.
 Actual command exits and source digests are recorded in
-[`receipt.json`](../autopilot/mmr-xdp/receipt.json) (initial revision) and
-[`v8-receipt.json`](../autopilot/mmr-xdp/v8-receipt.json) (owner-reported
+[`receipt.json`](receipts/receipt.json) (initial revision) and
+[`v8-receipt.json`](receipts/v8-receipt.json) (owner-reported
 380 kernel XDP cases passed; no interface attached).
 
 ## Cleanup

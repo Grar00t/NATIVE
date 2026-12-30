@@ -59,3 +59,6 @@ hadeed/vendor/
 /niyah_tokenizer_v1*.bin
 # Unsloth compiled cache — never commit
 /unsloth_compiled_cache/
+
+# Autopilot scratch logs and screenshots
+autopilot/
