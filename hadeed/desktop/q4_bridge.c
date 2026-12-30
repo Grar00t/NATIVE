@@ -4,6 +4,7 @@
 static q4_parallel_fn g_q4_parallel_fn;
 static void *g_q4_parallel_user;
 static uint32_t g_q4_parallel_max = 1U;
+static int g_q4_use_avx2 = 0;
 
 static uint32_t rd32_le(const uint8_t *p)
 {
@@ -135,12 +136,23 @@ void q4_bridge_set_parallel(q4_parallel_fn fn, void *user, uint32_t max_workers)
     g_q4_parallel_max = max_workers ? max_workers : 1U;
 }
 
+void q4_bridge_set_avx2(int enable)
+{
+    g_q4_use_avx2 = enable ? 1 : 0;
+}
+
+int q4_bridge_uses_avx2(void)
+{
+    return g_q4_use_avx2;
+}
+
 struct q4_gemv_ctx {
     const uint8_t *weights;
     const float *x;
     float *y;
     uint64_t groups;
     uint64_t row_bytes;
+    int use_avx2;
 };
 
 static void q4_gemv_range(void *ctx_ptr, uint64_t begin, uint64_t end, uint32_t worker_id)
@@ -148,9 +160,16 @@ static void q4_gemv_range(void *ctx_ptr, uint64_t begin, uint64_t end, uint32_t 
     const struct q4_gemv_ctx *const ctx = (const struct q4_gemv_ctx *)ctx_ptr;
     uint64_t r;
     (void)worker_id;
-    for (r = begin; r < end; ++r) {
-        q4_g64_dot_row_sse2(ctx->weights + r * ctx->row_bytes,
-                            ctx->x, ctx->groups, &ctx->y[r]);
+    if (ctx->use_avx2) {
+        for (r = begin; r < end; ++r) {
+            q4_g64_dot_row_avx2(ctx->weights + r * ctx->row_bytes,
+                                ctx->x, ctx->groups, &ctx->y[r]);
+        }
+    } else {
+        for (r = begin; r < end; ++r) {
+            q4_g64_dot_row_sse2(ctx->weights + r * ctx->row_bytes,
+                                ctx->x, ctx->groups, &ctx->y[r]);
+        }
     }
 }
 
@@ -183,6 +202,7 @@ int q4_g64_gemv(const uint8_t *weights, size_t weight_bytes,
     ctx.y = y;
     ctx.groups = groups;
     ctx.row_bytes = row_bytes;
+    ctx.use_avx2 = g_q4_use_avx2;
 
     if (g_q4_parallel_fn && g_q4_parallel_max > 1U && rows > 1UL) {
         g_q4_parallel_fn(g_q4_parallel_user, rows, g_q4_parallel_max, q4_gemv_range, &ctx);
