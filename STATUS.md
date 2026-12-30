@@ -6,6 +6,7 @@ is listed apart, under it.
 
 | Claim | Check |
 | --- | --- |
+| Gemma 4 31B G4Q1 model runs all 60 layers inside Hadeed from a read-only virtio-blk disk, 12 vCPUs, 512 MiB guest RAM, AVX2, tokens 68890 and 236761, then powers off | `g4-full-boot` log: `G4_FULL_BOOT ok=1 layers=60 tok0=68890 tok1=236761`, `POWER_OFF` |
 | Flat background with a 24 px grid | `FLAT_BACKGROUND_AND_GRID` |
 | 1 px window frame, 3 px accent strip when active, nothing drawn outside the frame | `FLAT_WINDOW_FRAME_NO_SHADOW` |
 | Inactive windows have a panel titlebar; the focused window is on top | `INACTIVE_TITLEBAR`, `WINDOW_Z_ORDER` |

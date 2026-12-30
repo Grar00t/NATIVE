@@ -8,6 +8,13 @@ subscription to keep it running.
 
 حديد: سطح مكتب عربي أولًا، يقلع بدون نظام مضيف، ويشتغل اليوم في QEMU.
 
+> **Observed 2026-12-30:** inside Hadeed under QEMU/KVM (12 vCPUs,
+> 512 MiB guest RAM), the G4 engine read a 17,269,264,384-byte
+> Gemma 4 31B G4Q1 model from a read-only virtio-blk disk, ran all
+> 60 layers with AVX2, and emitted tokens `68890` and `236761`
+> before `POWER_OFF`:
+> `G4_FULL_BOOT ok=1 layers=60 tok0=68890 tok1=236761`.
+
 ![Hadeed desktop](docs/images/hadeed-desktop.png)
 
 Try the desktop:
