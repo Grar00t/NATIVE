@@ -63,7 +63,8 @@ static char *read_text_file(const char *path, size_t max_bytes) {
     buf = (char *)malloc((size_t)len + 1u);
     if (!buf) { fclose(fp); return NULL; }
     got = fread(buf, 1u, (size_t)len, fp);
-    if (got != (size_t)len || ferror(fp) || fclose(fp) != 0) { free(buf); return NULL; }
+    int rerr = ferror(fp);
+    if (fclose(fp) != 0 || got != (size_t)len || rerr) { free(buf); return NULL; }
     buf[got] = '\0';
     return buf;
 }
