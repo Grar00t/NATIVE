@@ -506,6 +506,7 @@ int user_spawn(user_process_t *p, const uint8_t *image, uint32_t len, uint32_t p
         return -1;
     }
 
+    for (uint32_t i = 0; i < sizeof p->fx; ++i) p->fx[i] = 0;
     put16(p->fx + FX_FCW, FCW_DEFAULT);
     put32(p->fx + FX_MXCSR, MXCSR_DEFAULT);
     /* XSTATE_BV = x87|SSE (0x3); AVX bit 2 stays 0 so xrstor64 initializes
@@ -770,6 +771,7 @@ const char *user_state_name(user_state_t s)
 DECLARE_PROGRAM(hello);
 DECLARE_PROGRAM(spin);
 DECLARE_PROGRAM(isolation);
+DECLARE_PROGRAM(ymm_isolation);
 DECLARE_PROGRAM(syscall_checks);
 DECLARE_PROGRAM(kernel_write);
 DECLARE_PROGRAM(kernel_read);
@@ -829,6 +831,8 @@ int user_self_test(void (*print)(const char *line))
         {"hello", user_prog_hello, user_prog_hello_end, USER_EXITED, 0, 0, false, false, "hello from ring 3\n"},
         {"spin-a", user_prog_spin, user_prog_spin_end, USER_EXITED, 0, 0, true, false, NULL},
         {"spin-b", user_prog_spin, user_prog_spin_end, USER_EXITED, 0, 0, true, false, NULL},
+        {"ymm-a", user_prog_ymm_isolation, user_prog_ymm_isolation_end, USER_EXITED, 0, 0, false, false, NULL},
+        {"ymm-b", user_prog_ymm_isolation, user_prog_ymm_isolation_end, USER_EXITED, 0, 0, false, false, NULL},
         {"isolation-a", user_prog_isolation, user_prog_isolation_end, USER_EXITED, 0, 0, false, false, NULL},
         {"isolation-b", user_prog_isolation, user_prog_isolation_end, USER_EXITED, 0, 0, false, false, NULL},
         {"syscall-checks", user_prog_syscall_checks, user_prog_syscall_checks_end, USER_EXITED, 0, 0, false, false, NULL},
@@ -911,6 +915,8 @@ int user_self_test(void (*print)(const char *line))
     o = put_number(o, end, features.smap, 10);
     o = put_text(o, end, " sse=");
     o = put_number(o, end, features.sse, 10);
+    o = put_text(o, end, " xsave=");
+    o = put_number(o, end, features.xsave, 10);
     *o = '\0';
     print(line);
     print(failures ? "RING3_TEST=FAIL" : "RING3_TEST=PASS");
