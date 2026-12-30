@@ -63,7 +63,7 @@ typedef enum {
 } user_state_t;
 
 typedef struct {
-    bool nx, smep, smap, sse;
+    bool nx, smep, smap, sse, xsave;
 } user_features_t;
 
 /* Every bit of CPU state of a process outside the kernel, in the order the
@@ -74,7 +74,8 @@ struct user_regs {
 };
 
 typedef struct {
-    uint8_t fx[512] __attribute__((aligned(16)));  /* fxsave image */
+    /* 64-byte aligned XSAVE area: 512 B legacy x87/SSE + 64 B header + 256 B YMM_Hi128. */
+    uint8_t fx[832] __attribute__((aligned(64)));
     struct user_regs regs;
     user_state_t state;
     uint32_t pid;
