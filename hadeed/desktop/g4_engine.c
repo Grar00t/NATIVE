@@ -212,9 +212,10 @@ static int read_exact(struct g4_engine_state *st, uint64_t byte_off,
         st->bytes_read += 512UL;
     }
 
-    /* Aligned bulk sectors */
-    if (len >= 512U) {
-        const uint32_t nsec = (uint32_t)(len >> 9);
+    /* Aligned bulk sectors (chunked to avoid uint32_t sector count truncation) */
+    while (len >= 512U) {
+        const uint64_t avail_sec = (uint64_t)(len >> 9);
+        const uint32_t nsec = (avail_sec > 65536UL) ? 65536U : (uint32_t)avail_sec;
         const uint64_t lba = byte_off >> 9;
         if (st->cfg.read_sectors(st->cfg.read_user, lba, nsec, out) != 0)
             return -2;
@@ -499,8 +500,12 @@ int g4_engine_step(struct g4_engine_state *st,
 {
     struct g4_scratch *sc;
     if (!st || !tokens || !out_next_token) return -1;
+    if (!st->scratch || !st->slab || !st->kv_base || !st->cfg.read_sectors) return -1;
     if (n_tokens == 0U || n_tokens > G4_MAX_BATCH) return -2;
     if (st->pos + n_tokens > G4_MAX_SEQ) return -3;
+    for (uint32_t t = 0U; t < n_tokens; ++t) {
+        if (tokens[t] >= G4_VOCAB_SIZE) return -4;
+    }
     sc = (struct g4_scratch *)st->scratch;
 
     /* 1. Embedding lookup for each token in the batch */

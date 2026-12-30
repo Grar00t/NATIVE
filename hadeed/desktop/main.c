@@ -6130,6 +6130,11 @@ static int g4_disk_read_sectors(void *user, uint64_t lba, uint32_t sectors, void
     return src->dev->read(src->dev->ctx, src->first_lba + lba, sectors, buf);
 }
 
+static uint64_t g4_sectors_to_bytes(uint64_t sectors)
+{
+    return (sectors > UINT64_MAX / 512ULL) ? UINT64_MAX : sectors * 512ULL;
+}
+
 static int g4_find_disk(struct g4_disk_source *out, struct g4q1_header *hdr)
 {
     static struct partition parts[PARTITION_SCAN_MAX];
@@ -6141,7 +6146,7 @@ static int g4_find_disk(struct g4_disk_source *out, struct g4q1_header *hdr)
         if (!volume_source_used(dev, 0U)) {
             struct g4_disk_source cand = { dev, 0ULL, dev->sectors };
             if (g4_probe_header(g4_disk_read_sectors, &cand,
-                                dev->sectors * 512ULL, hdr) == NULL) {
+                                g4_sectors_to_bytes(dev->sectors), hdr) == NULL) {
                 *out = cand;
                 return 1;
             }
@@ -6156,7 +6161,7 @@ static int g4_find_disk(struct g4_disk_source *out, struct g4q1_header *hdr)
             if (psec < 8ULL) continue;
             struct g4_disk_source cand = { dev, p->first_lba, psec };
             if (g4_probe_header(g4_disk_read_sectors, &cand,
-                                psec * 512ULL, hdr) == NULL) {
+                                g4_sectors_to_bytes(psec), hdr) == NULL) {
                 *out = cand;
                 return 1;
             }
@@ -6212,7 +6217,7 @@ static void run_g4_full_boot_test(void)
     struct g4_engine_cfg cfg;
     cfg.read_sectors = g4_disk_read_sectors;
     cfg.read_user = &g4_src;
-    cfg.disk_bytes = g4_src.sectors * 512ULL;
+    cfg.disk_bytes = g4_sectors_to_bytes(g4_src.sectors);
     cfg.arena = (void *)(uintptr_t)arena_phys;
     cfg.arena_bytes = HADEED_PAGE_SIZE << 15U;
     cfg.max_layers = fw_cfg_has_file("opt/hadeed/g4-layers-1") ? 1U : g4_hdr.n_layers;
@@ -6229,13 +6234,13 @@ static void run_g4_full_boot_test(void)
     static const uint32_t prompt[5] = { 2U, 236941U, 191780U, 128096U, 15008U };
     uint32_t tok0 = 0U, bits0 = 0U;
     uint32_t tok1 = 0U, bits1 = 0U;
-    const u64 t0 = clock_ms();
+    const u64 t0 = delay_now_ms();
     if (g4_engine_step(&g4_eng, prompt, 5U, &tok0, &bits0) != 0) {
         page_free(arena_phys, 15U);
         q4_bridge_set_avx2(0);
         fail("g4_step0");
     }
-    const u64 t1 = clock_ms();
+    const u64 t1 = delay_now_ms();
     debug_text("G4_TOK0 id=");
     debug_number((u64)tok0);
     debug_text(" ms=");
@@ -6245,13 +6250,13 @@ static void run_g4_full_boot_test(void)
     debug_text("\n");
 
     if (!fw_cfg_has_file("opt/hadeed/g4-gen-1")) {
-        const u64 t2 = clock_ms();
+        const u64 t2 = delay_now_ms();
         if (g4_engine_step(&g4_eng, &tok0, 1U, &tok1, &bits1) != 0) {
             page_free(arena_phys, 15U);
             q4_bridge_set_avx2(0);
             fail("g4_step1");
         }
-        const u64 t3 = clock_ms();
+        const u64 t3 = delay_now_ms();
         debug_text("G4_TOK1 id=");
         debug_number((u64)tok1);
         debug_text(" ms=");

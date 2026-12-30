@@ -115,12 +115,116 @@ static void on_progress(void *user, uint32_t pos, uint32_t layer, uint32_t n_lay
     }
 }
 
+struct mock_disk {
+    uint8_t hdr[4096];
+    int fail_io;
+};
+
+static void mock_wr32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v & 0xffU);
+    p[1] = (uint8_t)((v >> 8) & 0xffU);
+    p[2] = (uint8_t)((v >> 16) & 0xffU);
+    p[3] = (uint8_t)((v >> 24) & 0xffU);
+}
+
+static void mock_wr64(uint8_t *p, uint64_t v)
+{
+    mock_wr32(p, (uint32_t)(v & 0xffffffffUL));
+    mock_wr32(p + 4, (uint32_t)(v >> 32));
+}
+
+static int mock_read_sectors(void *user, uint64_t lba, uint32_t sectors, void *buf)
+{
+    const struct mock_disk *m = (const struct mock_disk *)user;
+    if (m->fail_io) return -1;
+    if (lba == 0ULL && sectors == 8U) {
+        memcpy(buf, m->hdr, 4096U);
+        return 0;
+    }
+    memset(buf, 0, (size_t)sectors * 512U);
+    return 0;
+}
+
+static void build_valid_mock_hdr(uint8_t hdr[4096], uint32_t hidden_dim, uint64_t file_bytes)
+{
+    memset(hdr, 0, 4096U);
+    mock_wr32(hdr + 0, G4Q1_MAGIC_U32);
+    mock_wr32(hdr + 4, G4Q1_VERSION);
+    mock_wr32(hdr + 8, 4096U);
+    mock_wr32(hdr + 12, G4Q1_GROUP_SIZE);
+    mock_wr32(hdr + 16, 1U); /* 1 layer */
+    mock_wr32(hdr + 20, hidden_dim);
+    mock_wr64(hdr + 24, 16384ULL);          /* embed_offset */
+    mock_wr64(hdr + 32, file_bytes - 16384ULL); /* embed_bytes */
+    mock_wr64(hdr + 40, 12288ULL);          /* final_norm_offset */
+    mock_wr64(hdr + 48, file_bytes);        /* file_bytes */
+    /* layer[0]: offset=4096, size=8192, flags=2 (sliding) */
+    mock_wr64(hdr + 56, 4096ULL);
+    mock_wr64(hdr + 64, 8192ULL);
+    mock_wr64(hdr + 72, 2ULL);
+}
+
 static int run_unit_checks(void)
 {
     struct g4q1_header hdr;
-    /* Negative control: null / tiny disk must fail cleanly */
+    struct mock_disk m;
+    const uint64_t fbytes = 65536ULL;
+
+    /* 1. Null and undersized disk controls */
     if (g4_probe_header(NULL, NULL, 4096ULL, &hdr) == NULL) return 1;
-    printf("g4_engine_host_test: unit checks PASS (G4_ARENA_BYTES=%u)\n",
+    build_valid_mock_hdr(m.hdr, G4_HIDDEN_DIM, fbytes);
+    m.fail_io = 0;
+    if (g4_probe_header(mock_read_sectors, &m, 2048ULL, &hdr) == NULL) return 2;
+
+    /* 2. Exact-size, oversized raw-partition, and saturated UINT64_MAX disk acceptance */
+    if (g4_probe_header(mock_read_sectors, &m, fbytes, &hdr) != NULL) return 3;
+    if (hdr.n_layers != 1U || hdr.hidden_dim != G4_HIDDEN_DIM || hdr.file_bytes != fbytes) return 4;
+    if (g4_probe_header(mock_read_sectors, &m, fbytes + 1048576ULL, &hdr) != NULL) return 5;
+    if (g4_probe_header(mock_read_sectors, &m, UINT64_MAX, &hdr) != NULL) return 14;
+
+    /* 3. Negative controls: file_bytes > disk, bad magic, wrong hidden_dim, I/O error */
+    if (g4_probe_header(mock_read_sectors, &m, fbytes - 512ULL, &hdr) == NULL) return 6;
+    m.hdr[0] = 'X';
+    if (g4_probe_header(mock_read_sectors, &m, fbytes, &hdr) == NULL) return 7;
+    build_valid_mock_hdr(m.hdr, 4096U, fbytes);
+    if (g4_probe_header(mock_read_sectors, &m, fbytes, &hdr) == NULL) return 8;
+    build_valid_mock_hdr(m.hdr, G4_HIDDEN_DIM, fbytes);
+    m.fail_io = 1;
+    if (g4_probe_header(mock_read_sectors, &m, fbytes, &hdr) == NULL) return 9;
+    m.fail_io = 0;
+
+    /* 4. g4_engine_init arena size bound & g4_engine_step input/token bounds */
+    struct g4_engine_state eng;
+    struct g4_engine_cfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.read_sectors = mock_read_sectors;
+    cfg.read_user = &m;
+    cfg.disk_bytes = fbytes;
+    cfg.arena = m.hdr;
+    cfg.arena_bytes = G4_ARENA_BYTES - 1U;
+    if (g4_engine_init(&eng, &cfg) == 0) return 10;
+
+    uint32_t tok = 0U, out_tok = 0U;
+    memset(&eng, 0, sizeof(eng));
+    if (g4_engine_step(&eng, NULL, 1U, &out_tok, NULL) == 0) return 15;
+    if (g4_engine_step(&eng, &tok, 1U, NULL, NULL) == 0) return 16;
+    if (g4_engine_step(&eng, &tok, 0U, &out_tok, NULL) == 0) return 11;
+    if (g4_engine_step(&eng, &tok, G4_MAX_BATCH + 1U, &out_tok, NULL) == 0) return 12;
+    eng.pos = G4_MAX_SEQ;
+    if (g4_engine_step(&eng, &tok, 1U, &out_tok, NULL) == 0) return 13;
+    /* Uninitialized state (NULL arena pointers) rejected with zero UB */
+    eng.pos = 0U;
+    if (g4_engine_step(&eng, &tok, 1U, &out_tok, NULL) == 0) return 17;
+    /* Non-NULL pointers but out-of-range token_id >= G4_VOCAB_SIZE rejected */
+    eng.scratch = m.hdr;
+    eng.slab = m.hdr;
+    eng.kv_base = m.hdr;
+    eng.cfg.read_sectors = mock_read_sectors;
+    tok = G4_VOCAB_SIZE;
+    if (g4_engine_step(&eng, &tok, 1U, &out_tok, NULL) == 0) return 18;
+
+    printf("g4_engine_host_test: unit checks PASS (cases=18 G4_ARENA_BYTES=%u)\n",
            (unsigned)G4_ARENA_BYTES);
     return 0;
 }

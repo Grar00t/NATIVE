@@ -283,7 +283,7 @@ g4-engine-test: tests/g4_engine_host_test.c desktop/g4_engine.c desktop/g4_engin
 .PHONY: g4-full-boot
 g4-full-boot: $(IMAGE)
 	@test -n "$(G4Q_IMG)" || { echo "Usage: make -f desktop/Makefile g4-full-boot G4Q_IMG=/path/to/model.g4q" >&2; exit 2; }
-	@set -eu; b=$(abspath $(BUILD)); log=$$b/g4-full-boot.log; : > $$log; \
+	@set -eu; b=$(abspath $(BUILD)); log=$$b/g4-full-boot.log; rm -f $$log; : > $$log; \
 	timeout -k 2 240 $(QEMU) -machine q35,accel=kvm -cpu host -smp 12 -m 512M -vga std -nic none \
 	    -drive file=$(IMAGE),format=raw,if=none,id=bootd,snapshot=on \
 	    -device piix3-ide,id=ide0 -device ide-hd,drive=bootd,bus=ide0.0 -boot c \
@@ -299,8 +299,10 @@ g4-full-boot: $(IMAGE)
 	grep -q '^SMP_WORKERS active=12 jobs=12 ok=1$$' $$log || { echo "g4-full-boot: SMP workers failed" >&2; cat $$log >&2; exit 1; }; \
 	grep -q '^G4_DISK found=vda lba=0 layers=60 file_bytes=17269264384$$' $$log || { echo "g4-full-boot: G4 disk mismatch" >&2; cat $$log >&2; exit 1; }; \
 	grep -q '^G4_ISA avx2=1 workers=12$$' $$log || { echo "g4-full-boot: expected AVX2 with 12 workers" >&2; cat $$log >&2; exit 1; }; \
-	grep -qE '^G4_TOK0 id=68890 ms=[0-9]+ bytes_read=17270895104$$' $$log || { echo "g4-full-boot: tok0 mismatch" >&2; cat $$log >&2; exit 1; }; \
-	grep -qE '^G4_TOK1 id=236761 ms=[0-9]+ bytes_read=34541776896$$' $$log || { echo "g4-full-boot: tok1 mismatch" >&2; cat $$log >&2; exit 1; }; \
+	grep -q '^G4_PROGRESS pos=0 layer=60/60$$' $$log || { echo "g4-full-boot: prefill did not reach 60/60" >&2; cat $$log >&2; exit 1; }; \
+	grep -q '^G4_PROGRESS pos=5 layer=60/60$$' $$log || { echo "g4-full-boot: decode did not reach 60/60" >&2; cat $$log >&2; exit 1; }; \
+	grep -qE '^G4_TOK0 id=68890 ms=[1-9][0-9]* bytes_read=17270895104$$' $$log || { echo "g4-full-boot: tok0 mismatch or ms=0" >&2; cat $$log >&2; exit 1; }; \
+	grep -qE '^G4_TOK1 id=236761 ms=[1-9][0-9]* bytes_read=34541776896$$' $$log || { echo "g4-full-boot: tok1 mismatch or ms=0" >&2; cat $$log >&2; exit 1; }; \
 	grep -q '^G4_FULL_BOOT ok=1 layers=60 tok0=68890 tok1=236761$$' $$log || { echo "g4-full-boot: full boot mismatch" >&2; cat $$log >&2; exit 1; }; \
 	grep -q '^POWER_OFF$$' $$log || { echo "g4-full-boot: no POWER_OFF" >&2; cat $$log >&2; exit 1; }; \
 	grep -E '^(VIRTIO_BLK|SMP_ONLINE|SMP_WORKERS|G4_|POWER_OFF)' $$log; \
