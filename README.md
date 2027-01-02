@@ -23,13 +23,14 @@ subscription to keep it running.
 > log sha256: d2bc46418018795f0e1d22eee7214980d06c40c616d3fd79b7bc5a0b1d37ac64
 > ```
 >
-> Re-run with `make -C hadeed -f desktop/Makefile g4-full-boot G4Q_IMG=/path/to/model.g4q`.
+> Re-run: `./hadeed/fetch_vendor.sh` once (pinned third-party sources, not committed), then `make -C hadeed -f desktop/Makefile g4-full-boot G4Q_IMG=/path/to/model.g4q`. Reproduced 2027-01-02 with the same token IDs and byte counts at 86,337 ms / 87,332 ms; timings vary with host cache and load.
 
 ![Hadeed desktop](docs/images/hadeed-desktop.png)
 
 Try the desktop:
 
 ~~~bash
+./hadeed/fetch_vendor.sh
 make -C hadeed -f desktop/Makefile run
 ~~~
 
