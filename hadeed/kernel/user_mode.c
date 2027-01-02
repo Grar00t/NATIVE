@@ -37,8 +37,13 @@
 #define EFER_SCE (1ULL << 0)
 #define EFER_NXE (1ULL << 11)
 #define CR4_OSFXSR (1ULL << 9)
+#define CR4_OSXSAVE (1ULL << 18)
 #define CR4_SMEP (1ULL << 20)
 #define CR4_SMAP (1ULL << 21)
+#define XSAVE_RFBM_AVX 0x7U /* x87 | SSE | AVX YMM_Hi128 */
+#define XSAVE_HEADER_OFF 512U
+#define XSAVE_AVX_OFFSET 576U
+#define XSAVE_AVX_SIZE 256U
 #define RFLAGS_TF (1ULL << 8)
 #define RFLAGS_IF (1ULL << 9)
 #define RFLAGS_DF (1ULL << 10)
@@ -78,7 +83,8 @@ _Static_assert(USER_STACK_TOP - USER_STACK_PAGES * PAGE_BYTES - PAGE_BYTES > USE
 _Static_assert(USER_DATA + USER_HOLE_OFFSET >= USER_CODE + USER_CODE_PAGES * PAGE_BYTES &&
                USER_DATA >= USER_CODE + USER_CODE_PAGES * PAGE_BYTES, "user regions do not overlap");
 _Static_assert(USER_STACK_TOP <= USER_BASE + USER_SPAN, "the stack fits the page table");
-_Static_assert(__builtin_offsetof(user_process_t, fx) % 16 == 0, "fxsave image alignment");
+_Static_assert(__builtin_offsetof(user_process_t, fx) % 64 == 0, "xsave image alignment");
+_Static_assert(sizeof(((user_process_t *)0)->fx) == XSAVE_AVX_OFFSET + XSAVE_AVX_SIZE, "xsave avx area size");
 
 struct __attribute__((packed)) tss64 {
     uint32_t reserved0;
@@ -196,14 +202,39 @@ static inline uint64_t read_rflags(void)
     return f;
 }
 
+static bool xsave_avx_active(void)
+{
+    if ((read_cr(4) & CR4_OSXSAVE) == 0ULL) return false;
+    uint32_t xlo = 0U, xhi = 0U;
+    __asm__ volatile ("xgetbv" : "=a"(xlo), "=d"(xhi) : "c"(0U));
+    (void)xhi;
+    if ((xlo & XSAVE_RFBM_AVX) != XSAVE_RFBM_AVX) return false;
+    uint32_t r[4];
+    cpuid(0U, 0U, r);
+    if (r[0] < 0xDU) return false;
+    cpuid(0xDU, 2U, r);
+    /* Verify YMM_Hi128 architectural offset/size fits our 832-byte buffer. */
+    return r[0] == XSAVE_AVX_SIZE && r[1] == XSAVE_AVX_OFFSET;
+}
+
 static void fx_save(user_process_t *p)
 {
-    if (features.sse) __asm__ volatile ("fxsave64 %0" : "=m"(p->fx));
+    if (features.xsave) {
+        const uint32_t lo = XSAVE_RFBM_AVX, hi = 0U;
+        __asm__ volatile ("xsave64 %0" : "=m"(p->fx) : "a"(lo), "d"(hi) : "memory");
+    } else if (features.sse) {
+        __asm__ volatile ("fxsave64 %0" : "=m"(p->fx) : : "memory");
+    }
 }
 
 static void fx_load(const user_process_t *p)
 {
-    if (features.sse) __asm__ volatile ("fxrstor64 %0" : : "m"(p->fx));
+    if (features.xsave) {
+        const uint32_t lo = XSAVE_RFBM_AVX, hi = 0U;
+        __asm__ volatile ("xrstor64 %0" : : "m"(p->fx), "a"(lo), "d"(hi) : "memory");
+    } else if (features.sse) {
+        __asm__ volatile ("fxrstor64 %0" : : "m"(p->fx) : "memory");
+    }
 }
 
 static void put16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
@@ -244,6 +275,7 @@ int user_init(void)
     }
     uint64_t cr4 = read_cr(4);
     features.sse = (cr4 & CR4_OSFXSR) != 0;
+    features.xsave = xsave_avx_active();
 
     /* The user slot must be free in the kernel's own tables. */
     const uint64_t *kernel_pml4 = (const uint64_t *)(uintptr_t)(read_cr(3) & PTE_ADDRESS);
@@ -474,8 +506,12 @@ int user_spawn(user_process_t *p, const uint8_t *image, uint32_t len, uint32_t p
         return -1;
     }
 
+    for (uint32_t i = 0; i < sizeof p->fx; ++i) p->fx[i] = 0;
     put16(p->fx + FX_FCW, FCW_DEFAULT);
     put32(p->fx + FX_MXCSR, MXCSR_DEFAULT);
+    /* XSTATE_BV = x87|SSE (0x3); AVX bit 2 stays 0 so xrstor64 initializes
+     * YMM_Hi128 to all zeros on process entry (no kernel/sibling YMM leak). */
+    put32(p->fx + XSAVE_HEADER_OFF, 0x3U);
     p->regs.rip = USER_CODE;
     p->regs.cs = SEL_USER_CODE | RPL_USER;
     p->regs.rflags = RFLAGS_IF | RFLAGS_FIXED;
@@ -565,8 +601,9 @@ int user_run(user_process_t *procs, uint32_t count, uint32_t budget_ms)
     run_count = count;
     launcher_rflags = read_rflags();
     __asm__ volatile ("cli" : : : "memory");
-    /* SSE may have been enabled since user_init (the Win32 path does). */
+    /* SSE / XSAVE may have been enabled since user_init (SMP / Win32 paths). */
     features.sse = (read_cr(4) & CR4_OSFXSR) != 0;
+    features.xsave = xsave_avx_active();
     launcher_cr3 = read_cr(3);
     launcher_gs = rdmsr(MSR_GS_BASE);
     launcher_kernel_gs = rdmsr(MSR_KERNEL_GS_BASE);
@@ -734,6 +771,7 @@ const char *user_state_name(user_state_t s)
 DECLARE_PROGRAM(hello);
 DECLARE_PROGRAM(spin);
 DECLARE_PROGRAM(isolation);
+DECLARE_PROGRAM(ymm_isolation);
 DECLARE_PROGRAM(syscall_checks);
 DECLARE_PROGRAM(kernel_write);
 DECLARE_PROGRAM(kernel_read);
@@ -793,6 +831,8 @@ int user_self_test(void (*print)(const char *line))
         {"hello", user_prog_hello, user_prog_hello_end, USER_EXITED, 0, 0, false, false, "hello from ring 3\n"},
         {"spin-a", user_prog_spin, user_prog_spin_end, USER_EXITED, 0, 0, true, false, NULL},
         {"spin-b", user_prog_spin, user_prog_spin_end, USER_EXITED, 0, 0, true, false, NULL},
+        {"ymm-a", user_prog_ymm_isolation, user_prog_ymm_isolation_end, USER_EXITED, 0, 0, false, false, NULL},
+        {"ymm-b", user_prog_ymm_isolation, user_prog_ymm_isolation_end, USER_EXITED, 0, 0, false, false, NULL},
         {"isolation-a", user_prog_isolation, user_prog_isolation_end, USER_EXITED, 0, 0, false, false, NULL},
         {"isolation-b", user_prog_isolation, user_prog_isolation_end, USER_EXITED, 0, 0, false, false, NULL},
         {"syscall-checks", user_prog_syscall_checks, user_prog_syscall_checks_end, USER_EXITED, 0, 0, false, false, NULL},
@@ -875,6 +915,8 @@ int user_self_test(void (*print)(const char *line))
     o = put_number(o, end, features.smap, 10);
     o = put_text(o, end, " sse=");
     o = put_number(o, end, features.sse, 10);
+    o = put_text(o, end, " xsave=");
+    o = put_number(o, end, features.xsave, 10);
     *o = '\0';
     print(line);
     print(failures ? "RING3_TEST=FAIL" : "RING3_TEST=PASS");

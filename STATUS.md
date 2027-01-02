@@ -1,11 +1,14 @@
 # Status
 
-State of the Hadeed desktop shell on 2026-12-22. Each line of the table names the check that
+State of the Hadeed desktop shell on 2026-12-30. Each line of the table names the check that
 backs it; those checks run on the build host and in QEMU. What was seen on a physical machine
 is listed apart, under it.
 
 | Claim | Check |
 | --- | --- |
+| Gemma 4 31B G4Q1 (17.27 GB) streams all 60 layers inside Hadeed from a read-only `virtio-blk` disk (`512 MiB` guest RAM, `12/12` SMP, `AVX2`): `"عاصمة السعودية هي"` → `"الرياض."` (`tok0=68890` `63,922 ms`, `tok1=236761` `50,095 ms`), then powers off | `g4-full-boot` (`G4_FULL_BOOT ok=1 layers=60 tok0=68890 tok1=236761`, `POWER_OFF`, log `sha256=d2bc46418018795f0e1d22eee7214980d06c40c616d3fd79b7bc5a0b1d37ac64`) |
+| Ring 3 isolates YMM state via `XSAVE64/XRSTOR64` when `CR4.OSXSAVE` and AVX `XCR0[2:0]` are active (`FXSAVE64` fallback otherwise); entry YMM zeroed and per-process pattern survives yields | `ring3-boot` (`qemu64`: `xsave=0`, `ymm-a`/`ymm-b` skip; `-cpu max`: `xsave=1`, `ymm-a`/`ymm-b` pass) |
+| Multi-hop HDA codec graph (Realtek ALC897 `0x10ec0897`, EAPD before sense, jack debounce) and audio playback with `0` real underrun frames | `hda-graph-test`, `audio-boot`, `virtio-audio-boot` |
 | Flat background with a 24 px grid | `FLAT_BACKGROUND_AND_GRID` |
 | 1 px window frame, 3 px accent strip when active, nothing drawn outside the frame | `FLAT_WINDOW_FRAME_NO_SHADOW` |
 | Inactive windows have a panel titlebar; the focused window is on top | `INACTIVE_TITLEBAR`, `WINDOW_Z_ORDER` |
@@ -73,7 +76,7 @@ lock. `rm`, `write` and `>` in the terminal act without asking.
 
 Win32 support covers 64-bit programs built against `msvcrt.dll` (MinGW, for example): console
 programs, and windows with buttons, edit fields, lists, static text, message boxes, timers and GDI
-drawing. Every imported function must be among the 426 that are implemented; a program that calls
+drawing. Every imported function must be among the registered compat exports (`557` kernel32 exports counted by `kernel32_extra_test`; `679` names across all DLL tables, `619` implemented or delegating); a program that calls
 another one stops there. Not implemented: menus, dialogs and icons from resources, combo boxes,
 scroll bars, the clipboard functions, threads, listing directories, the newer Microsoft C runtime,
 .NET and 32-bit programs. One program runs at a time, over the whole desktop and with the kernel's

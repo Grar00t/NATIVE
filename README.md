@@ -8,11 +8,29 @@ subscription to keep it running.
 
 حديد: سطح مكتب عربي أولًا، يقلع بدون نظام مضيف، ويشتغل اليوم في QEMU.
 
+> **Observed 2026-12-30:** Gemma 4 31B (`G4Q1`, 17.27 GB streamed from a
+> read-only `virtio-blk` disk) running inside Hadeed under QEMU/KVM (12 vCPUs,
+> 512 MiB guest RAM, AVX2, no host OS in the guest):
+>
+> ```text
+> prompt: عاصمة السعودية هي
+> output: الرياض.
+>
+> SMP_ONLINE 12/12, workers=12, layers=60
+> tok0 id=68890 (▁الرياض) ms=63922 bytes_read=17270895104
+> tok1 id=236761 (.) ms=50095 bytes_read=34541776896
+> G4_FULL_BOOT ok=1, POWER_OFF
+> log sha256: d2bc46418018795f0e1d22eee7214980d06c40c616d3fd79b7bc5a0b1d37ac64
+> ```
+>
+> Re-run: `./hadeed/fetch_vendor.sh` once (pinned third-party sources, not committed), then `make -C hadeed -f desktop/Makefile g4-full-boot G4Q_IMG=/path/to/model.g4q`. Reproduced 2027-01-02 with the same token IDs and byte counts at 86,337 ms / 87,332 ms; timings vary with host cache and load.
+
 ![Hadeed desktop](docs/images/hadeed-desktop.png)
 
 Try the desktop:
 
 ~~~bash
+./hadeed/fetch_vendor.sh
 make -C hadeed -f desktop/Makefile run
 ~~~
 

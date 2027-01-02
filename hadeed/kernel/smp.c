@@ -47,8 +47,38 @@ extern void idt_load_current(void);
 static volatile uint32_t g_online_cpus = 1U;
 static uint32_t g_total_cpus = 1U;
 static uint32_t g_worker_count = 1U;
+static volatile uint32_t g_avx2_ready = 0U;
 static struct smp_cpu g_cpus[SMP_MAX_WORKERS];
 static struct smp_job g_job;
+
+static int enable_avx2_this_cpu(void)
+{
+    uint32_t eax = 0U, ebx = 0U, ecx = 0U, edx = 0U;
+    __asm__ volatile ("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(0U));
+    if (eax < 7U) return 0;
+
+    __asm__ volatile ("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(1U));
+    /* Need XSAVE(26), AVX(28), FMA(12), F16C(29). */
+    const uint32_t need_ecx = (1U << 26) | (1U << 28) | (1U << 12) | (1U << 29);
+    if ((ecx & need_ecx) != need_ecx) return 0;
+
+    __asm__ volatile ("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(7U), "c"(0U));
+    /* Need AVX2 (EBX bit 5). */
+    if ((ebx & (1U << 5)) == 0U) return 0;
+
+    u64 cr4 = 0UL;
+    __asm__ volatile ("mov %%cr4, %0" : "=r"(cr4));
+    cr4 |= (1UL << 18); /* CR4.OSXSAVE */
+    __asm__ volatile ("mov %0, %%cr4" : : "r"(cr4) : "memory");
+
+    uint32_t xlo = 0U, xhi = 0U;
+    __asm__ volatile ("xgetbv" : "=a"(xlo), "=d"(xhi) : "c"(0U));
+    xlo |= 0x7U; /* x87 | SSE | AVX */
+    __asm__ volatile ("xsetbv" : : "c"(0U), "a"(xlo), "d"(xhi) : "memory");
+
+    __asm__ volatile ("xgetbv" : "=a"(xlo), "=d"(xhi) : "c"(0U));
+    return (xlo & 0x7U) == 0x7U;
+}
 
 __attribute__((noreturn)) static void smp_ap_entry(void)
 {
@@ -65,6 +95,9 @@ __attribute__((noreturn)) static void smp_ap_entry(void)
     const uint32_t mxcsr = 0x1F80U;
     __asm__ volatile ("fninit" : : : "memory");
     __asm__ volatile ("ldmxcsr %0" : : "m"(mxcsr) : "memory");
+    if (!enable_avx2_this_cpu()) {
+        __atomic_store_n(&g_avx2_ready, 0U, __ATOMIC_RELEASE);
+    }
 
     u64 cr0 = 0UL;
     __asm__ volatile ("mov %%cr0, %0" : "=r"(cr0));
@@ -162,6 +195,7 @@ uint32_t smp_boot_aps(const struct acpi_madt *madt, int test_late_ap)
     g_job.active_workers = 0U;
     __atomic_store_n(&g_job.gen, 0U, __ATOMIC_RELEASE);
     __atomic_store_n(&g_job.done, 0U, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_avx2_ready, enable_avx2_this_cpu() ? 1U : 0U, __ATOMIC_RELEASE);
 
     if (!madt || madt->cpu_count == 0U || !apic_is_active()) {
         g_total_cpus = 1U;
@@ -300,6 +334,11 @@ const struct smp_cpu *smp_cpu_info(uint32_t worker_id)
 {
     if (worker_id >= g_worker_count || worker_id >= SMP_MAX_WORKERS) return 0;
     return &g_cpus[worker_id];
+}
+
+int smp_avx2_ready(void)
+{
+    return __atomic_load_n(&g_avx2_ready, __ATOMIC_ACQUIRE) != 0U;
 }
 
 void smp_parallel_for_capped(uint64_t count, uint32_t max_workers,

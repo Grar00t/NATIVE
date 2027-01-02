@@ -64,3 +64,9 @@ void delay_ms(uint32_t ms)
     const uint64_t end = delay_deadline(ms);
     while (!delay_passed(end)) __asm__ volatile("pause");
 }
+
+uint64_t delay_now_ms(void)
+{
+    if (!cycles_per_ms) delay_init();
+    return cycles() / cycles_per_ms;
+}

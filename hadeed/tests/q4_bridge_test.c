@@ -213,6 +213,37 @@ static void test_fp16_edge_and_gemv_parity(void)
     if (q4_g64_gemv(w, wbytes, x, y1, rows, cols - 1U) == 0)
         die("non-multiple-of-64 cols accepted");
 
+    /* AVX2 + FMA + F16C parity & 1v4 SMP bit-exact check when host supports it */
+    if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma") && __builtin_cpu_supports("f16c")) {
+        float *ya1 = (float *)malloc((size_t)rows * sizeof(float));
+        float *ya4 = (float *)malloc((size_t)rows * sizeof(float));
+        double avx_max_abs = 0.0;
+        if (!ya1 || !ya4) die("oom avx2");
+        q4_bridge_set_avx2(1);
+        q4_bridge_set_parallel(NULL, NULL, 1U);
+        if (q4_g64_gemv(w, wbytes, x, ya1, rows, cols) != 0)
+            die("single-worker avx2 gemv failed");
+        q4_bridge_set_parallel(sim_smp_dispatch, &smp, 4U);
+        if (q4_g64_gemv(w, wbytes, x, ya4, rows, cols) != 0)
+            die("4-worker avx2 gemv failed");
+        if (memcmp(ya1, ya4, (size_t)rows * sizeof(float)) != 0)
+            die("1-worker vs 4-worker AVX2 output is not bit-exact");
+        for (r = 0UL; r < rows; ++r) {
+            double diff = fabs((double)ya1[r] - (double)yr[r]);
+            if (diff > avx_max_abs) avx_max_abs = diff;
+            if (diff > 1e-3) {
+                fprintf(stderr, "avx2 row %llu: asm=%.9g ref=%.9g diff=%.3e\n",
+                        (unsigned long long)r, ya1[r], yr[r], diff);
+                die("AVX2 asm vs scalar fp32 reference exceeded tolerance");
+            }
+        }
+        printf("q4_bridge_test: AVX2+FMA+F16C 5376-col parity (max_abs=%.2e) and 1v4 SMP bit-exact passed\n",
+               avx_max_abs);
+        q4_bridge_set_avx2(0);
+        free(ya1);
+        free(ya4);
+    }
+
     /* Run the kernel self-test itself under host ASan+UBSan with 4 workers */
     {
         uint64_t h_single = 0UL, h_smp = 0UL;

@@ -11,6 +11,7 @@
 #include "stb_ttf.h"
 #include "llm.h"
 #include "q4_bridge.h"
+#include "g4_engine.h"
 #include "ai_guard.h"
 /* The screen size is the one the loader hands over (display_init), not the
  * 1024x768 layout.h boots at. Every SCREEN_W, SCREEN_H and TASK_Y below, and
@@ -6113,6 +6114,170 @@ static void check_storage_fat32(void)
 
 static struct partition_reader disk_c_partition;
 
+static int volume_source_used(const struct blkdev *dev, u64 first);
+
+struct g4_disk_source {
+    struct blkdev *dev;
+    uint64_t first_lba;
+    uint64_t sectors;
+};
+
+static int g4_disk_read_sectors(void *user, uint64_t lba, uint32_t sectors, void *buf)
+{
+    const struct g4_disk_source *src = (const struct g4_disk_source *)user;
+    if (!src || !src->dev || !src->dev->read || !buf || !sectors) return -1;
+    if (lba >= src->sectors || (uint64_t)sectors > src->sectors - lba) return -2;
+    return src->dev->read(src->dev->ctx, src->first_lba + lba, sectors, buf);
+}
+
+static uint64_t g4_sectors_to_bytes(uint64_t sectors)
+{
+    return (sectors > UINT64_MAX / 512ULL) ? UINT64_MAX : sectors * 512ULL;
+}
+
+static int g4_find_disk(struct g4_disk_source *out, struct g4q1_header *hdr)
+{
+    static struct partition parts[PARTITION_SCAN_MAX];
+    const int n_disks = disk_count();
+    for (int i = 0; i < n_disks; ++i) {
+        struct blkdev *dev = disk_get(i);
+        if (!dev || !dev->read || dev->sector_size != 512U || dev->sectors < 8ULL)
+            continue;
+        if (!volume_source_used(dev, 0U)) {
+            struct g4_disk_source cand = { dev, 0ULL, dev->sectors };
+            if (g4_probe_header(g4_disk_read_sectors, &cand,
+                                g4_sectors_to_bytes(dev->sectors), hdr) == NULL) {
+                *out = cand;
+                return 1;
+            }
+        }
+        const int n = partition_scan(dev, parts, PARTITION_SCAN_MAX);
+        for (int k = 0; k < n && k < PARTITION_SCAN_MAX; ++k) {
+            const struct partition *p = &parts[k];
+            if (partition_is_esp(p) || volume_source_used(dev, p->first_lba))
+                continue;
+            if (p->last_lba < p->first_lba) continue;
+            const uint64_t psec = p->last_lba - p->first_lba + 1ULL;
+            if (psec < 8ULL) continue;
+            struct g4_disk_source cand = { dev, p->first_lba, psec };
+            if (g4_probe_header(g4_disk_read_sectors, &cand,
+                                g4_sectors_to_bytes(psec), hdr) == NULL) {
+                *out = cand;
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+static void g4_boot_progress(void *user, uint32_t pos, uint32_t layer, uint32_t n_layers)
+{
+    (void)user;
+    if (layer == 0U || layer == 14U || layer == 29U || layer == 44U || layer + 1U == n_layers) {
+        debug_text("G4_PROGRESS pos=");
+        debug_number((u64)pos);
+        debug_text(" layer=");
+        debug_number((u64)(layer + 1U));
+        debug_text("/");
+        debug_number((u64)n_layers);
+        debug_text("\n");
+    }
+}
+
+static void run_g4_full_boot_test(void)
+{
+    static struct g4_disk_source g4_src;
+    static struct g4q1_header g4_hdr;
+    static struct g4_engine_state g4_eng;
+    if (!g4_find_disk(&g4_src, &g4_hdr)) {
+        fail("g4_disk_not_found");
+    }
+    debug_text("G4_DISK found=");
+    debug_text(g4_src.dev->name);
+    debug_text(" lba=");
+    debug_number((u64)g4_src.first_lba);
+    debug_text(" layers=");
+    debug_number((u64)g4_hdr.n_layers);
+    debug_text(" file_bytes=");
+    debug_number((u64)g4_hdr.file_bytes);
+    debug_text("\n");
+
+    const int avx2 = smp_avx2_ready();
+    q4_bridge_set_avx2(avx2);
+    debug_text("G4_ISA avx2=");
+    debug_number((u64)avx2);
+    debug_text(" workers=");
+    debug_number((u64)smp_worker_count());
+    debug_text("\n");
+
+    /* Order 15 = 128 MiB contiguous identity-mapped RAM (>= 72 MiB G4_ARENA_BYTES). */
+    const u64 arena_phys = page_alloc(15U);
+    if (!arena_phys) fail("g4_arena_oom");
+
+    struct g4_engine_cfg cfg;
+    cfg.read_sectors = g4_disk_read_sectors;
+    cfg.read_user = &g4_src;
+    cfg.disk_bytes = g4_sectors_to_bytes(g4_src.sectors);
+    cfg.arena = (void *)(uintptr_t)arena_phys;
+    cfg.arena_bytes = HADEED_PAGE_SIZE << 15U;
+    cfg.max_layers = fw_cfg_has_file("opt/hadeed/g4-layers-1") ? 1U : g4_hdr.n_layers;
+    cfg.progress = g4_boot_progress;
+    cfg.progress_user = 0;
+
+    if (g4_engine_init(&g4_eng, &cfg) != 0) {
+        page_free(arena_phys, 15U);
+        q4_bridge_set_avx2(0);
+        fail("g4_engine_init");
+    }
+
+    /* Fixed Arabic prompt: "عاصمة السعودية هي" */
+    static const uint32_t prompt[5] = { 2U, 236941U, 191780U, 128096U, 15008U };
+    uint32_t tok0 = 0U, bits0 = 0U;
+    uint32_t tok1 = 0U, bits1 = 0U;
+    const u64 t0 = delay_now_ms();
+    if (g4_engine_step(&g4_eng, prompt, 5U, &tok0, &bits0) != 0) {
+        page_free(arena_phys, 15U);
+        q4_bridge_set_avx2(0);
+        fail("g4_step0");
+    }
+    const u64 t1 = delay_now_ms();
+    debug_text("G4_TOK0 id=");
+    debug_number((u64)tok0);
+    debug_text(" ms=");
+    debug_number(t1 - t0);
+    debug_text(" bytes_read=");
+    debug_number((u64)g4_eng.bytes_read);
+    debug_text("\n");
+
+    if (!fw_cfg_has_file("opt/hadeed/g4-gen-1")) {
+        const u64 t2 = delay_now_ms();
+        if (g4_engine_step(&g4_eng, &tok0, 1U, &tok1, &bits1) != 0) {
+            page_free(arena_phys, 15U);
+            q4_bridge_set_avx2(0);
+            fail("g4_step1");
+        }
+        const u64 t3 = delay_now_ms();
+        debug_text("G4_TOK1 id=");
+        debug_number((u64)tok1);
+        debug_text(" ms=");
+        debug_number(t3 - t2);
+        debug_text(" bytes_read=");
+        debug_number((u64)g4_eng.bytes_read);
+        debug_text("\n");
+    }
+
+    debug_text("G4_FULL_BOOT ok=1 layers=");
+    debug_number((u64)g4_eng.n_layers);
+    debug_text(" tok0=");
+    debug_number((u64)tok0);
+    debug_text(" tok1=");
+    debug_number((u64)tok1);
+    debug_text("\n");
+
+    page_free(arena_phys, 15U);
+    q4_bridge_set_avx2(0);
+}
+
 static int volume_source_used(const struct blkdev *dev, u64 first)
 {
     return (disk_ready && volume_dev[0] == dev && volume_first[0] == first) ||
@@ -6347,6 +6512,9 @@ void kmain(void)
                     fail("q4_bridge_test");
                 debug_value("Q4_BRIDGE_BOOT ok=1 workers=", (u64)nw);
                 debug_value("Q4_BRIDGE_HASH ", q4_hash);
+            }
+            if (fw_cfg_has_file("opt/hadeed/g4-run-test")) {
+                run_g4_full_boot_test();
             }
             if (fw_cfg_has_file("opt/hadeed/stray-vector")) apic_send_self(0x40U);
             boot_substage_mark(7);

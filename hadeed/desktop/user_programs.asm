@@ -88,6 +88,67 @@ PROGRAM isolation
 3:  EXIT 2
 END isolation
 
+/* YMM isolation: entry state zeroed, own pattern survives yields while a
+ * sibling runs with a different pattern. Skips (exit 0) where the CPU or
+ * kernel has no AVX/XSAVE. Exit 2: YMM not zero at entry; 1: pattern lost. */
+PROGRAM ymm_isolation
+    movq %rsi, %r12
+    movl $1, %eax
+    cpuid
+    testl $(1 << 27), %ecx
+    jz 4f
+    testl $(1 << 28), %ecx
+    jz 4f
+    xorl %ecx, %ecx
+    xgetbv
+    andl $6, %eax
+    cmpl $6, %eax
+    jne 4f
+    subq $64, %rsp
+    vmovdqu %ymm0, 32(%rsp)
+    cmpq $0, 32(%rsp)
+    jne 3f
+    cmpq $0, 40(%rsp)
+    jne 3f
+    cmpq $0, 48(%rsp)
+    jne 3f
+    cmpq $0, 56(%rsp)
+    jne 3f
+    movq %r12, %rax
+    shlq $32, %rax
+    orq %r12, %rax
+    movq %rax, (%rsp)
+    incq %rax
+    movq %rax, 8(%rsp)
+    incq %rax
+    movq %rax, 16(%rsp)
+    incq %rax
+    movq %rax, 24(%rsp)
+    vmovdqu (%rsp), %ymm0
+    movl $YIELDS, %r13d
+1:  movl $SYS_YIELD, %eax
+    syscall
+    decl %r13d
+    jnz 1b
+    vmovdqu %ymm0, 32(%rsp)
+    movq (%rsp), %rax
+    cmpq %rax, 32(%rsp)
+    jne 2f
+    movq 8(%rsp), %rax
+    cmpq %rax, 40(%rsp)
+    jne 2f
+    movq 16(%rsp), %rax
+    cmpq %rax, 48(%rsp)
+    jne 2f
+    movq 24(%rsp), %rax
+    cmpq %rax, 56(%rsp)
+    jne 2f
+    EXIT 0
+2:  EXIT 1
+3:  EXIT 2
+4:  EXIT 0
+END ymm_isolation
+
 /* System call argument checks. Exit N names the first that failed. */
 PROGRAM syscall_checks
     movq %rdi, %r13

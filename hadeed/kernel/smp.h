@@ -28,6 +28,8 @@ uint32_t smp_total_cpus(void);
 uint32_t smp_worker_count(void);
 uint64_t smp_worker_jobs_total(void);
 const struct smp_cpu *smp_cpu_info(uint32_t worker_id);
+/* Non-zero when BSP and every online AP enabled OSXSAVE + XCR0[2:0] + AVX2/FMA/F16C. */
+int smp_avx2_ready(void);
 
 /* Run fn(ctx, begin, end, worker_id) across up to max_workers online CPUs
  * (including the calling BSP as worker 0) covering [0, count). */

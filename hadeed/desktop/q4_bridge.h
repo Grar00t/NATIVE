@@ -51,8 +51,14 @@ const char *g4q1_parse_header(const void *buf, size_t buf_size,
 /* Configure optional parallel row dispatcher (e.g. Hadeed SMP AP worker pool). */
 void q4_bridge_set_parallel(q4_parallel_fn fn, void *user, uint32_t max_workers);
 
-/* Pure x86-64 SSE2 assembly single-row Q4_G64 dot product. */
+/* Enable or disable AVX2+FMA+F16C dot kernel (caller must verify CPU/OS support). */
+void q4_bridge_set_avx2(int enable);
+int q4_bridge_uses_avx2(void);
+
+/* Pure x86-64 SSE2 and AVX2 assembly single-row Q4_G64 dot products. */
 void q4_g64_dot_row_sse2(const uint8_t *blocks, const float *x,
+                         uint64_t groups, float *out_sum);
+void q4_g64_dot_row_avx2(const uint8_t *blocks, const float *x,
                          uint64_t groups, float *out_sum);
 
 /* Parallelized Q4_G64 matrix-vector product y[0..rows) = W * x[0..cols).
